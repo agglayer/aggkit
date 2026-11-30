@@ -101,6 +101,9 @@ NETWORK_ID="$(jq -r '.network_id' "$PREV_CERT")"
 PREV_HEIGHT="$(jq -r '.height' "$PREV_CERT")"
 L2_RPC="$(jq -r '.l2RpcUrl' "$BASE_CONFIG")"
 L2_BRIDGE="$(jq -r '.l2BridgeAddress' "$BASE_CONFIG")"
+# The L2 RPC as the kit's forks (docker containers) reach it (helper.sh: kit_l2_rpc_url).
+KIT_L2_RPC="$(kit_l2_rpc_url "$L2_RPC")"
+trap kit_l2_relay_stop EXIT
 
 # Where the recoveries step reads its starting balance state from (see recoveriesStateDir): the first
 # run's own files for delta 1, the previous delta's recoveries/ subdirectory afterwards.
@@ -201,7 +204,7 @@ kit_initial_state() {
         > "${work}/move-initial-certificate.sh"
     chmod +x "${work}/move-initial-certificate.sh"
     docker rm -f "zkevm-shadow-fork-${KIT_ANVIL_PORT}" >/dev/null 2>&1 || true
-    L2_RPC_URL="$L2_RPC" ANVIL_PORT="$KIT_ANVIL_PORT" FORK_BLOCK="$fork_block" BLOCK_TIME=1 \
+    L2_RPC_URL="$KIT_L2_RPC" ANVIL_PORT="$KIT_ANVIL_PORT" FORK_BLOCK="$fork_block" BLOCK_TIME=1 \
         FORK_LOG="${work}/fork.log" "${KIT_DIR}/setup/fork.sh" >/dev/null 2>&1 &
     fork_pid=$!
     for _ in $(seq 1 120); do
@@ -264,7 +267,7 @@ MOVE
     chmod +x "${case_dir}/move.sh"
     echo '[]' > "${case_dir}/signatures.json"
 
-    local -a fork_env=(L2_RPC_URL="$L2_RPC" ANVIL_PORT="$KIT_ANVIL_PORT" FORK_BLOCK="$fork_block" BLOCK_TIME=1
+    local -a fork_env=(L2_RPC_URL="$KIT_L2_RPC" ANVIL_PORT="$KIT_ANVIL_PORT" FORK_BLOCK="$fork_block" BLOCK_TIME=1
         RPC_URL="http://127.0.0.1:${KIT_ANVIL_PORT}" FORK_LOG="${work}/fork.log" BRIDGE_ADDRESS="$L2_BRIDGE")
     # First run, without signatures: the kit runs move.sh on a fork and writes recovery.json from its
     # BridgeEvents, then stops because nobody signed yet.
