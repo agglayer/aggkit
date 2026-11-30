@@ -15,7 +15,7 @@ Scripts run in order by [run_e2e_test.sh](run_e2e_test.sh) against a Kurtosis CD
 | `50-submit_exit_certificate.sh` | Submit the certificate and wait for L1 settlement. |
 | `51-archive_run.sh` | Delta scenario: archive a settled run (`--step upload`) in a GCS emulator (`fake-gcs-server`). |
 | `52-generate_delta_certificate.sh [N]` | Delta mode: build and verify recovery N with the kit (`verify.sh` on the latest state), apply it (`--step recoveries`), then generate, submit and verify delta certificate N, chained on the previous run. |
-| `53-generate_circle_usdc_delta.sh` | Delta 3: the Circle USDC.e recovery (kit case in the `recovery.json` v1 format, `Message` exits), chained on delta 2. |
+| `53-generate_circle_usdc_delta.sh` | Delta 3: the Circle USDC.e recovery (kit case verified with `verify.sh`, `Message` exits), chained on delta 2. |
 | `60-claim_exit_certificate_funds.sh` | Start the claimer (or use the one already running) and claim every exit on L1. |
 | `61-claimer_follow.sh` | Delta scenario: run the claimer on the archive in follow mode (`start`, `wait-height`, `stop`). |
 | `62-check_circle_usdc_claims.sh` | Delta scenario: claimer API v2 and L1 checks of the `Message` exits, before and after the claims. |
@@ -33,24 +33,22 @@ claimer's published port with `ports: !reset []`.
 
 `--delta` (CI job *Exit-certificate tool E2E (delta mode)*): a chain of three deltas on top of the first
 certificate, each applied with the `recoveries` step from a **real
-[zkevm-proof-of-ownership-kit](https://github.com/agglayer/zkevm-proof-of-ownership-kit) submission**: the kit simulates
-the recovery on a shadow-fork of the (frozen) L2, the required addresses sign the ownership proof, and the package
-it validates is the input of the tool.
+[zkevm-proof-of-ownership-kit](https://github.com/agglayer/zkevm-proof-of-ownership-kit) case**, verified the way
+Polygon does it: the kit simulates the recovery on a shadow-fork of the (frozen) L2, the required addresses sign the
+ownership proof, and the kit's `submission/verify.sh` re-runs the case on the **latest state** (the L2 after every
+certificate so far) and writes the `recovery-verify.json` the tool reads (`recovery.json` version 1 plus each
+output's `deposit_count` and the case hash).
 
-- **Deltas 1 and 2** recover ETH locked in a smart contract (`Transfer` exits), with the **legacy** `recovery.json`
-  format (`locked_contract` / `destination` / `funds[]`).
-- **Delta 3** recovers Circle's USDC.e with bridge **`Message` exits**, with the **version 1** format
-  (`outputs[]`, one per `BridgeEvent`). See [Delta 3: Circle USDC](#delta-3-circle-usdc-message-exits).
+- **Deltas 1 and 2** recover ETH locked in a smart contract (`Transfer` exits).
+- **Delta 3** recovers Circle's USDC.e with bridge **`Message` exits**. See
+  [Delta 3: Circle USDC](#delta-3-circle-usdc-message-exits).
 
-So one run covers both formats across chained runs and one recoveries ledger.
-
-The two formats come from two versions of the kit, so the scenario needs two checkouts (the CI job checks out
-both, pinned), plus docker, `cast`, `jq` and `bc`:
-
-| Variable | Default (next to this repo) | Kit version |
-| -------- | --------------------------- | ----------- |
-| `KIT_DIR` | `../zkevm-proof-of-ownership-kit` | writes the legacy format (deltas 1 and 2) |
-| `KIT_V1_DIR` | `../zkevm-proof-of-ownership-kit-v1` | writes `recovery.json` version 1 (delta 3) |
+It needs a checkout of the kit with `submission/verify.sh` and `recovery-tx/certificate-to-move.sh` (`KIT_DIR`,
+default `../zkevm-proof-of-ownership-kit` next to this repo; the CI job checks it out, pinned) plus docker, `cast`,
+`jq`, `bc`, `zstd`, `xxd`, `gzip` and `perl`. The kit's states live in a local archive (`tmp/kit-state-archive/`,
+`KIT_STATE_URI`) with the layout of the tool's archive: one run per certificate height, holding
+`metadata/anvil-state.json.zst` and `archive-manifest.json`. `52 1` stores the first certificate's state (replayed
+with `certificate-to-move.sh`) and each verification stores the state after its case.
 
 Every settled run is archived with `--step upload` in a GCS emulator (`51-archive_run.sh`), and each delta reads
 its previous run from there (`options.previousRun = gs://…`; delta 3 gives only the archive base and the tool
@@ -119,14 +117,13 @@ and `L1Escrow` pays it in L1 USDC.
   `execTransaction` by another): upgrade USDC.e to `UsdcRecoveryBurn`, `ZkMinterBurner.upgradeToAndCall(
   ZkMinterBurnerPayout, payout())`, restore USDC.e. `payout()` burns each holder's USDC.e and calls
   `bridgeMessage(0, L1Escrow, _, abi.encode(holder, amount))`. The kit writes `recovery.json` (version 1) from the
-  `BridgeEvent`s; the two Safe owners that sent transactions sign (no holder signs);
-  `prepare-submission.sh` and `verify-submission.sh` run with `--allow-test-fork`.
-- **Recoveries** (`53`): the `.tgz` joins the two legacy cases in `tmp/recoveries-cases/`. The ledger skips those
-  and issues exactly the kit's outputs as delta exits, **field by field and in the same order**; the balance state
+  `BridgeEvent`s; the two Safe owners that sent transactions sign (no holder signs); `prepare-submission.sh` packs
+  it and `verify.sh --upload` applies it on delta 2's state (`--allow-test-fork`), giving each output the deposit
+  count it gets after delta 2's exit tree.
+- **Recoveries** (`53`): `recoveriesPath` is the directory that holds the case's `recovery-verify.json`. The tool
+  issues exactly the kit's outputs as delta exits, **field by field and in the same order**; the balance state
   (`step-c`, `step-f-checks`) is unchanged because Circle's messages carry no ETH (`origin_SC_funds` is empty);
-  the legacy ledger entries are kept as they were. Each output's `deposit_count` must be the deposit count its
-  exit gets (delta 2's exit tree size + its position). The kit does not write it yet, so `53` adds it to the
-  kit's `recovery.json` and repacks the `.tgz` (to remove once the kit does). Negative cases: a message carrying
+  the ledger entries of deltas 1 and 2 are kept as they were. Negative cases: a message carrying
   ETH paid by a contract that held none at the snapshot (per-contract budget), stale deposit counts
   (anti-replay), and a message from another network.
 - **Certificate** (`53`): generated, submitted, settled; same chaining checks as deltas 1 and 2.
@@ -154,11 +151,12 @@ index stays the same, so it should not matter for `claimAsset`, but it is not ex
 The e2e pays three holders. The real Circle USDC recovery has 6,620 outputs in one `recovery.json`.
 `check_recoveries_scale.sh` feeds that file to `--step recoveries` offline (a synthetic previous run with an empty
 exit tree, no RPC; an anvil stub for the per-contract balances only when `origin_SC_funds` has entries). It sets the
-deposit counts to 0..n-1 (those of the empty tree) and derives a synthetic `origin_SC_funds` when the file has none,
-and says so:
+deposit counts to 0..n-1 (those of the empty tree), derives a synthetic `origin_SC_funds` when the file has none, and
+hands the tool a `recovery-verify.json` whose `metadata.case_hash` comes from the input (a `recovery-verify.json`'s
+own, or the package's `case-hash.txt`) or is synthetic; it says so in each case:
 
 ```bash
-./test/e2e-exit_certificate/check_recoveries_scale.sh <zkevm-circle-usdc-upgrade-submission.tgz | dir | recovery.json>
+./test/e2e-exit_certificate/check_recoveries_scale.sh <zkevm-circle-usdc-upgrade-submission.tgz | dir | recovery.json | recovery-verify.json>
 ```
 
 The package is not part of this repo. The script checks that the delta exits equal the outputs field by field and
