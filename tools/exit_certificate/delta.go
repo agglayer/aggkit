@@ -128,7 +128,7 @@ func loadPreviousRun(dir string) (*previousRun, error) {
 }
 
 // LoadDeltaExits reads and validates the delta exits file. Transfer exits need a positive amount; Message exits
-// (bridgeMessage, e.g. from version-1 recoveries) carry their own metadata and may carry ETH (their amount,
+// (bridgeMessage, e.g. from --step recoveries) carry their own metadata and may carry ETH (their amount,
 // charged to L1 ETH), and come from the L2.
 func LoadDeltaExits(path string, l2NetworkID uint32) ([]*agglayertypes.BridgeExit, error) {
 	raw, err := os.ReadFile(path)

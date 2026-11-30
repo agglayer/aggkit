@@ -2,6 +2,7 @@ package exit_certificate
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -14,17 +15,16 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 )
 
-// recovery.json formats.
+// recovery-verify.json: the file --step recoveries reads.
 //
-// The legacy format (no `version` field) names a locked contract, a destination and a list of funds
-// (RecoveryFile). Version 1 lists the bridge exits themselves (RecoveryFileV1): one output per BridgeEvent
-// that the case's move.sh emitted on the kit's shadow-fork, built by the kit's recovery-tx/build-recovery.sh
-// and validated by its recovery-tx/validate-recovery.sh. Both formats can be mixed in the same run.
+// The zkevm-proof-of-ownership-kit's submission/verify.sh writes it for one case, after re-running the case on
+// the latest archived state: the case's recovery.json (version 1, built by recovery-tx/build-recovery.sh and
+// validated by recovery-tx/validate-recovery.sh: one output per BridgeEvent that move.sh emitted, plus
+// origin_SC_funds) with, in each output, the deposit_count it got on that state, and
+// `"metadata": {"case_hash": ...}`, the case hash its signatures cover (ownership-proof/case-hash.sh).
 
 const (
-	// recoveryVersionLegacy is the version of a recovery.json without `version` field.
-	recoveryVersionLegacy = 0
-	// recoveryVersionV1 is the `outputs[]` format.
+	// recoveryVersionV1 is the only `version` of recovery-verify.json.
 	recoveryVersionV1 = 1
 
 	recoveryLeafTransfer = "Transfer" // bridgeAsset
@@ -32,21 +32,24 @@ const (
 )
 
 var (
-	recoveryAmountV1Re   = regexp.MustCompile(`^(0|[1-9][0-9]*)$`)
-	recoveryMetadataV1Re = regexp.MustCompile(`^0x([0-9a-fA-F]{2})*$`)
-	recoveryAddressV1Re  = regexp.MustCompile(`^0x[0-9a-fA-F]{40}$`)
+	recoveryAmountV1Re       = regexp.MustCompile(`^(0|[1-9][0-9]*)$`)
+	recoveryPositiveAmountRe = regexp.MustCompile(`^[1-9][0-9]*$`)
+	recoveryMetadataV1Re     = regexp.MustCompile(`^0x([0-9a-fA-F]{2})*$`)
+	recoveryAddressV1Re      = regexp.MustCompile(`^0x[0-9a-fA-F]{40}$`)
+	recoveryCaseHashRe       = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	// kitPlaceholders are the template addresses the kit refuses as a destination.
+	kitPlaceholders = []common.Address{{}, common.HexToAddress("0x000000000000000000000000000000000000dEaD")}
 )
 
-// RecoveryTokenInfo is the token_info of a version-1 output: the token of a Transfer (ETH is 0 / 0x0…0) or the
+// RecoveryTokenInfo is the token_info of an output: the token of a Transfer (ETH is 0 / 0x0…0) or the
 // sender of a Message (the L2 network and the contract that called bridgeMessage).
 type RecoveryTokenInfo struct {
 	OriginNetwork      *uint32 `json:"origin_network"`
 	OriginTokenAddress *string `json:"origin_token_address"`
 }
 
-// RecoveryOutput is one outputs[] entry of a version-1 recovery.json: a BridgeEvent of the simulated move,
-// with the names aggkit's bridgesync uses. Pointers tell a missing field from a zero value: every field is
-// required.
+// RecoveryOutput is one outputs[] entry of recovery-verify.json: a BridgeEvent of the simulated move, with the
+// names aggkit's bridgesync uses. Pointers tell a missing field from a zero value: every field is required.
 type RecoveryOutput struct {
 	LeafType           *string            `json:"leaf_type"`
 	TokenInfo          *RecoveryTokenInfo `json:"token_info"`
@@ -54,8 +57,8 @@ type RecoveryOutput struct {
 	DestinationAddress *string            `json:"destination_address"`
 	Amount             *string            `json:"amount"`
 	Metadata           *string            `json:"metadata"`
-	// DepositCount is the deposit count the BridgeEvent got on the kit's fork, which replays every exit
-	// certified so far before move.sh: the exit must get this same deposit count in the delta (anti-replay).
+	// DepositCount is the deposit count the BridgeEvent got when verify.sh re-ran move.sh on the latest archived
+	// state (every exit certified so far): the exit must get this same deposit count in the delta (anti-replay).
 	DepositCount *uint32 `json:"deposit_count"`
 }
 
@@ -73,14 +76,21 @@ type RecoveryOriginSCFunds struct {
 	Tokens  *[]RecoveryOriginSCToken `json:"tokens"`
 }
 
-// RecoveryFileV1 is a version-1 recovery.json.
-type RecoveryFileV1 struct {
+// RecoveryVerifyMetadata is the `metadata` object verify.sh adds to the case's recovery.json.
+type RecoveryVerifyMetadata struct {
+	// CaseHash is the kit's case hash (sha256 over recovery.json and move.sh), the one the signatures cover.
+	CaseHash *string `json:"case_hash"`
+}
+
+// RecoveryVerifyFile is recovery-verify.json.
+type RecoveryVerifyFile struct {
 	Version       int                      `json:"version"`
+	Metadata      *RecoveryVerifyMetadata  `json:"metadata"`
 	Outputs       []RecoveryOutput         `json:"outputs"`
 	OriginSCFunds *[]RecoveryOriginSCFunds `json:"origin_SC_funds"`
 }
 
-// recoveryExit is a validated version-1 output.
+// recoveryExit is a validated output.
 type recoveryExit struct {
 	LeafType           bridgetypes.LeafType
 	TokenInfo          tokenKey
@@ -103,35 +113,20 @@ type recoverySCFunds struct {
 	Tokens   []recoverySCToken
 }
 
-// recoveryV1 is a validated version-1 recovery.json.
+// recoveryV1 is a validated recovery-verify.json.
 type recoveryV1 struct {
+	// CaseHash is metadata.case_hash.
+	CaseHash string
+	// RecoveryHash identifies the recovery itself, whatever state it was verified on: the sha256 of the file
+	// without `metadata` and without the outputs' deposit_count, as canonical JSON (recoveryContentHash). The
+	// same recovery packaged again with another move.sh gets another case hash but the same RecoveryHash.
+	RecoveryHash  string
 	Exits         []recoveryExit
 	OriginSCFunds []recoverySCFunds
 }
 
-// recoveryFileVersion returns the version of a recovery.json: recoveryVersionLegacy when it has no `version`
-// field, else that field, which must be a supported version.
-func recoveryFileVersion(data []byte) (int, error) {
-	var top map[string]json.RawMessage
-	if err := json.Unmarshal(data, &top); err != nil {
-		return 0, fmt.Errorf("invalid %s: %w", fileRecoveryJSON, err)
-	}
-	if top == nil {
-		return 0, fmt.Errorf("invalid %s: the top level must be a JSON object", fileRecoveryJSON)
-	}
-	raw, ok := top["version"]
-	if !ok {
-		return recoveryVersionLegacy, nil
-	}
-	var v int
-	if err := json.Unmarshal(raw, &v); err != nil || v != recoveryVersionV1 {
-		return 0, fmt.Errorf("invalid %s: unsupported version %s (supported: %d, or no version field for the "+
-			"legacy format)", fileRecoveryJSON, string(raw), recoveryVersionV1)
-	}
-	return v, nil
-}
-
-// parseRecoveryFileV1 parses and validates a version-1 recovery.json with the rules of the kit's
+// parseRecoveryFileV1 parses and validates a recovery-verify.json: metadata.case_hash (64 lowercase hex chars)
+// and the case's recovery.json with the rules of the kit's
 // recovery-tx/validate-recovery.sh — no unknown fields, every field present, leaf_type Transfer/Message,
 // addresses 0x + 40 hex, uint32 networks, amounts as base-10 strings, metadata as 0x hex bytes, a Transfer goes
 // to network 0, and origin_SC_funds lists each contract once, each token once per contract, positive amounts,
@@ -143,18 +138,27 @@ func recoveryFileVersion(data []byte) (int, error) {
 func parseRecoveryFileV1(data []byte) (*recoveryV1, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
-	var rec RecoveryFileV1
+	var rec RecoveryVerifyFile
 	if err := dec.Decode(&rec); err != nil {
-		return nil, fmt.Errorf("invalid %s: %w", fileRecoveryJSON, err)
+		return nil, fmt.Errorf("invalid %s: %w", fileRecoveryVerify, err)
 	}
 	if rec.Version != recoveryVersionV1 {
-		return nil, fmt.Errorf("invalid %s: version must be %d", fileRecoveryJSON, recoveryVersionV1)
+		return nil, fmt.Errorf("invalid %s: version must be %d", fileRecoveryVerify, recoveryVersionV1)
 	}
 	if len(rec.Outputs) == 0 {
 		return nil, errors.New("outputs must be a non-empty list")
 	}
 	out := &recoveryV1{Exits: make([]recoveryExit, 0, len(rec.Outputs))}
 	var errs []error
+	switch {
+	case rec.Metadata == nil || rec.Metadata.CaseHash == nil:
+		errs = append(errs, errors.New("missing field: metadata.case_hash (the file verify.sh writes carries it)"))
+	case !recoveryCaseHashRe.MatchString(*rec.Metadata.CaseHash):
+		errs = append(errs, fmt.Errorf("metadata.case_hash: must be 64 lowercase hex chars, got %q",
+			*rec.Metadata.CaseHash))
+	default:
+		out.CaseHash = *rec.Metadata.CaseHash
+	}
 	for i, o := range rec.Outputs {
 		e, err := parseRecoveryOutput(fmt.Sprintf("outputs[%d]", i), o)
 		if err != nil {
@@ -174,7 +178,41 @@ func parseRecoveryFileV1(data []byte) (*recoveryV1, error) {
 		return nil, err
 	}
 	out.OriginSCFunds = funds
+	hash, err := recoveryContentHash(data)
+	if err != nil {
+		return nil, err
+	}
+	out.RecoveryHash = hash
 	return out, nil
+}
+
+// recoveryContentHash is the sha256 of a recovery-verify.json without `metadata` and without the outputs'
+// deposit_count, re-encoded as canonical JSON (object keys sorted, numbers as written): what stays the same when
+// one recovery is verified on another state or packaged with another move.sh. The file is already validated.
+func recoveryContentHash(data []byte) (string, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	var doc map[string]any
+	if err := dec.Decode(&doc); err != nil {
+		return "", fmt.Errorf("invalid %s: %w", fileRecoveryVerify, err)
+	}
+	delete(doc, "metadata")
+	outputs, _ := doc["outputs"].([]any)
+	for _, o := range outputs {
+		if m, ok := o.(map[string]any); ok {
+			delete(m, "deposit_count")
+		}
+	}
+	canonical, err := json.Marshal(doc)
+	if err != nil {
+		return "", fmt.Errorf("hash %s: %w", fileRecoveryVerify, err)
+	}
+	return hexSHA256(canonical), nil
+}
+
+func hexSHA256(b []byte) string {
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:])
 }
 
 // recoveryETH is the token a Message's value is charged to: ETH on L1 (0 / 0x0…0), as the agglayer does
@@ -255,7 +293,7 @@ func parseOriginSCToken(u string, t RecoveryOriginSCToken) (recoverySCToken, err
 	} else {
 		tok.Token = tokenKey{*t.TokenInfo.OriginNetwork, a}
 	}
-	if t.Amount == nil || !recoveryAmountRe.MatchString(*t.Amount) {
+	if t.Amount == nil || !recoveryPositiveAmountRe.MatchString(*t.Amount) {
 		got := "missing"
 		if t.Amount != nil {
 			got = fmt.Sprintf("%q", *t.Amount)
@@ -412,8 +450,8 @@ func parseRecoveryOutput(w string, o RecoveryOutput) (*recoveryExit, error) {
 	return e, errors.Join(errs...)
 }
 
-// recoveryV1Address parses an address written as the kit writes it: 0x + 40 hex chars (any case). Unlike the
-// legacy format, the zero address is valid here (it is ETH's origin_token_address).
+// recoveryV1Address parses an address written as the kit writes it: 0x + 40 hex chars (any case). The zero address
+// is valid here (it is ETH's origin_token_address); destinations are checked against kitPlaceholders apart.
 func recoveryV1Address(field, v string) (common.Address, error) {
 	if !recoveryAddressV1Re.MatchString(v) {
 		return common.Address{}, fmt.Errorf("%s: must be an address (0x + 40 hex chars), got %q", field, v)

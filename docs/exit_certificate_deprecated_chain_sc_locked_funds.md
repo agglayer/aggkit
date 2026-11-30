@@ -33,7 +33,9 @@ already **Settled**, and that every recovery you are about to apply was **alread
 ([end-to-end flow](#end-to-end-flow)). What follows creates **certificate N** (N ≥ 2) on top of the last settled
 one (N-1). Run it in order; nothing is sent to the agglayer until step 5.
 
-1. **Collect the verified cases**: put the `.tgz` files (one per client, as received) in a directory, e.g. `./cases`.
+1. **Take the verified case**: the `recovery-verify.json` that the kit's `submission/verify.sh` wrote for it, run
+   against the **latest archived run** (certificate N-1), e.g. in `./cases/<case-id>/`. One certificate carries
+   **one case**: the deposit counts in that file are only valid on top of certificate N-1.
 2. **Create the config** of certificate N: copy the config of the last settled run and set
 
    ```jsonc
@@ -41,21 +43,21 @@ one (N-1). Run it in order; nothing is sent to the agglayer until step 5.
        "deltaMode": true,
        "previousRun": "./output-N-1",     // output dir of certificate N-1 (must be Settled)
        "outputDir": "./output-N",         // new and empty
-       "recoveriesPath": "./cases",
+       "recoveriesPath": "./cases/<case-id>",   // the recovery-verify.json, or the dir that holds it
        "deltaExitsFile": "./output-N/recoveries/delta-exits.json"   // written by the next command
    }
    ```
 
-3. **Turn the cases into exits** (writes only `output-N/recoveries/`):
+3. **Turn the case into exits** (writes only `output-N/recoveries/`):
 
    ```bash
    ./target/exit_certificate --config parameters.json --step recoveries
    ```
 
    Read `output-N/recoveries/recoveries-report.md` and `delta-exits.json`: they must be exactly the funds you expect.
-   The step **refuses to run again** into the same `output-N` (it would overwrite the state and drop the earlier
-   cases): if another `.tgz` arrives before you generate the certificate, add it to `./cases`, delete
-   `output-N/recoveries/` and run it again — every case of this certificate goes in one run.
+   The step **refuses to run again** into the same `output-N` (it would overwrite the state): to use another case
+   for this certificate, delete `output-N/recoveries/` and run it again. Another case that arrives meanwhile goes in
+   the next certificate, after `verify.sh` runs on it against certificate N once it is archived.
 4. **Generate certificate N** (CHECK → F → G2 → H → I → SIGN; it does **not** send it):
 
    ```bash
@@ -85,7 +87,7 @@ again. Failures and what to do: [Troubleshooting](#troubleshooting).
 
 Who does what, from the client's submission to the funds on L1. The first part happens **in another repository**
 ([zkevm-proof-of-ownership-kit](https://github.com/agglayer/zkevm-proof-of-ownership-kit)); this guide starts when a
-verified `.tgz` reaches the operator that runs the `exit_certificate` tool.
+verified case (its `recovery-verify.json`) reaches the operator that runs the `exit_certificate` tool.
 
 ```mermaid
 sequenceDiagram
@@ -104,12 +106,12 @@ sequenceDiagram
     C->>K: shadow-fork + move.sh + sign ownership message
     K-->>C: submission .tgz (recovery.json, move.sh, signatures.json, manifest.json)
     C->>P: email the .tgz (zkevm-claims@polygon.technology)
-    P->>P: manual inspection + verify-submission.sh
-    P-->>O: verified .tgz (funds are legitimate)
+    P->>P: manual inspection + verify.sh on the latest archived run
+    P-->>O: recovery-verify.json (funds are legitimate)
     end
 
     Note over O,L1: This guide: certificate N (N >= 2), on top of the settled certificate N-1
-    O->>T: --step recoveries (previous run state + verified .tgz files)
+    O->>T: --step recoveries (previous run state + recovery-verify.json)
     T-->>O: delta-exits.json + updated balances (step C / step F / ledger)
     O->>T: --step all (CHECK, F, G2, H, I, SIGN)
     T-->>O: exit-certificate-signed.json (only the new exits) + exit-certificate-full.json
@@ -126,8 +128,8 @@ sequenceDiagram
 | # | Who | What | Where it is covered |
 | - | --- | ---- | ------------------- |
 | 1–3 | Client | Simulates the recovery on a shadow-fork, signs, and submits the `.tgz`. | kit repo (`submission/SUBMIT.md`) |
-| 4–5 | Polygon | Inspects and verifies the submission: signatures, the simulated move and `recovery.json`. Whoever passes it makes the **legitimacy** call. | kit repo (`submission/verify-submission.sh`) |
-| 6–7 | Operator | `--step recoveries`: the `.tgz` files plus the previous run's balance state become the delta exits file and the updated balances. Refuses a case applied twice and anything above what the first certificate left behind. | [Quick start 1–3](#quick-start), [exit_certificate README](../tools/exit_certificate/README.md#recoveries-step--from-verified-recoveries-to-delta-exits) |
+| 4–5 | Polygon | Inspects and verifies the submission: signatures, the simulated move and `recovery.json`, re-run on the latest archived run, which writes `recovery-verify.json` (the outputs with their deposit counts and the case hash). Whoever passes it makes the **legitimacy** call. | kit repo (`submission/verify.sh`) |
+| 6–7 | Operator | `--step recoveries`: the `recovery-verify.json` plus the previous run's balance state become the delta exits file and the updated balances. Refuses a case applied twice, a case verified on an older run, and anything above what the first certificate left behind. | [Quick start 1–3](#quick-start), [exit_certificate README](../tools/exit_certificate/README.md#recoveries-step--from-verified-recoveries-to-delta-exits) |
 | 8–9 | Operator | Generates and signs certificate N (only the new exits) chained on N-1. | [Procedure A](#procedure-a--add-one-or-several-exits) |
 | 10–13 | Operator | Reviews, submits, waits for `Settled`. | [Verifying the result](#verifying-the-result) |
 | 14 | Operator | Repoints the claimer to the new output directory. | [Updating the claimer](#updating-the-claimer) |
@@ -229,21 +231,21 @@ Constraints (validated on load; the run fails before touching anything):
 
 The exits are produced from the recoveries the
 [zkevm-proof-of-ownership-kit](https://github.com/agglayer/zkevm-proof-of-ownership-kit) already verified. Set
-`options.recoveriesPath` (directory, `.tgz` or `recovery.json`) in the delta config and run
+`options.recoveriesPath` (the case's `recovery-verify.json`, or the directory that holds it) in the delta config and run
 `./target/exit_certificate --config parameters.json --step recoveries`. It writes
 `<outputDir>/recoveries/delta-exits.json` (use it as `deltaExitsFile`) and the updated balance state
 (`step-c-sc-locked-values.json`, `step-f-checks.json`, the ledger `recoveries-applied.json` and a report).
 It refuses to apply a case twice and checks, per token, that what is recovered fits in the SC-locked value the
 first certificate left behind. Rules worth knowing:
 
-- **One recovery per (locked contract, token, destination), ever.** The ledger cannot tell a re-packaged copy of an
-  applied case from a new one, so the same destination wallet recovering again the same token from the same
-  contract is refused (also two such cases in the same batch). A contract that holds funds of several owners
-  (vault, pool, multisig) is recovered once per owner: a different destination is accepted, always bounded by
-  the pending balance of the token.
-- **One case per archive**, and each case once per batch: an archive with more than one `recovery.json`/`move.sh`
-  is an error, and so is a directory that holds both a kit `.tgz` and its extracted `recovery.json` (a loose
-  `recovery.json` without `move.sh` hashes only itself, so it would not look like the same case as the `.tgz`).
+- **One case per certificate.** `recoveriesPath` is one `recovery-verify.json` (a file with any name, or a directory
+  of which only `recovery-verify.json` is read, without searching subdirectories). The kit's `.tgz` and a plain
+  `recovery.json` are not accepted: the deposit counts and the case hash come from the verification.
+- **The case must be verified on the previous run.** Its deposit counts must be the ones its exits get now: a case
+  verified on an older run is refused (run `verify.sh` on it again against the latest archived run).
+- **Each recovery once.** A case already in the ledger is skipped; the same recovery packaged again with another
+  `move.sh` (another case hash, same outputs and `origin_SC_funds`) is refused. Per contract, what is recovered can
+  never exceed its balance at the frozen L2 snapshot.
 - The step **never overwrites** an earlier run into the same `outputDir` (see the quick start). Whether each case is legitimate is **not** checked: that is the manual
 verification that must precede it. Details in the
 [exit_certificate README](../tools/exit_certificate/README.md#recoveries-step--from-verified-recoveries-to-delta-exits).
@@ -258,7 +260,7 @@ Copy the config of the previous run and set:
     "previousRun": "./output-first",         // output dir of the LAST settled run
     "deltaExitsFile": "./delta-exits.json",  // with recoveries: ./output-delta-1/recoveries/delta-exits.json
     "outputDir": "./output-delta-1",         // new, must differ from previousRun
-    "recoveriesPath": "./cases"              // only for --step recoveries: verified .tgz files
+    "recoveriesPath": "./cases/<case-id>"    // only for --step recoveries: the case's recovery-verify.json
 }
 ```
 
@@ -266,7 +268,8 @@ The usual `l2RpcUrl`, `l1RpcUrl`, `agglayerClient` (gRPC), `agglayerAdminURL` an
 `exitAddress` is not required in delta mode. Delta-specific rules:
 
 - **The L2 RPC must still answer** (`l2RpcUrl`): the tool reads the L2 bridge's gas token and, for every exit
-  without `metadata` (all of those produced by `--step recoveries`), the L2 token's name/symbol/decimals. Balances are
+  without `metadata` (a delta exits file written by hand; `--step recoveries` writes each output's own), the L2
+  token's name/symbol/decimals. Balances are
   never read from it. Today delta mode cannot run without it: if the chain's RPC is gone, restore a node (or an
   archive of the L2 state) before generating the delta.
 - `useAgglayerAdminToStepFCheck` must be `true` (Step F is the only check of the amounts against the agglayer).
@@ -399,9 +402,11 @@ state first (`agglayer_certificate_status.sh`).
 | `delta exit N: metadata must be plain hex without the 0x prefix` / `… is not valid hex` | `0x` prefix, odd length or non-hex `metadata` in the delta file | Write the raw metadata as plain even-length hex, or remove the field to derive it from the L2 bridge. Never paste a certificate's `metadata` (it is a hash). |
 | `options.ignoreLERMismatch is not supported with options.deltaMode` | The option is set in a delta config | Remove it. If the settled state differs from `previousRun`, fix `previousRun` instead. |
 | `step F (delta) requires options.useAgglayerAdminToStepFCheck=true` | Admin check disabled | Enable it and set `agglayerAdminURL`: delta mode does not allow skipping Step F. |
-| `… already holds the recoveries of an earlier --step recoveries run for this delta` | `--step recoveries` run twice into the same `outputDir` | Put every case of the delta in `recoveriesPath`, delete `<outputDir>/recoveries/` and run it again (or use a new `outputDir`). |
-| `the archive has more than one recovery.json` / `… carry the same recovery.json` | A kit `.tgz` with several cases, or a `.tgz` together with its extracted files | One case per archive; supply each case once. |
-| `two different cases recovering … in this same batch` / `already recovered … (recoveries ledger)` | The same locked contract + token + destination twice (typically a re-packaged copy of an applied case) | See "One recovery per (locked contract, token, destination)" above. A different owner (another destination) of the same contract is accepted. |
+| `… already holds the recoveries of an earlier --step recoveries run for this delta` | `--step recoveries` run twice into the same `outputDir` | Delete `<outputDir>/recoveries/` and run it again with the case you want (or use a new `outputDir`). |
+| `options.recoveriesPath …: no recovery-verify.json in it` | The directory does not hold the file (subdirectories are not searched) | Point `recoveriesPath` at the file itself or at the directory that holds it. |
+| `invalid recovery-verify.json` / `missing field: metadata.case_hash` | A kit `.tgz`, a plain `recovery.json` or a legacy-format file | Use the `recovery-verify.json` that the kit's `verify.sh` writes. |
+| `deposit_count N, but this exit gets deposit count M` | The case was verified on an older run (or replayed) | Run `verify.sh` on the case again against the latest archived run. |
+| `the same recovery … is already in the recoveries ledger under case hash …` | An applied recovery packaged again with another `move.sh` | It is already paid: do not apply it again. |
 
 ### CHECK: AET-11 — "the agglayer settled LER … is not the previous certificate's new_local_exit_root"
 

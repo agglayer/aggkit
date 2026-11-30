@@ -77,8 +77,9 @@ Pipeline steps (run in order by default):
          before uploading, so they are archived (compressed) with the run.
 
   RECOVERIES
-         Delta mode only (options.deltaMode), standalone (--step recoveries). Turns verified
-         zkevm-proof-of-ownership-kit recoveries (options.recoveriesPath) into
+         Delta mode only (options.deltaMode), standalone (--step recoveries). Turns one case
+         verified by the zkevm-proof-of-ownership-kit (options.recoveriesPath: its
+         recovery-verify.json, or the directory that holds it) into
          <outputDir>/recoveries/delta-exits.json and updates the balance state there.
 
 Use --step to run a single step (e.g. --step a), a list (h,i,sign) or a range (a-c). An open
