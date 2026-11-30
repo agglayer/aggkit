@@ -14,13 +14,13 @@ Release images are published to `ghcr.io/agglayer/aggkit`, one set of tags per r
 
 Only exact versions are published and a published version is never overwritten. The package also lists signature and attestation artifacts next to these tags (for example `sha256-<digest>.sig` tags and referrers of the images); they are not extra versions.
 
-Release images reach `ghcr.io/agglayer/aggkit` only through the release workflow, in this order: the platform images are built and staged in `ghcr.io/agglayer/aggkit-dev` (see below), a reviewer approves them, and only then are the tags above created in `aggkit` from those exact images and signed. A release that fails to build or is not approved never appears in `aggkit`. The credential that can write to `aggkit` is stored only as secrets of the release environment that the reviewer approves; the workflow token of the repository, which builds and stages the images, cannot write to `aggkit`.
+Release images reach `ghcr.io/agglayer/aggkit` only through the release workflow, which starts when a release manager publishes a GitHub Release for the version, in this order: the platform images are built, attested and staged in `ghcr.io/agglayer/aggkit-dev` (see below), a reviewer approves them, and only then are the attestations of the staged images verified and the tags above created in `aggkit` from those exact images and signed. A release that fails to build or is not approved never appears in `aggkit`. The credential that can write to `aggkit` is stored only as secrets of the release environment that the reviewer approves; the workflow token of the repository, which builds and stages the images, cannot write to `aggkit`.
 
-If signing or attestation fails after the manifests were pushed, the version is visible but unsigned. Treat an unsigned version as unusable: it is either completed by re-running the failed jobs or replaced by a new version. Always verify the signature before using an image.
+If signing fails after the manifests were pushed, the version is visible but unsigned. Treat an unsigned version as unusable: it is either completed by re-running the failed jobs or replaced by a new version. Always verify the signature before using an image.
 
 **Change:** the moving `X.Y` tags (for example `1.2`, `1.2-no_shell`, `1.2-dev`) and the `latest` tag are no longer published. Pin an exact version. Existing `X.Y` and `latest` tags in the registry are not updated any more, so a deployment that follows them silently stays on an old image.
 
-Each platform image carries an SBOM and build provenance, and each manifest list is signed (see below).
+Each platform image carries an SBOM and build provenance and has a GitHub build provenance attestation, and each manifest list is signed (see below).
 
 The production tag `X.Y.Z` resolves to a manifest list that contains the production images only. The `-dev` platform images are assembled into their own manifest list under `X.Y.Z-dev`.
 
@@ -34,11 +34,11 @@ The production tag `X.Y.Z` resolves to a manifest list that contains the product
 
 ### Images published before this change
 
-Images published before signing was introduced are unsigned and have no attestation. `cosign verify` and `gh attestation verify` fail for them. Use a version published after this change when you need verified images.
+Images published before signing was introduced are unsigned and have no attestation. `cosign verify` and `gh attestation verify` fail for them. The same holds for images published before the provenance attestation moved to the platform images: their attestation, if any, is on the manifest list, so verify those with `gh attestation verify oci://ghcr.io/agglayer/aggkit:<version>`. Use a version published after this change when you need verified images.
 
 ## Verify the signature
 
-Every release image is signed with [cosign](https://docs.sigstore.dev/cosign/overview/) keyless signing. The signing identity is the release workflow of this repository, running at a `v*` tag:
+Every release image is signed with [cosign](https://docs.sigstore.dev/cosign/overview/) keyless signing. The signing identity is the release workflow of this repository, running at a `v*` tag (the tag of the GitHub Release the run was started for):
 
 ```bash
 cosign verify ghcr.io/agglayer/aggkit:<version> \
@@ -50,15 +50,18 @@ A successful run prints the verified claims, including the workflow identity and
 
 ## Verify build provenance
 
-Release images also have a GitHub build provenance attestation, stored in the registry next to the image. Verify it with the GitHub CLI:
+Each platform image of a release has a GitHub build provenance attestation, made by the build job of the release run and verified by the publish job before the image was promoted. The attestation is stored by GitHub and found by the digest of the platform image, which is listed in the manifest list of the tag (the entries whose platform is not `unknown/unknown`). Verify each one with the GitHub CLI:
 
 ```bash
-gh attestation verify oci://ghcr.io/agglayer/aggkit:<version> \
-  --repo agglayer/aggkit \
-  --signer-workflow agglayer/aggkit/.github/workflows/release.yml
+for digest in $(docker buildx imagetools inspect --raw ghcr.io/agglayer/aggkit:<version> \
+    | jq -r '.manifests[] | select(.platform.os != "unknown") | .digest'); do
+  gh attestation verify "oci://ghcr.io/agglayer/aggkit@${digest}" \
+    --repo agglayer/aggkit \
+    --signer-workflow agglayer/aggkit/.github/workflows/release.yml
+done
 ```
 
-This confirms the image was built by the release workflow of `agglayer/aggkit`.
+This confirms each platform image was built by the release workflow of `agglayer/aggkit`. Add `--source-ref refs/tags/v<version>` to also require the release tag.
 
 ## Inspect the SBOM
 

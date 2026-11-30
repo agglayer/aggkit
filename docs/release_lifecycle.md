@@ -36,10 +36,23 @@ As a quick reference this is the diagram of the branching cycle:
 
 ## Publishing and verifying images
 
-Release images are published only from a release tag, after the tagged commit passes the release checks and the images are built and staged, and a reviewer approves them. The approved images are then promoted by digest to the release package. Each image is signed and has build provenance and an SBOM.
+Release images are published only when a release manager publishes a GitHub Release for a release tag. A tag push or a manual run never starts the release workflow. To cut a release:
+
+1. Create the tag `vX.Y.Z` (or `vX.Y.Z-<pre>` for a pre-release) on a commit of `develop` or a `release/*` branch. Only the `release-manager` team can create release tags.
+2. Publish a GitHub Release for that tag (mark it as a pre-release for a pre-release version). This starts the release workflow. Releases are immutable once published, so check the tag and the notes first.
+3. The workflow checks that the release tag resolves to the commit of the release and is on `develop` or a `release/*` branch, then builds and stages the images. A reviewer from `release-approvers`, other than the person who published the release, approves the `release` environment; the approved images are then promoted by digest to the release package. Each image has an SBOM and build provenance, and is signed.
 
 - [Verifying release images](./release_verification.md): published tags, signature and provenance verification, pinning by digest.
 - [Release settings runbook](./release_admin_runbook.md): the repository and organization settings that protect the release process, and how to check them.
+
+### Exception: the `release/0.12` branch
+
+The `release/0.12` branch keeps its earlier release workflow, which starts on a plain `v*` tag push instead of a published GitHub Release. This deviates from the rule above that releases start only from a published GitHub Release.
+
+- Reason: a tag push runs the workflow file of the tagged commit, so the workflow of `release/0.12` is part of that branch and is not changed by the pipeline described here; the 0.12 line must stay releasable until it is retired.
+- Scope: only tags on commits of `release/0.12`. Nothing on `develop` or any other branch starts a release from a tag push.
+- Controls that still apply: the tag ruleset (only `release-manager` can create the tag), the `release` environment approval by someone other than the person who pushed the tag, and the settings check.
+- End date: 2027-06-30 at the latest. By then `release/0.12` is retired or its workflow is moved to the published-release trigger, and this section is removed. The exception is not renewed without a new review.
 
 ## FAQ
 

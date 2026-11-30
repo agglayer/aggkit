@@ -12,7 +12,12 @@
 #     request with at least one approval, no deletion, no force push. They are
 #     added to the existing branch ruleset, never as a duplicate
 #   - the release environments: required reviewers, prevent self review, no admin
-#     bypass, and deployment only from the release tag pattern
+#     bypass, and deployment only from the release tag pattern. The npm
+#     environment (sdk) is reviewed by the organization team npm-publish-approvers
+#     plus the owning team(s), at most six reviewers, and may also deploy from the
+#     default branch
+#   - immutable releases: GitHub Releases cannot be changed or deleted after they
+#     are published (releases start the release workflows)
 # It never changes organization teams, packages, secrets or tokens: for those it
 # prints the request text to hand to whoever owns them.
 #
@@ -22,10 +27,13 @@
 #                 sdk, dev_ui (default legacy)
 #                   legacy  environment `release`, tags `v*`
 #                   <name>  environment `release-<name>`, tags `<name>/v*`
+#                   sdk     reviewers are the npm teams (see NPM_APPROVERS_TEAM)
 #                 The ruleset always covers `refs/tags/v*`; `refs/tags/*/v*` is
 #                 added as soon as a component other than legacy is listed.
 #   --apply       make the changes (default: dry run)
 # Env:   APPROVERS_TEAM (release-approvers), RELEASE_TEAM (release-manager),
+#        NPM_APPROVERS_TEAM (npm-publish-approvers), NPM_OWNER_TEAMS (space separated
+#        slugs of the teams that own the npm package, default aggkit; empty for none),
 #        TAG_RULESET_NAME (release-tags), BRANCH_RULESET_NAME (Merge only PR ruleset)
 # Exit:  0 when the live state already matches or the changes were made (dry run:
 #        always 0 unless a read fails); 1 when a call failed or a dependency
@@ -38,6 +46,9 @@ COMPONENTS="legacy"
 APPLY=0
 APPROVERS_TEAM="${APPROVERS_TEAM:-release-approvers}"
 RELEASE_TEAM="${RELEASE_TEAM:-release-manager}"
+NPM_APPROVERS_TEAM="${NPM_APPROVERS_TEAM:-npm-publish-approvers}"
+NPM_OWNER_TEAMS="${NPM_OWNER_TEAMS-aggkit}"
+MAX_ENV_REVIEWERS=6
 TAG_RULESET_NAME="${TAG_RULESET_NAME:-release-tags}"
 BRANCH_RULESET_NAME="${BRANCH_RULESET_NAME:-Merge only PR ruleset}"
 KNOWN_COMPONENTS="legacy aggkit ger_validator_signer sdk dev_ui"
@@ -65,6 +76,7 @@ done
 
 TARGETS=()
 HAS_COMPONENTS=0
+HAS_NPM=0
 IFS=',' read -r -a _requested <<<"$COMPONENTS"
 for c in "${_requested[@]}"; do
   c="${c// /}"
@@ -74,6 +86,7 @@ for c in "${_requested[@]}"; do
     *) echo "unknown component: $c (known: $KNOWN_COMPONENTS)" >&2; exit 2 ;;
   esac
   [ "$c" = legacy ] || HAS_COMPONENTS=1
+  [ "$c" != sdk ] || HAS_NPM=1
   TARGETS+=("$c")
 done
 [ "${#TARGETS[@]}" -gt 0 ] || { echo "--components needs at least one value" >&2; exit 2; }
@@ -132,10 +145,12 @@ show_diff() { # live desired
 # --- teams -------------------------------------------------------------------
 # A team id is a JSON number, or a quoted placeholder when the team cannot be
 # read (the dry run then still prints the full change set).
-NEEDS_TEAM_ACCESS=0
+NEEDS_ACCESS_TEAMS=""
 APPROVERS_ID=""
 RELEASE_ID=""
 MISSING_TEAMS=""
+NPM_TEAM_IDS="[]"
+MISSING_NPM_TEAMS=""
 resolve_teams() {
   section "Teams"
   if api "orgs/$ORG/teams/$RELEASE_TEAM"; then RELEASE_ID="$(jq -c '.id' <<<"$API_BODY")"; info "ok    team $RELEASE_TEAM (id $RELEASE_ID)"
@@ -150,8 +165,40 @@ resolve_teams() {
   fi
   if [[ "$APPROVERS_ID" =~ ^[0-9]+$ ]] && ! api "orgs/$ORG/teams/$APPROVERS_TEAM/repos/$REPO"; then
     info "note  team $APPROVERS_TEAM has no access to $REPO; reviewers must have at least read access (see the requests below)"
-    NEEDS_TEAM_ACCESS=1
+    NEEDS_ACCESS_TEAMS="$NEEDS_ACCESS_TEAMS $APPROVERS_TEAM"
   fi
+  [ "$HAS_NPM" -eq 0 ] || resolve_npm_teams
+}
+
+# The npm environments are reviewed by the npm approvers team of the organization
+# and by the team that owns the package. A team that cannot be read is shown as a
+# placeholder; it blocks only the npm environments.
+resolve_npm_teams() {
+  local slug id
+  for slug in "$NPM_APPROVERS_TEAM" $NPM_OWNER_TEAMS; do
+    if api "orgs/$ORG/teams/$slug"; then
+      id="$(jq -c '.id' <<<"$API_BODY")"; info "ok    team $slug (id $id)"
+      if ! api "orgs/$ORG/teams/$slug/repos/$REPO"; then
+        info "note  team $slug has no access to $REPO; reviewers must have at least read access (see the requests below)"
+        NEEDS_ACCESS_TEAMS="$NEEDS_ACCESS_TEAMS $slug"
+      fi
+    else
+      id="\"<id of team $slug>\""; MISSING_NPM_TEAMS="$MISSING_NPM_TEAMS $slug"
+      info "MISSING team $slug (HTTP $API_STATUS)"
+    fi
+    NPM_TEAM_IDS="$(jq -c --argjson id "$id" '. + [$id]' <<<"$NPM_TEAM_IDS")"
+  done
+  if [ "$(jq 'length' <<<"$NPM_TEAM_IDS")" -gt "$MAX_ENV_REVIEWERS" ]; then
+    fail "the npm environment would have more than $MAX_ENV_REVIEWERS reviewers; reduce NPM_OWNER_TEAMS"
+  fi
+}
+
+DEFAULT_BRANCH=""
+default_branch() {
+  if [ -z "$DEFAULT_BRANCH" ]; then
+    if api "repos/$REPO"; then DEFAULT_BRANCH="$(jq -r '.default_branch' <<<"$API_BODY")"; else DEFAULT_BRANCH=develop; fi
+  fi
+  printf '%s' "$DEFAULT_BRANCH"
 }
 
 # --- rulesets ------------------------------------------------------------------
@@ -228,7 +275,7 @@ ensure_branch_rules() {
   section "Branch rules in '$BRANCH_RULESET_NAME'"
   find_ruleset "$BRANCH_RULESET_NAME" branch || return
   local default_branch inc='["refs/heads/release/*"]'
-  if api "repos/$REPO"; then default_branch="$(jq -r '.default_branch' <<<"$API_BODY")"; else default_branch=develop; fi
+  default_branch="$(default_branch)"
   [ "$HAS_COMPONENTS" -eq 0 ] || inc='["refs/heads/release/*", "refs/heads/release/*/*"]'
   local base="$RULESET_LIVE"
   [ -n "$base" ] || base='{"name":"","target":"branch","enforcement":"active","conditions":{"ref_name":{"include":[],"exclude":[]}},"rules":[],"bypass_actors":[]}'
@@ -263,15 +310,21 @@ env_state() { # environment JSON (or null) -> comparable state
     custom_branch_policies: (.deployment_branch_policy.custom_branch_policies // false)}' <<<"$1"
 }
 
-ensure_environment() { # environment-name tag-pattern
-  local env="$1" pattern="$2" live="null" desired state_live state_desired body
-  section "Environment '$env' (deploys from tags $pattern)"
+# ensure_environment NAME TAG_PATTERN REVIEWER_TEAM_IDS_JSON [with-default-branch]
+# The deployment policies are exactly the tag pattern, plus the default branch
+# when asked for.
+ensure_environment() {
+  local env="$1" pattern="$2" reviewer_ids="$3" with_branch="${4:-}" live="null" desired state_live state_desired body
+  section "Environment '$env' (deploys from tags $pattern${with_branch:+ and the default branch})"
   if [ -n "$MISSING_TEAMS" ] && [ "$APPLY" -eq 1 ]; then info "SKIP   teams are missing"; SKIPPED=1; return; fi
+  if [ -n "$with_branch" ] && [ -n "$MISSING_NPM_TEAMS" ] && [ "$APPLY" -eq 1 ]; then
+    info "SKIP   teams are missing:$MISSING_NPM_TEAMS"; SKIPPED=1; return
+  fi
   if api "repos/$REPO/environments/$env"; then live="$API_BODY"
   elif [ "$API_STATUS" != 404 ]; then fail "cannot read environment $env (HTTP $API_STATUS)"; return
   fi
-  desired="$(jq -cn --argjson aid "$APPROVERS_ID" '{
-    reviewers: [{type: "Team", id: $aid}], prevent_self_review: true,
+  desired="$(jq -cn --argjson ids "$reviewer_ids" '{
+    reviewers: [$ids[] | {type: "Team", id: .}], prevent_self_review: true,
     can_admins_bypass: false, custom_branch_policies: true}')"
   state_live="$(env_state "$live")"
   state_desired="$(jq -cS . <<<"$desired")"
@@ -288,21 +341,39 @@ ensure_environment() { # environment-name tag-pattern
       deployment_branch_policy: {protected_branches: false, custom_branch_policies: true}}' <<<"$desired")"
     mutate PUT "repos/$REPO/environments/$env" "$body"
   fi
-  # Deployment policies: exactly one, of type tag with this pattern.
-  local policies="[]" present=0 id type name
+  # Deployment policies: exactly the wanted ones, each present once.
+  local policies="[]" id type name key
+  local -A want=(["tag:$pattern"]=1)
+  [ -z "$with_branch" ] || want["branch:$(default_branch)"]=1
   if [ "$live" != null ]; then
     if api "repos/$REPO/environments/$env/deployment-branch-policies"; then policies="$(jq -c '.branch_policies // []' <<<"$API_BODY")"
     else fail "cannot read deployment policies of $env (HTTP $API_STATUS)"; return; fi
   fi
   while IFS=$'\t' read -r id type name; do
     [ -n "$id" ] || continue
-    if [ "$type" = tag ] && [ "$name" = "$pattern" ] && [ "$present" -eq 0 ]; then present=1
-    else info "REMOVE deployment policy $type:$name"
+    key="$type:$name"
+    if [ -n "${want[$key]:-}" ]; then unset "want[$key]"; info "ok     deployment policy $key"
+    else info "REMOVE deployment policy $key"
       mutate DELETE "repos/$REPO/environments/$env/deployment-branch-policies/$id"; fi
   done < <(jq -r '.[] | [.id, (.type // "branch"), .name] | @tsv' <<<"$policies")
-  if [ "$present" -eq 1 ]; then info "ok     deployment policy tag:$pattern"
-  else info "ADD    deployment policy tag:$pattern"
-    mutate POST "repos/$REPO/environments/$env/deployment-branch-policies" "$(jq -cn --arg n "$pattern" '{name: $n, type: "tag"}')"
+  while IFS= read -r key; do
+    [ -n "$key" ] || continue
+    info "ADD    deployment policy $key"
+    mutate POST "repos/$REPO/environments/$env/deployment-branch-policies" "$(jq -cn --arg n "${key#*:}" --arg t "${key%%:*}" '{name: $n, type: $t}')"
+  done < <(printf '%s\n' "${!want[@]}" | sort)
+}
+
+# Releases are what starts the release workflows, so they must not be editable
+# or deletable once published.
+ensure_immutable_releases() {
+  section "Immutable releases"
+  if api "repos/$REPO/immutable-releases" && [ "$(jq -r '.enabled' <<<"$API_BODY")" = true ]; then
+    info "ok     immutable releases are enabled"
+  elif [ "$API_STATUS" = 200 ] || [ "$API_STATUS" = 404 ]; then
+    info "ENABLE immutable releases"
+    mutate PUT "repos/$REPO/immutable-releases"
+  else
+    fail "cannot read immutable releases of $REPO (HTTP $API_STATUS)"
   fi
 }
 
@@ -310,7 +381,7 @@ ensure_environment() { # environment-name tag-pattern
 # What this script cannot do. Printed text is meant to be forwarded as is.
 print_requests() {
   section "Requests for others (this script never changes these)"
-  local c env pkg any=0
+  local c env pkg t any=0
   if [ -n "$MISSING_TEAMS" ]; then
     any=1
     cat <<EOF
@@ -324,12 +395,24 @@ To the organization owners ($ORG admins):
   Then run this script again.
 
 EOF
-  elif [ "$NEEDS_TEAM_ACCESS" -eq 1 ]; then
+  fi
+  if [ -n "$NEEDS_ACCESS_TEAMS" ] && [ -z "$MISSING_TEAMS" ]; then
+    any=1
+    printf 'To the organization owners (%s admins):\n  Give these teams at least read access to %s:\n' "$ORG" "$REPO"
+    for t in $NEEDS_ACCESS_TEAMS; do
+      printf '    gh api -X PUT orgs/%s/teams/%s/repos/%s -f permission=push\n' "$ORG" "$t" "$REPO"
+    done
+    printf '\n'
+  fi
+  if [ -n "$MISSING_NPM_TEAMS" ]; then
     any=1
     cat <<EOF
 To the organization owners ($ORG admins):
-  Give the team $APPROVERS_TEAM at least read access to $REPO:
-    gh api -X PUT orgs/$ORG/teams/$APPROVERS_TEAM/repos/$REPO -f permission=push
+  Create the team(s):${MISSING_NPM_TEAMS} in $ORG and tell us who the members are:
+    $NPM_APPROVERS_TEAM  people who may approve an npm publish, shared across the organization's
+    npm packages; keep it small
+  The npm environment is reviewed by $NPM_APPROVERS_TEAM plus the owning team(s) ($NPM_OWNER_TEAMS), at most
+  $MAX_ENV_REVIEWERS reviewers. Give each team at least read access to $REPO. Then run this script again.
 
 EOF
   fi
@@ -359,8 +442,10 @@ EOF
     else
       cat <<EOF
 To the npm owners of @agglayer/sdk ($c):
-  List the current maintainers and the publish tokens that exist, so the extra ones can be revoked. Switching
-  to a trusted publisher (repository $REPO, the sdk release workflow, environment $env) is done at the cutover.
+  List the current maintainers and the publish tokens that exist, so the extra ones can be revoked. Then, in the
+  package settings on npmjs.com, set publishing access to "Require two-factor authentication and disallow
+  tokens", and configure a trusted publisher bound to repository $REPO, the sdk release workflow and the
+  environment $env. Both are done at the cutover, once the release workflow exists.
 
 EOF
     fi
@@ -376,9 +461,13 @@ resolve_teams
 ensure_tag_ruleset
 ensure_branch_rules
 for c in "${TARGETS[@]}"; do
-  if [ "$c" = legacy ]; then ensure_environment release 'v*'
-  else ensure_environment "release-$c" "$c/v*"; fi
+  case "$c" in
+    legacy) ensure_environment release 'v*' "[$APPROVERS_ID]" ;;
+    sdk) ensure_environment release-sdk 'sdk/v*' "$NPM_TEAM_IDS" with-default-branch ;;
+    *) ensure_environment "release-$c" "$c/v*" "[$APPROVERS_ID]" ;;
+  esac
 done
+ensure_immutable_releases
 print_requests
 
 section "Summary"

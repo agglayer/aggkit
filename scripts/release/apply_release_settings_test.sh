@@ -67,11 +67,12 @@ expect "dry run: prints the environment creation" "$(has 'would run: gh api -X P
 expect "dry run: prints the deployment policy" "$(has 'would run: gh api -X POST repos/acme/widget/environments/release/deployment-branch-policies'; echo $?)"
 expect "dry run: shows a diff for the branch ruleset" "$(has '\+ *"refs/heads/release/\*"'; echo $?)"
 expect "dry run: package requests are printed" "$(has 'ghcr.io/acme/widget'; echo $?)"
-expect "dry run: states that nothing is changed" "$(has '4 call\(s\) would be made'; echo $?)"
+expect "dry run: states that nothing is changed" "$(has '5 call\(s\) would be made'; echo $?)"
 
 run base --apply
 expect "apply: exit 0" "$([ "$RC" -eq 0 ]; echo $?)"
-expect "apply: four write calls" "$([ "$(ncalls)" -eq 4 ]; echo $?)"
+expect "apply: five write calls" "$([ "$(ncalls)" -eq 5 ]; echo $?)"
+expect "apply: immutable releases enabled" "$(called 'PUT repos/acme/widget/immutable-releases'; echo $?)"
 expect "apply: tag ruleset limited to the release team" "$(called 'POST repos/acme/widget/rulesets .*"actor_id":1001.*"target":"tag"' ; echo $?)"
 expect "apply: tag ruleset covers v* only for legacy" "$(called '"include":\["refs/tags/v\*"\]' && ! called 'refs/tags/\*/v'; echo $?)"
 expect "apply: tag ruleset has the four rules" "$(called '"type":"creation"' && called '"type":"update"' && called '"type":"deletion"' && called '"type":"non_fast_forward"'; echo $?)"
@@ -96,6 +97,7 @@ expect "drift: unknown bypass team removed, release team added, org admin kept" 
 expect "drift: missing update and non_fast_forward rules added" "$(called 'PUT repos/acme/widget/rulesets/21 .*"type":"update"' && called 'PUT repos/acme/widget/rulesets/21 .*"type":"non_fast_forward"'; echo $?)"
 expect "drift: branch ruleset gets one approval, deletion and no force push" "$(called 'PUT repos/acme/widget/rulesets/20 .*"required_approving_review_count":1' && called 'PUT repos/acme/widget/rulesets/20 .*"type":"deletion"' && called 'PUT repos/acme/widget/rulesets/20 .*"type":"non_fast_forward"'; echo $?)"
 expect "drift: environment fixed" "$(called 'PUT repos/acme/widget/environments/release .*"can_admins_bypass":false.*"prevent_self_review":true'; echo $?)"
+expect "drift: immutable releases enabled when missing" "$(called 'PUT repos/acme/widget/immutable-releases'; echo $?)"
 expect "drift: wrong branch policy removed" "$(called 'DELETE repos/acme/widget/environments/release/deployment-branch-policies/5'; echo $?)"
 expect "drift: existing tag policy kept" "$(! called 'deployment-branch-policies/6' && ! called 'POST repos/acme/widget/environments/release/deployment-branch-policies'; echo $?)"
 
@@ -106,10 +108,25 @@ expect "components: tag ruleset also covers component tags" "$(called 'PUT repos
 expect "components: branch rules also cover release/*/*" "$(called 'PUT repos/acme/widget/rulesets/20 .*"refs/heads/release/\*/\*"'; echo $?)"
 expect "components: aggkit environment from aggkit/v* tags" "$(called 'PUT repos/acme/widget/environments/release-aggkit ' && called 'release-aggkit/deployment-branch-policies \{"name":"aggkit/v\*","type":"tag"\}'; echo $?)"
 expect "components: sdk environment from sdk/v* tags" "$(called 'PUT repos/acme/widget/environments/release-sdk ' && called 'release-sdk/deployment-branch-policies \{"name":"sdk/v\*","type":"tag"\}'; echo $?)"
+expect "components: sdk environment may also deploy from the default branch" "$(called 'release-sdk/deployment-branch-policies \{"name":"develop","type":"branch"\}'; echo $?)"
+expect "components: sdk reviewers are the npm approvers and the owning team" "$(called 'PUT repos/acme/widget/environments/release-sdk .*"prevent_self_review":true,"reviewers":\[\{"id":1003,"type":"Team"\},\{"id":1004,"type":"Team"\}\]'; echo $?)"
+expect "components: image environments keep the release approvers" "$(called 'PUT repos/acme/widget/environments/release-aggkit .*"reviewers":\[\{"id":1002,"type":"Team"\}\]'; echo $?)"
+expect "components: aggkit environment has no default branch policy" "$(! called 'release-aggkit/deployment-branch-policies \{"name":"develop"'; echo $?)"
 expect "components: legacy environment untouched" "$(! called 'environments/release '; echo $?)"
 expect "components: npm request printed for sdk" "$(has 'npm owners of @agglayer/sdk'; echo $?)"
 run converged --components dev_ui
 expect "components: dev_ui package request" "$(has 'ghcr.io/acme/agglayer-dev-ui'; echo $?)"
+
+# The npm approvers team does not exist: the sdk environment waits for it.
+run npm_no_team --components legacy,sdk
+expect "no npm team dry run: exit 0" "$([ "$RC" -eq 0 ]; echo $?)"
+expect "no npm team dry run: placeholder id shown" "$(has '<id of team npm-publish-approvers>'; echo $?)"
+expect "no npm team dry run: request for the org owners" "$(has 'Create the team\(s\): npm-publish-approvers'; echo $?)"
+run npm_no_team --components legacy,sdk --apply
+expect "no npm team apply: exit 1" "$([ "$RC" -eq 1 ]; echo $?)"
+expect "no npm team apply: sdk environment not written" "$(! called 'environments/release-sdk'; echo $?)"
+NPM_OWNER_TEAMS="a b c d e f" run converged --components sdk
+expect "too many npm reviewers: exit 1" "$([ "$RC" -eq 1 ]; echo $?)"
 
 # Missing teams: the dry run still shows everything with placeholders; apply does
 # only what does not need them and fails.

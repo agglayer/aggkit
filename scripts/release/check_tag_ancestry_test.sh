@@ -70,6 +70,28 @@ run "prerelease ending in dev" 1 refs/tags/v1.2.3-rc-dev
 run "branch ref" 1 refs/heads/develop
 run "empty ref" 1 ""
 
+# Release event: the tag name and the commit of the release must match the tag.
+run_release() { # name expected(0|1) ref release_tag release_sha
+  local name="$1" want="$2" got=0
+  : >"$tmp/gh_output"
+  RELEASE_TAG="$4" RELEASE_SHA="$5" GITHUB_OUTPUT="$tmp/gh_output" GITHUB_REF="$3" "$script" >"$tmp/log" 2>&1 || got=$?
+  if [[ "$got" -ne 0 ]]; then got=1; fi
+  if [[ "$got" -eq "$want" ]]; then
+    echo "PASS: $name"
+  else
+    echo "FAIL: $name (exit $got, wanted $want)"
+    cat "$tmp/log"
+    failures=$((failures + 1))
+  fi
+}
+dev_sha="$(git rev-parse 'v1.1.0^{commit}')"
+base_sha="$(git rev-parse 'v1.0.0^{commit}')"
+run_release "release matches tag and commit" 0 refs/tags/v1.1.0 v1.1.0 "$dev_sha"
+run_release "release for another tag" 1 refs/tags/v1.1.0 v1.0.0 "$dev_sha"
+run_release "release commit differs from the tag" 1 refs/tags/v1.1.0 v1.1.0 "$base_sha"
+run_release "release with empty tag name" 1 refs/tags/v1.1.0 "" "$dev_sha"
+run_release "release with empty commit" 1 refs/tags/v1.1.0 v1.1.0 ""
+
 # Version output.
 : >"$tmp/gh_output"
 GITHUB_OUTPUT="$tmp/gh_output" GITHUB_REF=refs/tags/v0.11.2-rc.1 "$script" >/dev/null 2>&1

@@ -5,6 +5,10 @@
 # Usage: GITHUB_REF=refs/tags/v1.2.3 check_tag_ancestry.sh
 #        check_tag_ancestry.sh refs/tags/v1.2.3
 # Env:   REMOTE (default: origin), SKIP_FETCH=1 to skip fetching branches.
+#        RELEASE_TAG   the tag name of the published release (event payload); when
+#                      set (even empty), the ref must be exactly refs/tags/<RELEASE_TAG>.
+#        RELEASE_SHA   the commit the run was started for; when set (even empty),
+#                      the tag must resolve to exactly this commit.
 set -euo pipefail
 
 ref="${1:-${GITHUB_REF:-}}"
@@ -35,8 +39,18 @@ fi
 tag="${ref#refs/tags/}"
 version="${tag#v}"
 
+if [[ -n "${RELEASE_TAG+x}" && "$RELEASE_TAG" != "$tag" ]]; then
+  echo "error: the release is for tag '$RELEASE_TAG' but the run is for '$tag'" >&2
+  exit 1
+fi
+
 if ! commit="$(git rev-parse --verify --quiet "refs/tags/${tag}^{commit}")"; then
   echo "error: cannot resolve tag '$tag' to a commit" >&2
+  exit 1
+fi
+
+if [[ -n "${RELEASE_SHA+x}" && "$RELEASE_SHA" != "$commit" ]]; then
+  echo "error: tag $tag resolves to $commit, not to the commit of the release ($RELEASE_SHA)" >&2
   exit 1
 fi
 

@@ -76,6 +76,26 @@ run org_hidden
 expect "org ruleset with hidden bypass actors: MANUAL, not PASS" "$(has '^MANUAL branch-rules\[develop\].*not visible'; echo $?)"
 expect "org ruleset with hidden bypass actors: exit 0" "$([ "$RC" -eq 0 ]; echo $?)"
 
+run no_immutable
+expect "immutable releases disabled: FAIL line" "$(has '^FAIL immutable-releases'; echo $?)"
+expect "immutable releases disabled: exit 1" "$([ "$RC" -eq 1 ]; echo $?)"
+run pass
+expect "all-pass: immutable releases PASS" "$(has '^PASS immutable-releases'; echo $?)"
+expect "all-pass: npm environment is not checked by default" "$(has 'environment-npm' && echo 1 || echo 0)"
+
+run pass --components legacy,sdk
+expect "sdk: exit 0" "$([ "$RC" -eq 0 ]; echo $?)"
+expect "sdk: npm environment PASS" "$(has '^PASS environment-npm: release-sdk requires npm-publish-approvers.*tags sdk/v\* and branch develop'; echo $?)"
+expect "sdk: legacy environment still checked" "$(has '^PASS environment:'; echo $?)"
+expect "sdk: the npm team is among the teams" "$(has '^PASS teams.*npm-publish-approvers'; echo $?)"
+run npm_wrong_team --components sdk
+expect "sdk without the npm approvers team: FAIL line" "$(has '^FAIL environment-npm.*do not include team npm-publish-approvers'; echo $?)"
+expect "sdk without the npm approvers team: exit 1" "$([ "$RC" -eq 1 ]; echo $?)"
+run npm_many_reviewers --components sdk
+expect "sdk with too many reviewers: FAIL line" "$(has '^FAIL environment-npm.*more than 6 required reviewers'; echo $?)"
+run npm_policy --components sdk
+expect "sdk with a stray branch policy: FAIL line" "$(has '^FAIL environment-npm.*deployment policies'; echo $?)"
+
 run pass --repo acme/widget --components legacy
 expect "--repo and --components legacy are accepted" "$([ "$RC" -eq 0 ]; echo $?)"
 run pass --components aggkit

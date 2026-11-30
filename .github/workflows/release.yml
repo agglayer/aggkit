@@ -1,27 +1,31 @@
 name: Release
 
-# Release images are published only from a release tag, after the tag passes
-# the preflight checks and a reviewer approves the `release` environment.
+# Release images are published only when a release manager publishes a GitHub
+# Release for a release tag, after the tag passes the preflight checks and a
+# reviewer approves the `release` environment. Creating the tag is limited by the
+# tag ruleset; a tag push or a manual dispatch never starts a release.
 #
 #   preflight -> build -> publish (environment: release, needs approval)
 #
 # `build` pushes the per-platform images by digest to the staging package
 # ghcr.io/<repo>-dev (the same package used by branch builds), never to the
-# production package ghcr.io/<repo>. The reviewer approves the images that were
-# actually built (their digests are in the job summaries). Only `publish`, which
-# runs after the approval of the `release` environment, writes to the production
-# package: it assembles the tagged manifest lists from the staged digests of
-# this run, then signs and attests them. It logs in to ghcr.io with a credential
-# that exists only as a secret of the `release` environment; the workflow token
-# (GITHUB_TOKEN) is used only for the staging package. Nothing reaches
-# ghcr.io/<repo> before the approval.
+# production package ghcr.io/<repo>, and attests the provenance of each image.
+# The reviewer approves the images that were actually built (their digests are
+# in the job summaries). Only `publish`, which runs after the approval of the
+# `release` environment, writes to the production package: it verifies the
+# attestation of every staged image, assembles the tagged manifest lists from
+# the staged digests of this run and signs them. It builds nothing, and its
+# token can only request an OIDC token (id-token) and read attestations. It
+# logs in to ghcr.io with a credential that exists only as a secret of the
+# `release` environment; the workflow token (GITHUB_TOKEN) is used only for the
+# staging package. Nothing reaches ghcr.io/<repo> before the approval.
+#
+# The plain `v*` tag trigger of the earlier flow lives on only in the workflow
+# of the release/0.12 branch (see docs/release_lifecycle.md for the exception).
 
 on:
-  workflow_dispatch:
-  push:
-    tags:
-      - "v*.*.*"
-      - "v*.*.*-*"
+  release:
+    types: [published]
 
 # One release run per tag. A run waiting for approval is never cancelled by
 # another run.
@@ -41,9 +45,10 @@ env:
   REGEX_IMAGE: ${{ github.repository }}:\\d+\\.\\d+\\.\\d+
 
 jobs:
-  # Gate 1: the ref must be a release tag (vX.Y.Z or vX.Y.Z-<pre>) whose commit
-  # is on develop or on a release/* branch, and the version must not be
-  # published yet (published versions are immutable).
+  # Gate 1: the release must be for a release tag (vX.Y.Z or vX.Y.Z-<pre>) that
+  # resolves to the commit this run was started for and that is on develop or on
+  # a release/* branch, and the version must not be published yet (published
+  # versions are immutable).
   preflight:
     permissions:
       contents: read
@@ -57,8 +62,11 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Check tag ancestry
+      - name: Check the release tag, its commit and its ancestry
         id: ancestry
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_SHA: ${{ github.sha }}
         run: scripts/release/check_tag_ancestry.sh "$GITHUB_REF"
 
       - name: Check the version is not already published
@@ -81,13 +89,16 @@ jobs:
 
   # Builds the platform images and stages them by digest in the staging package
   # (STAGING_IMAGE) with the workflow token; nothing is written to the production
-  # package here. The digests of what was built are listed in each job summary
-  # for the reviewer.
+  # package here. Each platform image gets a build provenance attestation, which
+  # `publish` verifies before promoting it. The digests of what was built are
+  # listed in each job summary for the reviewer.
   build:
     needs: preflight
     permissions:
       contents: read
       packages: write
+      id-token: write
+      attestations: write
     runs-on: ${{ matrix.platform == 'linux/arm64' && 'arm-runner-2204' || 'amd-runner-2204' }}
     strategy:
       fail-fast: false
@@ -181,8 +192,6 @@ jobs:
           push: false
           platforms: ${{ matrix.platform }}
           labels: ${{ (matrix.variant.suffix == '') && steps.meta_prod.outputs.labels || steps.meta_dev.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
           build-args: |
             INCLUDE_SHELL=${{ matrix.variant.include_shell }}
           sbom: true
@@ -198,6 +207,26 @@ jobs:
           [ -n "$ver" ] || { echo "ERROR: Docker image has no version embedded"; exit 1; }
           echo "Version check passed: $ver"
           echo "VERSION_IN_IMAGE=$ver" >> "$GITHUB_ENV"
+
+      # The attested subject is the platform image inside the staged index: it
+      # is the manifest that the published manifest list references. The
+      # attestation is recorded for the production image name but not pushed
+      # there; it is stored by GitHub and found by digest.
+      - name: Find the platform image digest
+        id: platform_image
+        env:
+          STAGED: ${{ env.STAGING_IMAGE }}@${{ steps.build.outputs.digest }}
+        run: |
+          image_digest=$(docker buildx imagetools inspect --raw "$STAGED" \
+            | jq -er '[.manifests[]? | select(.platform.os != "unknown")] | if length == 1 then .[0].digest else error("expected one platform image") end')
+          echo "digest=${image_digest}" >> "$GITHUB_OUTPUT"
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        with:
+          subject-name: ${{ env.REGISTRY_IMAGE }}
+          subject-digest: ${{ steps.platform_image.outputs.digest }}
+          push-to-registry: false
 
       # The digest files are what `publish` lists and promotes.
       - name: Export digest
@@ -233,22 +262,25 @@ jobs:
   # summaries); this job runs after the approval and promotes exactly these
   # digests.
   #
-  # Creates the tagged multi-platform manifest lists in the production package
-  # from the staged digests built in this run (taken from the build artifacts,
-  # not looked up by tag), then signs each one with cosign (keyless, bound to
-  # this workflow's identity) and pushes a GitHub build-provenance attestation
-  # for it to the registry. The signatures and attestations are pushed with the
-  # same release credential. Both variants are handled in this one job so that
-  # a release needs a single approval.
+  # First verifies, for every staged platform image of this run, the build
+  # provenance attestation made by `build` (this workflow, this commit, this
+  # tag). Then creates the tagged multi-platform manifest lists in the
+  # production package from the staged digests (taken from the build artifacts,
+  # not looked up by tag) and signs each one with cosign (keyless, bound to
+  # this workflow's identity). The signatures are pushed with the release
+  # credential. Both variants are handled in this one job so that a release
+  # needs a single approval.
+  #
+  # The job builds and tests nothing, and its token has no write scope except
+  # id-token (needed for the keyless signature); attestations are read-only.
   publish:
     needs:
       - preflight
       - build
     # No packages permission: the workflow token cannot write any package here.
     permissions:
-      contents: read
       id-token: write
-      attestations: write
+      attestations: read
     environment: release
     runs-on: ubuntu-latest
     steps:
@@ -300,6 +332,37 @@ jobs:
           registry: ${{ env.REGISTRY }}
           username: ${{ secrets.RELEASE_REGISTRY_USER }}
           password: ${{ secrets.RELEASE_REGISTRY_TOKEN }}
+
+      # Every staged platform image must have a provenance attestation made by
+      # the build job of this very run: this workflow file, the release tag and
+      # the commit of the release. Nothing is promoted otherwise.
+      - name: Verify the attestations of the staged images
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: /tmp/digests
+        run: |
+          verified=0
+          for f in *; do
+            digest="${f%%.*}"
+            if ! [[ "$digest" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::unexpected digest file name: $f"
+              exit 1
+            fi
+            image_digest=$(docker buildx imagetools inspect --raw "${STAGING_IMAGE}@sha256:${digest}" \
+              | jq -er '[.manifests[]? | select(.platform.os != "unknown")] | if length == 1 then .[0].digest else error("expected one platform image") end')
+            gh attestation verify "oci://${STAGING_IMAGE}@${image_digest}" \
+              --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/release.yml" \
+              --source-ref "$GITHUB_REF" \
+              --source-digest "$GITHUB_SHA"
+            echo "verified ${f#*.}: ${image_digest}"
+            verified=$((verified + 1))
+          done
+          # Two platforms for each of the two variants.
+          if [ "$verified" -ne 4 ]; then
+            echo "::error::expected 4 staged platform images, verified ${verified}"
+            exit 1
+          fi
 
       # Sources are the staged per-platform digests of this run; each manifest
       # list is created in the production package under the final tags. The
@@ -370,20 +433,6 @@ jobs:
         run: |
           cosign sign --yes "${IMAGE_PROD}@${DIGEST_PROD}"
           cosign sign --yes "${IMAGE_DEV}@${DIGEST_DEV}"
-
-      - name: Attest build provenance (prod)
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
-        with:
-          subject-name: ${{ steps.manifest.outputs.image_prod }}
-          subject-digest: ${{ steps.manifest.outputs.digest_prod }}
-          push-to-registry: true
-
-      - name: Attest build provenance (dev)
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
-        with:
-          subject-name: ${{ steps.manifest.outputs.image_dev }}
-          subject-digest: ${{ steps.manifest.outputs.digest_dev }}
-          push-to-registry: true
 
       - name: Inspect images
         env:
