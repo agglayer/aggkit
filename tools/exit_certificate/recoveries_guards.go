@@ -18,11 +18,12 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 )
 
-// Anti-drain guards of the version-1 recoveries (recoveries.go, recoveries_v1.go).
+// Anti-drain guards of the recoveries (recoveries.go, recoveries_v1.go).
 //
-// A version-1 case is verified by the kit on a fork that replays every exit certified so far and then runs
-// the case's move.sh, so its outputs carry the deposit count each BridgeEvent got there and its
-// origin_SC_funds names the contracts that paid for them. The step checks both against our own state:
+// A case is verified by the kit (submission/verify.sh) on a fork that loads the latest archived state — every
+// exit certified so far — and then runs the case's move.sh, so the outputs of its recovery-verify.json carry
+// the deposit count each BridgeEvent got there and its origin_SC_funds names the contracts that paid for them.
+// The step checks both against our own state:
 //
 //   - per-contract budget: what the cases take from a contract (per token, origin_SC_funds) can never exceed
 //     its balance at the frozen L2 snapshot (the first run's target block — the L2 is halted), minus what
@@ -34,8 +35,8 @@ import (
 
 const fileRecoveriesSCFunds = "recoveries-sc-funds.json"
 
-// RecoveredSCFunds is the cumulative amount recovered from one (contract, token) of the version-1
-// origin_SC_funds, with the contract's balance at the L2 snapshot block it is bounded by.
+// RecoveredSCFunds is the cumulative amount recovered from one (contract, token) of origin_SC_funds, with the
+// contract's balance at the L2 snapshot block it is bounded by.
 type RecoveredSCFunds struct {
 	Contract           common.Address `json:"contract"`
 	OriginNetwork      uint32         `json:"originNetwork"`
@@ -48,14 +49,13 @@ type RecoveredSCFunds struct {
 
 // recoveriesEnv is what applyRecoveries needs besides the state and the cases.
 type recoveriesEnv struct {
-	// L2NetworkID is the exiting network: a version-1 Message comes from it; a Transfer cannot bridge a token
-	// native to it.
+	// L2NetworkID is the exiting network: a Message comes from it; a Transfer cannot bridge a token native to it.
 	L2NetworkID uint32
 	// NextDepositCount is the deposit count the first exit of this delta gets: the size of the previous run's
-	// exit tree. Only used with version-1 cases.
+	// exit tree. Unset when the case is already in the ledger (nothing to apply).
 	NextDepositCount uint32
-	// SCBalance returns a contract's balance of an L2 token (zero = native ETH) at the L2 snapshot block. Only
-	// used with version-1 cases.
+	// SCBalance returns a contract's balance of an L2 token (zero = native ETH) at the L2 snapshot block. Unset
+	// when the case is already in the ledger.
 	SCBalance func(contract, l2Token common.Address) (*big.Int, error)
 }
 
@@ -71,7 +71,7 @@ type scFundsKey struct {
 	Token    tokenKey
 }
 
-// checkSCBudgets checks, per (contract, token) of the origin_SC_funds of the new version-1 cases, that the
+// checkSCBudgets checks, per (contract, token) of the origin_SC_funds of the new cases, that the
 // contract's balance at the L2 snapshot covers what earlier deltas recovered from it plus what this batch
 // takes, and returns the updated cumulative state and the summary rows. It changes nothing.
 func checkSCBudgets(
@@ -95,8 +95,8 @@ func checkSCBudgets(
 		return st.SCRecovered, nil, nil
 	}
 	if env.SCBalance == nil {
-		return nil, nil, []error{errors.New("version-1 recoveries need the contracts' balances at the L2 " +
-			"snapshot block, and none can be read")}
+		return nil, nil, []error{errors.New("recoveries need the contracts' balances at the L2 snapshot block, " +
+			"and none can be read")}
 	}
 	sort.Slice(order, func(i, j int) bool { return scFundsKeyLess(order[i], order[j]) })
 
@@ -165,30 +165,16 @@ func scFundsKeyLess(a, b scFundsKey) bool {
 	return a.Token.OriginTokenAddress.Hex() < b.Token.OriginTokenAddress.Hex()
 }
 
-// checkRecoveryDepositCounts requires every version-1 entry's deposit_count to be the deposit count its exit
-// gets in this delta: next + its position in the buildRecoveryExits order (the merged legacy exits first, then
-// the version-1 outputs in case and output order).
+// checkRecoveryDepositCounts requires every entry's deposit_count to be the deposit count its exit gets in this
+// delta: next + its position in the buildRecoveryExits order (case and output order).
 //
-// It assumes every case passed its checks: each version-1 output then has exactly one entry, in order, so an
-// entry's position within its case is its outputs[] index.
+// It assumes every case passed its checks: each output then has exactly one entry, in order, so an entry's
+// position within its case is its outputs[] index.
 func checkRecoveryDepositCounts(applied []RecoveryLedgerEntry, next uint32) error {
-	type legacyKey struct {
-		Dest  common.Address
-		Token tokenKey
-	}
-	legacy := map[legacyKey]bool{}
-	for _, a := range applied {
-		if a.Version == recoveryVersionLegacy {
-			legacy[legacyKey{a.Destination, tokenKey{a.OriginNetwork, a.OriginTokenAddress}}] = true
-		}
-	}
 	var errs []error
-	position := uint64(len(legacy))
+	position := uint64(0)
 	outputIdx := map[string]int{}
 	for _, a := range applied {
-		if a.Version == recoveryVersionLegacy {
-			continue
-		}
 		i := outputIdx[a.CaseHash]
 		outputIdx[a.CaseHash] = i + 1
 		want := uint64(next) + position
@@ -200,8 +186,8 @@ func checkRecoveryDepositCounts(applied []RecoveryLedgerEntry, next uint32) erro
 		if uint64(*a.DepositCount) != want {
 			errs = append(errs, fmt.Errorf("%s: outputs[%d]: deposit_count %d, but this exit gets deposit count %d "+
 				"in this delta (the previous run's exit tree has %d leaves, and it is exit %d of the delta): the case "+
-				"was not built on the current exit tree (stale or replayed) or the cases are not in the order the "+
-				"kit simulated them", a.Source, i, *a.DepositCount, want, next, want-uint64(next)))
+				"was not verified on the latest certified state (stale or replayed): run the kit's verify.sh on it "+
+				"again", a.Source, i, *a.DepositCount, want, next, want-uint64(next)))
 		}
 	}
 	return errors.Join(errs...)
@@ -210,7 +196,7 @@ func checkRecoveryDepositCounts(applied []RecoveryLedgerEntry, next uint32) erro
 // --- environment of a --step recoveries run ---
 
 // newRecoveriesEnv builds the environment of a recoveries run. The deposit count and the balance reader are
-// only set up when the batch has a version-1 case: legacy-only batches need neither the previous exit tree nor
+// only set up when there is a case to apply: one already in the ledger needs neither the previous exit tree nor
 // the L2 RPC.
 func newRecoveriesEnv(
 	ctx context.Context, cfg *Config, st *recoveriesState, cases []recoveryCase,
@@ -220,24 +206,23 @@ func newRecoveriesEnv(
 	for _, l := range st.Ledger {
 		applied[l.CaseHash] = true
 	}
-	needV1 := false
+	pending := false
 	for _, c := range cases {
-		if c.version() == recoveryVersionV1 && !applied[c.CaseHash] {
-			needV1 = true
+		if !applied[c.CaseHash] {
+			pending = true
 			break
 		}
 	}
-	if !needV1 {
+	if !pending {
 		return env, nil
 	}
 	if st.TargetBlock == nil {
-		return nil, fmt.Errorf("version-1 recoveries read the contracts' balances at the L2 snapshot block, but the "+
+		return nil, fmt.Errorf("recoveries read the contracts' balances at the L2 snapshot block, but the "+
 			"recoveries state has no %s: copy the one of the first (non-delta) run next to the state files",
 			fileStep0TargetBlock)
 	}
 	if cfg.L2RPCURL == "" {
-		return nil, errors.New("version-1 recoveries need l2RpcUrl to read the contracts' balances at the L2 " +
-			"snapshot block")
+		return nil, errors.New("recoveries need l2RpcUrl to read the contracts' balances at the L2 snapshot block")
 	}
 	next, err := previousRunNextDepositCount(ctx, filepath.Join(cfg.Options.PreviousRun, fileStepGLiteDB))
 	if err != nil {
@@ -249,7 +234,7 @@ func newRecoveriesEnv(
 	env.SCBalance = func(contract, l2Token common.Address) (*big.Int, error) {
 		return l2BalanceAt(ctx, url, contract, l2Token, block)
 	}
-	log.Infof("Recoveries: version-1 checks against the exit tree of %s (next deposit count %d) and the L2 "+
+	log.Infof("Recoveries: checks against the exit tree of %s (next deposit count %d) and the L2 "+
 		"balances at block %d", cfg.Options.PreviousRun, next, block)
 	return env, nil
 }
@@ -258,7 +243,7 @@ func newRecoveriesEnv(
 // the lite DB: the previous run is never modified (opening SQLite in place would leave side files there).
 func previousRunNextDepositCount(ctx context.Context, dbPath string) (uint32, error) {
 	if !fileExists(dbPath) {
-		return 0, fmt.Errorf("previous run local exit tree DB %s not found: version-1 recoveries check their "+
+		return 0, fmt.Errorf("previous run local exit tree DB %s not found: recoveries check their "+
 			"deposit counts against it", dbPath)
 	}
 	tmp, err := os.MkdirTemp("", "exit-cert-recoveries-")
@@ -328,7 +313,7 @@ func normalizeHexQuantity(s string) string {
 // --- Step G2 (delta) re-check ---
 
 // verifyRecoveryDepositCounts checks, when this delta's exits come from --step recoveries, that the leaves
-// Step G2 appends are, at the deposit counts the recoveries step recorded for its version-1 exits, exactly
+// Step G2 appends are, at the deposit counts the recoveries step recorded for its exits, exactly
 // those exits — so a delta exits file reordered or edited after --step recoveries cannot drift from the
 // ledger. The ledger is the one next to options.deltaExitsFile, else <outputDir>/recoveries; its entries of
 // this delta are those whose case is not in the previous run's ledger. Without a ledger there is nothing to
@@ -382,7 +367,7 @@ func verifyRecoveryDepositCounts(
 	return errors.Join(errs...)
 }
 
-// ledgerEntryMatchesLeaf compares a version-1 ledger entry with the leaf appended at its deposit count.
+// ledgerEntryMatchesLeaf compares a ledger entry with the leaf appended at its deposit count.
 func ledgerEntryMatchesLeaf(l RecoveryLedgerEntry, leaf bridgesyncerlite.BridgeLeaf) error {
 	leafType := uint8(0)
 	if l.isMessage() {

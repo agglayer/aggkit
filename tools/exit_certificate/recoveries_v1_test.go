@@ -48,9 +48,10 @@ func v1Output(leafType string, originNetwork uint32, origin common.Address, dest
 // v1Doc renders a version-1 document whose outputs get deposit counts 0, 1, ... (v1DocAt).
 func v1Doc(outputs ...string) string { return v1DocAt(0, outputs...) }
 
-// v1DocAt renders a version-1 document as the kit writes it: each output without a deposit_count gets first +
-// its index, and origin_SC_funds is one contract (recSCContract) paying, per token, what the outputs bridge (a
-// Transfer its token_info, a Message ETH; outputs of amount 0 or unparsable are skipped).
+// v1DocAt renders a recovery-verify.json as the kit's verify.sh writes it: each output without a deposit_count
+// gets first + its index, origin_SC_funds is one contract (recSCContract) paying, per token, what the outputs
+// bridge (a Transfer its token_info, a Message ETH; outputs of amount 0 or unparsable are skipped), and
+// metadata.case_hash is the sha256 of the rest of the document (one hash per distinct document).
 func v1DocAt(first uint32, outputs ...string) string {
 	objs := make([]json.RawMessage, len(outputs))
 	totals := map[tokenKey]*big.Int{}
@@ -102,8 +103,13 @@ func v1DocAt(first uint32, outputs ...string) string {
 		}
 		funds = append(funds, map[string]any{"address": recSCContract.Hex(), "tokens": tokens})
 	}
-	b, err := json.Marshal(map[string]any{"version": 1, "outputs": objs, "origin_SC_funds": funds})
+	doc := map[string]any{"version": 1, "outputs": objs, "origin_SC_funds": funds}
+	b, err := json.Marshal(doc)
 	if err != nil {
+		panic(err)
+	}
+	doc["metadata"] = map[string]any{"case_hash": hexSHA256(b)}
+	if b, err = json.Marshal(doc); err != nil {
 		panic(err)
 	}
 	return string(b)
@@ -119,36 +125,80 @@ func testRecEnv() *recoveriesEnv {
 	}
 }
 
-// v1Case parses a version-1 document into a case, as loadRecoveryCase does.
+// v1Case parses a recovery-verify.json into a case as loadRecoveryCase does, with the case hash `hash` instead of
+// the document's metadata.case_hash.
 func v1Case(t *testing.T, source, hash, doc string) recoveryCase {
 	t.Helper()
 	rec, err := parseRecoveryFileV1([]byte(doc))
 	require.NoError(t, err)
-	return recoveryCase{Source: source, CaseHash: hash, RecoveryHash: hexSHA256([]byte(doc)), Exits: rec.Exits,
+	return recoveryCase{Source: source, CaseHash: hash, RecoveryHash: rec.RecoveryHash, Exits: rec.Exits,
 		OriginSCFunds: rec.OriginSCFunds}
 }
 
-func TestRecoveryFileVersion(t *testing.T) {
-	v, err := recoveryFileVersion([]byte(recDoc))
+// metadata.case_hash is required: it is the ledger key of the case, the hash its signatures cover.
+func TestParseRecoveryFileV1_Metadata(t *testing.T) {
+	doc := v1Doc(v1Output("Transfer", 0, recOrigin, 0, recDest1, "50", "0x"))
+	rec, err := parseRecoveryFileV1([]byte(doc))
 	require.NoError(t, err)
-	require.Equal(t, recoveryVersionLegacy, v)
+	require.Regexp(t, `^[0-9a-f]{64}$`, rec.CaseHash)
 
-	v, err = recoveryFileVersion([]byte(`{"version":1,"outputs":[]}`))
-	require.NoError(t, err)
-	require.Equal(t, recoveryVersionV1, v)
-
-	for name, doc := range map[string]string{
-		"future version":   `{"version":2,"outputs":[]}`,
-		"version string":   `{"version":"1","outputs":[]}`,
-		"version null":     `{"version":null,"outputs":[]}`,
-		"not an object":    `[1]`,
-		"top level null":   `null`,
-		"not json":         `{`,
-		"version fraction": `{"version":1.5}`,
-	} {
-		_, err := recoveryFileVersion([]byte(doc))
-		require.Error(t, err, name)
+	var m map[string]any
+	require.NoError(t, json.Unmarshal([]byte(doc), &m))
+	render := func(metadata any) string {
+		c := map[string]any{}
+		for k, v := range m {
+			c[k] = v
+		}
+		if metadata == nil {
+			delete(c, "metadata")
+		} else {
+			c["metadata"] = metadata
+		}
+		b, err := json.Marshal(c)
+		require.NoError(t, err)
+		return string(b)
 	}
+	for name, tc := range map[string]struct {
+		metadata any
+		want     string
+	}{
+		"no metadata":          {nil, "missing field: metadata.case_hash"},
+		"no case_hash":         {map[string]any{}, "missing field: metadata.case_hash"},
+		"uppercase case_hash":  {map[string]any{"case_hash": strings.ToUpper(rec.CaseHash)}, "64 lowercase hex"},
+		"0x case_hash":         {map[string]any{"case_hash": "0x" + rec.CaseHash[2:]}, "64 lowercase hex"},
+		"short case_hash":      {map[string]any{"case_hash": rec.CaseHash[:63]}, "64 lowercase hex"},
+		"unknown metadata key": {map[string]any{"case_hash": rec.CaseHash, "case_id": "x"}, "unknown field"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := parseRecoveryFileV1([]byte(render(tc.metadata)))
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
+}
+
+// The recovery hash identifies the recovery, not where it was verified: it ignores metadata, the deposit counts
+// and the JSON formatting, and changes with anything else.
+func TestParseRecoveryFileV1_RecoveryHash(t *testing.T) {
+	outputs := []string{
+		v1Output("Transfer", 0, recOrigin, 0, recDest1, "50", "0x"),
+		v1Output("Message", recL2Network, recSender, 0, recL1Target, "0", "0xbeef"),
+	}
+	hash := func(doc string) string {
+		t.Helper()
+		rec, err := parseRecoveryFileV1([]byte(doc))
+		require.NoError(t, err)
+		return rec.RecoveryHash
+	}
+	base := hash(v1DocAt(3, outputs...))
+	require.Equal(t, base, hash(v1DocAt(9, outputs...)), "other deposit counts")
+	var m map[string]any
+	require.NoError(t, json.Unmarshal([]byte(v1DocAt(3, outputs...)), &m))
+	m["metadata"] = map[string]any{"case_hash": strings.Repeat("ab", 32)}
+	indented, err := json.MarshalIndent(m, "", "    ")
+	require.NoError(t, err)
+	require.Equal(t, base, hash(string(indented)), "another case hash and another formatting")
+	require.NotEqual(t, base, hash(v1DocAt(3, outputs[0], v1Output("Message", recL2Network, recSender, 0,
+		recL1Target, "0", "0xbeee"))), "another output")
 }
 
 func TestParseRecoveryFileV1(t *testing.T) {
@@ -314,61 +364,6 @@ func TestApplyRecoveries_V1OutputsBecomeExitsInOrder(t *testing.T) {
 	}
 }
 
-func TestApplyRecoveries_V1MixedWithLegacy(t *testing.T) {
-	st := newRecoveriesState()
-	v1 := v1DocAt(2, // after the 2 merged legacy exits
-
-		v1Output("Message", recL2Network, recSender, 0, recL1Target, "0", "0x01"),
-		v1Output("Transfer", 0, recOrigin, 0, recDest1, "40", "0x"),
-		v1Output("Transfer", 0, common.Address{}, 0, recDest2, "10", "0x"),
-	)
-	out, err := applyRecoveries(st, testRecEnv(), []recoveryCase{
-		v1Case(t, "v1.tgz", "h-v1", v1),
-		recCase("legacy.tgz", "h-legacy", recLocked1, recDest1,
-			RecoveryFund{Token: "native", Amount: "100"}, RecoveryFund{Token: recWrapped.Hex(), Amount: "10"}),
-	})
-	require.NoError(t, err)
-
-	// native: 100 (legacy) + 10 (v1 transfer); token: 10 (legacy) + 40 (v1). The Message moves nothing.
-	require.Equal(t, "890", st.SC[0].PendingSCLockedBalance)
-	require.Equal(t, "110", st.SC[0].RecoveredSCLockedBalance)
-	require.Equal(t, "450", st.SC[1].PendingSCLockedBalance)
-	require.Equal(t, "4110", st.Checks[0].CertificateAmount)
-	require.Equal(t, "890", st.Checks[0].SkippedSCLockedAmount)
-
-	// ledger, in the order of the cases: 3 v1 entries (one per output, no locked contract) + 2 legacy entries.
-	require.Len(t, st.Ledger, 5)
-	for _, l := range st.Ledger[:3] {
-		require.Equal(t, recoveryVersionV1, l.Version)
-		require.Nil(t, l.LockedContract)
-		require.Equal(t, hexSHA256([]byte(v1)), l.RecoveryHash)
-		require.Equal(t, "h-v1", l.CaseHash)
-	}
-	require.Equal(t, recoveryLeafMessage, st.Ledger[0].LeafType)
-	require.Equal(t, "0x01", st.Ledger[0].Metadata)
-	require.Equal(t, recoveryLeafTransfer, st.Ledger[1].LeafType)
-	require.Equal(t, recWrapped, st.Ledger[1].Token, "a v1 Transfer records the L2 token it consumes")
-	for _, l := range st.Ledger[3:] {
-		require.Equal(t, recoveryVersionLegacy, l.Version)
-		require.NotNil(t, l.LockedContract)
-		require.Empty(t, l.LeafType)
-	}
-
-	// exits: the legacy ones first (merged per destination+token and sorted, as always), then the v1 outputs
-	// as they are — a legacy and a v1 Transfer to the same wallet stay two exits.
-	require.Len(t, out.Exits, 5)
-	require.Equal(t, "100", out.Exits[0].Amount.String())
-	require.Equal(t, common.Address{}, out.Exits[0].TokenInfo.OriginTokenAddress)
-	require.Equal(t, "10", out.Exits[1].Amount.String())
-	require.Equal(t, recOrigin, out.Exits[1].TokenInfo.OriginTokenAddress)
-	require.Equal(t, bridgetypes.LeafTypeMessage, out.Exits[2].LeafType)
-	require.Equal(t, []byte{0x01}, out.Exits[2].Metadata)
-	require.Equal(t, "40", out.Exits[3].Amount.String())
-	require.Equal(t, common.HexToAddress(recDest1), out.Exits[3].DestinationAddress)
-	require.Equal(t, "10", out.Exits[4].Amount.String())
-	require.Equal(t, common.HexToAddress(recDest2), out.Exits[4].DestinationAddress)
-}
-
 func TestApplyRecoveries_V1Errors_LeaveStateUntouched(t *testing.T) {
 	tests := map[string]struct {
 		doc     string
@@ -394,7 +389,7 @@ func TestApplyRecoveries_V1Errors_LeaveStateUntouched(t *testing.T) {
 			st := newRecoveriesState()
 			before := newRecoveriesState()
 			_, err := applyRecoveries(st, testRecEnv(), []recoveryCase{
-				recCase("ok", "h-ok", recLocked1, recDest1, RecoveryFund{Token: "native", Amount: "1"}),
+				v1Case(t, "ok", "h-ok", v1Doc(v1Output("Transfer", 0, common.Address{}, 0, recDest2, "1", "0x"))),
 				v1Case(t, "bad", "h-bad", tc.doc),
 			})
 			require.ErrorContains(t, err, tc.wantErr)
@@ -414,7 +409,7 @@ func TestApplyRecoveries_V1MessageOnly(t *testing.T) {
 	require.Len(t, st.Ledger, 1)
 	require.Equal(t, common.Address{}, st.Ledger[0].Token)
 
-	// the same case again is skipped, as a legacy one.
+	// the same case again is skipped.
 	out, err = applyRecoveries(st, testRecEnv(), []recoveryCase{v1Case(t, "m-again", "h",
 		v1Doc(v1Output("Message", recL2Network, recSender, 0, recL1Target, "0", "0xbeef")))})
 	require.NoError(t, err)
@@ -422,125 +417,73 @@ func TestApplyRecoveries_V1MessageOnly(t *testing.T) {
 	require.Empty(t, out.Exits)
 }
 
-// The case hash is the ledger key: it must stay what the kit's ownership-proof/case-hash.sh prints, for both
-// formats. The expected values were computed with sha256sum, as the script does:
-//
-//	(sha256sum recovery.json move.sh | sha256sum)   — and `sha256sum recovery.json` without a move.sh.
-func TestRecoveryCaseHash_Golden(t *testing.T) {
-	const legacy = `{"locked_contract":"0x1111111111111111111111111111111111111111",` +
-		`"destination":"0x2222222222222222222222222222222222222222","funds":[{"token":"native","amount":"100"}]}`
-	require.Equal(t, "14d1401bbedee2d4617268dd787f4a51f617ed6459aa8149b43ac22d0c8f501b", hexSHA256([]byte(legacy)))
-	require.Equal(t, "451b5cc40050141199a84f9760bec7fa732adcad6feb4ba05c83f6632c0df882",
-		recoveryCaseHash([]byte(legacy), []byte("#!/bin/bash\n")))
-	require.Equal(t, "14d1401bbedee2d4617268dd787f4a51f617ed6459aa8149b43ac22d0c8f501b",
-		recoveryCaseHash([]byte(legacy), nil))
-
-	// through the loader, for a legacy and a version-1 package: the format does not change how it is hashed.
-	dir := t.TempDir()
-	v1 := v1Doc(v1Output("Message", recL2Network, recSender, 0, recL1Target, "0", "0xbeef"))
-	writeKitTgz(t, dir, "legacy.tgz", map[string]string{"recovery.json": legacy, "move.sh": "#!/bin/bash\n"})
-	writeKitTgz(t, dir, "v1.tgz", map[string]string{"recovery.json": v1, "move.sh": "#!/bin/bash\n"})
-	cases, err := loadRecoveryCases(dir)
-	require.NoError(t, err)
-	require.Len(t, cases, 2)
-	byVersion := map[int]recoveryCase{}
-	for _, c := range cases {
-		byVersion[c.version()] = c
-	}
-	require.Equal(t, "451b5cc40050141199a84f9760bec7fa732adcad6feb4ba05c83f6632c0df882",
-		byVersion[recoveryVersionLegacy].CaseHash)
-	require.NotNil(t, byVersion[recoveryVersionLegacy].Recovery)
-	require.Equal(t, recoveryCaseHash([]byte(v1), []byte("#!/bin/bash\n")), byVersion[recoveryVersionV1].CaseHash)
-	require.Len(t, byVersion[recoveryVersionV1].Exits, 1)
-
-	// an unsupported version is refused when loading, naming the file.
-	bad := writeKitTgz(t, t.TempDir(), "v2.tgz", map[string]string{"recovery.json": `{"version":2,"outputs":[]}`})
-	_, err = loadRecoveryCases(bad)
-	require.ErrorContains(t, err, "unsupported version 2")
-	require.ErrorContains(t, err, "v2.tgz")
-}
-
-// Backward compatibility: a ledger written before version 1 (no recoveryHash/version/leafType) still makes its
-// legacy cases be skipped by case hash, and its entries keep their JSON shape when written back.
+// Backward compatibility: a ledger written for the legacy recovery.json format (no recoveryHash/version/leafType,
+// a lockedContract) is still read: its case hashes are skipped, and its entries keep their JSON shape when
+// written back.
 func TestApplyRecoveries_LegacyLedgerStillRecognised(t *testing.T) {
-	legacyLedger := `[{"caseHash":"h-old","source":"old.tgz","lockedContract":"` + recLocked1 + `","destination":"` +
+	legacyLedger := `[{"caseHash":"h-old","source":"old.tgz","lockedContract":"0x1111111111111111111111111111111111111111","destination":"` +
 		recDest1 + `","token":"0x0000000000000000000000000000000000000000","originNetwork":0,` +
 		`"originTokenAddress":"0x0000000000000000000000000000000000000000","amount":"100"}]`
 	st := newRecoveriesState()
 	require.NoError(t, json.Unmarshal([]byte(legacyLedger), &st.Ledger))
 
 	out, err := applyRecoveries(st, testRecEnv(), []recoveryCase{
-		recCase("old-again.tgz", "h-old", recLocked1, recDest1, RecoveryFund{Token: "native", Amount: "100"}),
-		v1Case(t, "new.tgz", "h-new", v1Doc(v1Output("Transfer", 0, recOrigin, 0, recDest1, "5", "0x"))),
+		v1Case(t, "old-again", "h-old", v1Doc(nativeTransfer("100"))),
+		v1Case(t, "new", "h-new", v1Doc(v1Output("Transfer", 0, recOrigin, 0, recDest1, "5", "0x"))),
 	})
 	require.NoError(t, err)
-	require.Equal(t, []string{"old-again.tgz"}, out.Skipped)
+	require.Equal(t, []string{"old-again"}, out.Skipped)
 	require.Len(t, out.Applied, 1)
-	require.Equal(t, recNativePending, st.SC[0].PendingSCLockedBalance, "the skipped legacy case moves nothing")
-
-	// the legacy contract+token+destination guard still reads the old entries.
-	_, err = applyRecoveries(newLedgerState(t, legacyLedger), testRecEnv(), []recoveryCase{
-		recCase("repack.tgz", "h-repack", recLocked1, recDest1, RecoveryFund{Token: "native", Amount: "1"})})
-	require.ErrorContains(t, err, "already recovered")
+	require.Equal(t, recNativePending, st.SC[0].PendingSCLockedBalance, "the skipped case moves nothing")
 
 	b, err := json.Marshal(st.Ledger[:1])
 	require.NoError(t, err)
 	require.JSONEq(t, legacyLedger, string(b))
 }
 
-func newLedgerState(t *testing.T, ledger string) *recoveriesState {
-	t.Helper()
-	st := newRecoveriesState()
-	require.NoError(t, json.Unmarshal([]byte(ledger), &st.Ledger))
-	return st
-}
-
-// The same recovery.json re-packaged with another move.sh has another case hash: it is not applied again.
+// The same recovery packaged again with another move.sh has another case hash: it is not applied again.
 func TestApplyRecoveries_V1RepackagedCaseRefused(t *testing.T) {
 	doc := v1Doc(v1Output("Transfer", 0, recOrigin, 0, recDest1, "5", "0x"))
 	st := newRecoveriesState()
-	_, err := applyRecoveries(st, testRecEnv(), []recoveryCase{v1Case(t, "a.tgz", "h-a", doc)})
+	_, err := applyRecoveries(st, testRecEnv(), []recoveryCase{v1Case(t, "a", "h-a", doc)})
 	require.NoError(t, err)
-	_, err = applyRecoveries(st, testRecEnv(), []recoveryCase{v1Case(t, "b.tgz", "h-b", doc)})
+	// verified again on a later state: other deposit counts, same recovery.
+	env := testRecEnv()
+	env.NextDepositCount = 1
+	_, err = applyRecoveries(st, env, []recoveryCase{v1Case(t, "b", "h-b",
+		v1DocAt(1, v1Output("Transfer", 0, recOrigin, 0, recDest1, "5", "0x")))})
 	require.ErrorContains(t, err, "already in the recoveries ledger under case hash h-a")
 }
 
-// A legacy-only, a version-1-only and a mixed batch through the step, chained: the ledger carries over, so the
-// cases of an earlier run — of either format — are skipped in the next one.
+// Three deltas through the step, chained: the ledger and the per-contract budget carry over, a case already
+// applied is skipped, and a case verified on an older state (its deposit counts are taken) is refused.
 func TestRunRecoveries_V1EndToEndAndChaining(t *testing.T) {
 	root := t.TempDir()
 	first := filepath.Join(root, "output-first")
-	st := newRecoveriesState()
-	writeJSONFile(t, first, fileStep0LBT, st.LBT)
-	writeJSONFile(t, first, fileStepCSCLockedValues, st.SC)
-	writeJSONFile(t, first, fileStepFChecks, st.Checks)
-	writeJSONFile(t, first, fileStep0TargetBlock, uint64(1234))
-	// each previous run holds its exit tree: 5 leaves after the first run, + 1 legacy exit (delta 1), + 2 (delta 2).
-	writeLiteTree(t, filepath.Join(first, fileStepGLiteDB), baseLeaves(5))
+	// each previous run holds its exit tree: 5 leaves after the first run, + 1 (delta 1), + 2 (delta 2).
+	writeFirstRun(t, first, 5)
 	rpc := balanceRPCStub(t, 1234)
 
-	v1 := v1DocAt(6,
+	caseA := v1DocAt(5, nativeTransfer("100"))
+	caseB := v1DocAt(6,
 		v1Output("Message", recL2Network, recSender, 0, recL1Target, "0", "0xabcd"),
 		v1Output("Transfer", 0, recOrigin, 0, recDest2, "20", "0x"),
 	)
-	v1b := v1DocAt(8, v1Output("Message", recL2Network, recSender, 0, recL1Target, "7", "0xabce"))
-	run := func(name, previous string, packages map[string]map[string]string) (string, error) {
-		casesDir := filepath.Join(root, "cases-"+name)
-		require.NoError(t, os.MkdirAll(casesDir, 0o755))
-		for file, content := range packages {
-			writeKitTgz(t, casesDir, file, content)
-		}
+	caseC := v1DocAt(8, v1Output("Message", recL2Network, recSender, 0, recL1Target, "7", "0xabce"))
+	// run writes doc as <dir>/recovery-verify.json and runs the step on it.
+	run := func(name, previous, doc string) (string, error) {
+		caseDir := filepath.Join(root, "case-"+name)
+		require.NoError(t, os.MkdirAll(caseDir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(caseDir, fileRecoveryVerify), []byte(doc), 0o600))
 		cfg := &Config{L2NetworkID: recL2Network, L2RPCURL: rpc, Options: Options{
 			DeltaMode: true, PreviousRun: previous, OutputDir: filepath.Join(root, "output-"+name),
-			RecoveriesPath: casesDir,
+			RecoveriesPath: caseDir,
 		}}
 		return filepath.Join(cfg.Options.OutputDir, dirRecoveries), runRecoveries(t.Context(), cfg)
 	}
-	legacyPkg := map[string]string{"recovery.json": recDoc, "move.sh": "m1"}
-	v1Pkg := map[string]string{"recovery.json": v1, "move.sh": "m2", "case-hash.txt": "x", "signatures.json": "[]"}
 
-	// delta 1: legacy only.
-	out1, err := run("delta-1", first, map[string]map[string]string{"legacy.tgz": legacyPkg})
+	// delta 1: case A.
+	out1, err := run("delta-1", first, caseA)
 	require.NoError(t, err)
 	exits, err := LoadDeltaExits(filepath.Join(out1, fileRecoveriesDelta), recL2Network)
 	require.NoError(t, err)
@@ -548,12 +491,17 @@ func TestRunRecoveries_V1EndToEndAndChaining(t *testing.T) {
 	require.FileExists(t, filepath.Join(out1, fileStep0TargetBlock), "the snapshot block is carried to the next delta")
 	writeLiteTree(t, filepath.Join(filepath.Dir(out1), fileStepGLiteDB), baseLeaves(6))
 
-	// delta 2: the legacy case again (skipped) + a version-1 case.
-	out2, err := run("delta-2", filepath.Dir(out1), map[string]map[string]string{"legacy.tgz": legacyPkg, "v1.tgz": v1Pkg})
+	// case A again on delta 1's state: already in the ledger, nothing to apply and nothing written.
+	_, err = run("again", filepath.Dir(out1), caseA)
+	require.NoError(t, err)
+	require.NoDirExists(t, filepath.Join(root, "output-again", dirRecoveries))
+
+	// delta 2: case B.
+	out2, err := run("delta-2", filepath.Dir(out1), caseB)
 	require.NoError(t, err)
 	exits, err = LoadDeltaExits(filepath.Join(out2, fileRecoveriesDelta), recL2Network)
 	require.NoError(t, err)
-	require.Len(t, exits, 2, "only the version-1 outputs: the legacy case is already in the ledger")
+	require.Len(t, exits, 2)
 	require.Equal(t, bridgetypes.LeafTypeMessage, exits[0].LeafType)
 	require.Equal(t, []byte{0xab, 0xcd}, exits[0].Metadata)
 	require.Equal(t, 0, exits[0].Amount.Sign())
@@ -563,11 +511,16 @@ func TestRunRecoveries_V1EndToEndAndChaining(t *testing.T) {
 	var ledger []RecoveryLedgerEntry
 	require.NoError(t, loadJSON(out2, fileRecoveriesLedger, &ledger))
 	require.Len(t, ledger, 3)
-	require.Equal(t, recoveryCaseHash([]byte(recDoc), []byte("m1")), ledger[0].CaseHash)
-	require.Equal(t, recoveryCaseHash([]byte(v1), []byte("m2")), ledger[1].CaseHash)
+	recA, err := parseRecoveryFileV1([]byte(caseA))
+	require.NoError(t, err)
+	recB, err := parseRecoveryFileV1([]byte(caseB))
+	require.NoError(t, err)
+	require.Equal(t, recA.CaseHash, ledger[0].CaseHash, "the ledger key is metadata.case_hash")
+	require.Equal(t, recB.CaseHash, ledger[1].CaseHash)
+	require.Equal(t, recB.RecoveryHash, ledger[1].RecoveryHash)
 	var sc []SCLockedValue
 	require.NoError(t, loadJSON(out2, fileStepCSCLockedValues, &sc))
-	require.Equal(t, "900", sc[0].PendingSCLockedBalance, "the legacy 100 is not taken twice")
+	require.Equal(t, "900", sc[0].PendingSCLockedBalance, "case A's 100 is not taken twice")
 	require.Equal(t, "480", sc[1].PendingSCLockedBalance)
 
 	report, err := os.ReadFile(filepath.Join(out2, fileRecoveriesReport))
@@ -579,20 +532,19 @@ func TestRunRecoveries_V1EndToEndAndChaining(t *testing.T) {
 	require.Equal(t, uint32(7), *ledger[2].DepositCount)
 	var scFunds []RecoveredSCFunds
 	require.NoError(t, loadJSON(out2, fileRecoveriesSCFunds, &scFunds))
-	require.Equal(t, []RecoveredSCFunds{{Contract: recSCContract, OriginNetwork: 0, OriginTokenAddress: recOrigin,
-		L2Token: recWrapped, SnapshotBalance: "1000", Recovered: "20"}}, scFunds)
+	require.Len(t, scFunds, 2, "case A took ETH from the contract, case B the token")
+	require.Equal(t, RecoveredSCFunds{Contract: recSCContract, OriginNetwork: 0, OriginTokenAddress: recOrigin,
+		L2Token: recWrapped, SnapshotBalance: "1000", Recovered: "20"}, scFunds[1])
 	writeLiteTree(t, filepath.Join(filepath.Dir(out2), fileStepGLiteDB), baseLeaves(8))
 
-	// a case built on an older tree (its deposit counts are taken) is refused, and nothing is written.
-	_, err = run("stale", filepath.Dir(out2), map[string]map[string]string{"v1c.tgz": {"recovery.json": v1DocAt(6,
-		v1Output("Message", recL2Network, recSender, 0, recL1Target, "0", "0xabcf")), "move.sh": "m4"}})
+	// a case verified on an older state (its deposit counts are taken) is refused, and nothing is written.
+	_, err = run("stale", filepath.Dir(out2), v1DocAt(6,
+		v1Output("Message", recL2Network, recSender, 0, recL1Target, "0", "0xabcf")))
 	require.ErrorContains(t, err, "deposit_count 6, but this exit gets deposit count 8")
 	require.NoDirExists(t, filepath.Join(root, "output-stale", dirRecoveries))
 
-	// delta 3: both again (skipped) + another version-1 case, Message only.
-	out3, err := run("delta-3", filepath.Dir(out2), map[string]map[string]string{
-		"legacy.tgz": legacyPkg, "v1.tgz": v1Pkg, "v1b.tgz": {"recovery.json": v1b, "move.sh": "m3"},
-	})
+	// delta 3: case C, a Message carrying ETH.
+	out3, err := run("delta-3", filepath.Dir(out2), caseC)
 	require.NoError(t, err)
 	exits, err = LoadDeltaExits(filepath.Join(out3, fileRecoveriesDelta), recL2Network)
 	require.NoError(t, err)
@@ -600,13 +552,12 @@ func TestRunRecoveries_V1EndToEndAndChaining(t *testing.T) {
 	require.Equal(t, []byte{0xab, 0xce}, exits[0].Metadata)
 	require.NoError(t, loadJSON(out3, fileRecoveriesLedger, &ledger))
 	require.Len(t, ledger, 4)
-	// the Message carries 7 wei of ETH: charged to ETH (pending 900 → 893) and to the contract (ETH: 7 of 1000).
+	// the Message carries 7 wei of ETH: charged to ETH (pending 900 → 893) and to the contract (ETH: 107 of 1000).
 	require.NoError(t, loadJSON(out3, fileStepCSCLockedValues, &sc))
 	require.Equal(t, "893", sc[0].PendingSCLockedBalance)
 	require.NoError(t, loadJSON(out3, fileRecoveriesSCFunds, &scFunds))
-	require.Len(t, scFunds, 2, "the token entry is carried, the ETH one added")
-	require.Equal(t, "20", scFunds[0].Recovered)
-	require.Equal(t, RecoveredSCFunds{Contract: recSCContract, SnapshotBalance: "1000", Recovered: "7"}, scFunds[1])
+	require.Len(t, scFunds, 2)
+	require.Equal(t, RecoveredSCFunds{Contract: recSCContract, SnapshotBalance: "1000", Recovered: "107"}, scFunds[0])
 }
 
 // Step F: a Message without value is in no token group, so it never enters the per-token budget check; were
@@ -757,16 +708,6 @@ func TestApplyRecoveries_DuplicateExitsRefused(t *testing.T) {
 			},
 			[]string{"a.tgz: outputs[0] and a.tgz: outputs[1]"},
 		},
-		"v1 transfer identical to a legacy exit": {
-			func(t *testing.T) []recoveryCase {
-				t.Helper()
-				return []recoveryCase{
-					recCase("legacy.tgz", "h-l", recLocked1, recDest1, RecoveryFund{Token: recWrapped.Hex(), Amount: "40"}),
-					v1Case(t, "a.tgz", "h-a", v1Doc(v1Output("Transfer", 0, recOrigin, 0, recDest1, "40", "0x"))),
-				}
-			},
-			[]string{"the legacy exit of legacy.tgz", "and a.tgz: outputs[0] are the same Transfer exit"},
-		},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -783,14 +724,13 @@ func TestApplyRecoveries_DuplicateExitsRefused(t *testing.T) {
 	// carry one — a Message's or Transfer's metadata.
 	st := newRecoveriesState()
 	out, err := applyRecoveries(st, testRecEnv(), []recoveryCase{
-		v1Case(t, "a.tgz", "h-a", v1DocAt(1, transfer, message,
+		v1Case(t, "a.tgz", "h-a", v1Doc(transfer, message,
 			v1Output("Transfer", 0, recOrigin, 0, recDest1, "40", "0xaabbcc"),
 			v1Output("Transfer", 0, recOrigin, 0, recDest2, "40", "0xaabb"),
 			v1Output("Message", recL2Network, recSender, 0, recL1Target, "0", "0xbeee"))),
-		recCase("legacy.tgz", "h-l", recLocked1, recDest1, RecoveryFund{Token: recWrapped.Hex(), Amount: "41"}),
 	})
 	require.NoError(t, err)
-	require.Len(t, out.Exits, 6)
+	require.Len(t, out.Exits, 5)
 }
 
 // balanceRPCStub serves eth_getBalance and eth_call (balanceOf) at the given block: every contract holds 1000

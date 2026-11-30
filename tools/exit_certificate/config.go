@@ -155,9 +155,10 @@ type Options struct {
 	// DeltaExitsFile is the JSON file with the new bridge exits (see DeltaExitsFile). Required with
 	// DeltaMode. Relative paths resolve from the config file directory.
 	DeltaExitsFile string `json:"deltaExitsFile"`
-	// RecoveriesPath is the input of the delta-mode step `recoveries`: a directory (searched recursively), a
-	// .tgz of the zkevm-proof-of-ownership-kit or a recovery.json with already verified recoveries. Optional;
-	// only the recoveries step needs it. Relative paths resolve from the config file directory.
+	// RecoveriesPath is the input of the delta-mode step `recoveries`: the recovery-verify.json of one case
+	// verified by the zkevm-proof-of-ownership-kit, as the file itself (any name) or as the directory that holds
+	// it (only <dir>/recovery-verify.json is read, no recursion). Optional; only the recoveries step needs it.
+	// Relative paths resolve from the config file directory.
 	RecoveriesPath string `json:"recoveriesPath"`
 }
 

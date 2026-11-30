@@ -1,22 +1,13 @@
 package exit_certificate
 
 import (
-	"archive/tar"
 	"bytes"
-	"compress/gzip"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"io/fs"
 	"math/big"
 	"os"
-	"path"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 
@@ -29,9 +20,8 @@ import (
 
 // Recoveries step (delta mode, `--step recoveries`).
 //
-// It turns the recoveries already verified through the zkevm-proof-of-ownership-kit (one `recovery.json`
-// per case — legacy format or version 1, see recoveries_v1.go — optionally packed in the kit's .tgz) into the
-// delta exits file of a delta run
+// It turns one recovery already verified through the zkevm-proof-of-ownership-kit — the recovery-verify.json
+// that the kit's submission/verify.sh writes, see recoveries_v1.go — into the delta exits file of a delta run
 // (options.deltaExitsFile) and keeps the balance files of the first run up to date, so the funds
 // released by every recovery are accounted for exactly once:
 //
@@ -58,47 +48,25 @@ const (
 	fileRecoveriesDelta  = "delta-exits.json"
 	fileRecoveriesReport = "recoveries-report.md"
 
-	fileRecoveryJSON  = "recovery.json"
-	fileRecoveryMove  = "move.sh"
-	maxRecoveryFile   = 16 << 20 // upper bound for a file read from a .tgz (untrusted input)
-	recoveryNativeTok = "native"
+	// fileRecoveryVerify is the file options.recoveriesPath names, or the one read from that directory.
+	fileRecoveryVerify = "recovery-verify.json"
 )
 
-var (
-	recoveryAmountRe = regexp.MustCompile(`^[1-9][0-9]*$`)
-	// kitPlaceholders are the template values the kit refuses for locked_contract / destination.
-	kitPlaceholders = []common.Address{{}, common.HexToAddress("0x000000000000000000000000000000000000dEaD")}
-)
-
-// RecoveryFund is one `funds[]` entry of a kit recovery.json. Token is "native" or the L2 address of the
-// ERC-20 (the kit works on the L2 shadow-fork).
-type RecoveryFund struct {
-	Token  string `json:"token"`
-	Amount string `json:"amount"`
-	Symbol string `json:"symbol,omitempty"`
-}
-
-// RecoveryFile is the kit's legacy-format recovery.json (no `version` field): which funds, from which locked
-// contract, to which wallet. Version 1 is RecoveryFileV1 (recoveries_v1.go).
-type RecoveryFile struct {
-	LockedContract string         `json:"locked_contract"`
-	Destination    string         `json:"destination"`
-	Funds          []RecoveryFund `json:"funds"`
-}
-
-// RecoveryLedgerEntry records one applied (case, token) — legacy format — or (case, output) — version 1 — so a
-// case is never applied twice. The fields added for version 1 are omitted when empty, so the entries of the
-// legacy format keep their shape.
+// RecoveryLedgerEntry records one applied (case, output) so a case is never applied twice. Ledgers written
+// before recovery-verify.json can also hold entries of the legacy recovery.json format — one per (case,
+// token), without version, leafType, destinationNetwork, metadata nor depositCount, and with lockedContract —:
+// they are read and written back unchanged, and their case hashes are still skipped.
 type RecoveryLedgerEntry struct {
 	CaseHash string `json:"caseHash"`
 	Source   string `json:"source"`
-	// RecoveryHash is the sha256 of the case's recovery.json (absent in entries written by older versions).
+	// RecoveryHash identifies the recovery whatever state it was verified on (recoveryV1.RecoveryHash). Legacy
+	// entries hold the sha256 of their recovery.json instead, or nothing.
 	RecoveryHash string `json:"recoveryHash,omitempty"`
-	// Version of the case's recovery.json: absent for the legacy format.
+	// Version of the case's file: 1; absent in legacy entries.
 	Version int `json:"version,omitempty"`
-	// LockedContract is the legacy format's locked_contract (version 1 does not name it).
+	// LockedContract is set only in legacy entries (their locked_contract).
 	LockedContract *common.Address `json:"lockedContract,omitempty"`
-	// LeafType is the version-1 output's leaf_type (Transfer / Message); absent = Transfer.
+	// LeafType is the output's leaf_type (Transfer / Message); absent (legacy entries) = Transfer.
 	LeafType           string         `json:"leafType,omitempty"`
 	Destination        common.Address `json:"destination"`
 	DestinationNetwork uint32         `json:"destinationNetwork,omitempty"`
@@ -109,33 +77,23 @@ type RecoveryLedgerEntry struct {
 	OriginNetwork      uint32         `json:"originNetwork"`
 	OriginTokenAddress common.Address `json:"originTokenAddress"`
 	Amount             string         `json:"amount"`
-	// Metadata is the version-1 output's leaf metadata (0x hex); absent = empty.
+	// Metadata is the output's leaf metadata (0x hex); absent = empty.
 	Metadata string `json:"metadata,omitempty"`
-	// DepositCount is the deposit count the version-1 output gets in its delta (its deposit_count, checked by
-	// applyRecoveries and again by the delta mode's Step G2); absent for the legacy format.
+	// DepositCount is the deposit count the output gets in its delta (its deposit_count, checked by
+	// applyRecoveries and again by the delta mode's Step G2); absent in legacy entries.
 	DepositCount *uint32 `json:"depositCount,omitempty"`
 }
 
 func (l *RecoveryLedgerEntry) isMessage() bool { return l.LeafType == recoveryLeafMessage }
 
-// recoveryCase is a recovery.json plus where it came from and its case hash.
+// recoveryCase is a recovery-verify.json plus where it came from.
 type recoveryCase struct {
-	Source   string
-	CaseHash string
-	// RecoveryHash is the sha256 of recovery.json alone, whatever the packaging: the same case delivered as a
-	// .tgz and as its extracted files has the same RecoveryHash (but a different CaseHash without move.sh).
-	RecoveryHash string
-	// Recovery is set for the legacy format, Exits and OriginSCFunds for version 1.
-	Recovery      *RecoveryFile
+	Source string
+	// CaseHash is the file's metadata.case_hash and RecoveryHash its recoveryV1.RecoveryHash.
+	CaseHash      string
+	RecoveryHash  string
 	Exits         []recoveryExit
 	OriginSCFunds []recoverySCFunds
-}
-
-func (c *recoveryCase) version() int {
-	if c.Recovery != nil {
-		return recoveryVersionLegacy
-	}
-	return recoveryVersionV1
 }
 
 // recoveriesState is the balance state the step reads and writes back.
@@ -144,7 +102,7 @@ type recoveriesState struct {
 	SC     []SCLockedValue
 	Checks []TokenBalanceCheck
 	Ledger []RecoveryLedgerEntry
-	// SCRecovered is the cumulative amount recovered per (contract, token) of the version-1 origin_SC_funds.
+	// SCRecovered is the cumulative amount recovered per (contract, token) of origin_SC_funds.
 	SCRecovered []RecoveredSCFunds
 	// TargetBlock is the L2 snapshot block (step-0-l2_target_block.json of the first run, carried delta to delta):
 	// the block the contracts' balances are read at. Nil when the state has none.
@@ -163,276 +121,69 @@ type recoveriesOutcome struct {
 	Skipped []string // already-applied cases (idempotent re-runs)
 	Exits   []*agglayertypes.BridgeExit
 	Report  []recoveryTokenReport
-	// SCBudget is the per-(contract, token) summary of the version-1 origin_SC_funds of this run.
+	// SCBudget is the per-(contract, token) summary of the origin_SC_funds of this run.
 	SCBudget []recoverySCBudgetRow
 }
 
-// --- loading cases ---
+// --- loading the case ---
 
-// loadRecoveryCases reads the cases found at path: a .tgz of the kit, a recovery.json, or a directory
-// searched recursively for both.
-func loadRecoveryCases(p string) ([]recoveryCase, error) {
+// loadRecoveryCase reads the one case of a run: options.recoveriesPath is either a file, read whatever its name,
+// or a directory, of which only <dir>/recovery-verify.json is read (no other file, no subdirectory).
+func loadRecoveryCase(p string) (*recoveryCase, error) {
 	info, err := os.Stat(p)
 	if err != nil {
-		return nil, fmt.Errorf("recoveries path: %w", err)
+		return nil, fmt.Errorf("options.recoveriesPath: %w", err)
 	}
-	files := []string{p}
+	file := p
 	if info.IsDir() {
-		files = nil
-		err = filepath.WalkDir(p, func(f string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if !d.IsDir() && (strings.HasSuffix(f, ".tgz") || d.Name() == fileRecoveryJSON) {
-				files = append(files, f)
-			}
-			return nil
-		})
-		if err != nil {
-			return nil, fmt.Errorf("walk %s: %w", p, err)
-		}
-		sort.Strings(files)
-	}
-	if len(files) == 0 {
-		return nil, fmt.Errorf("no .tgz or %s found in %s", fileRecoveryJSON, p)
-	}
-	cases := make([]recoveryCase, 0, len(files))
-	bySource := make(map[string]string, len(files)) // recovery.json sha256 → file
-	for _, f := range files {
-		c, err := loadRecoveryCase(f)
-		if err != nil {
-			return nil, err
-		}
-		if other, dup := bySource[c.RecoveryHash]; dup {
-			return nil, fmt.Errorf("%s and %s carry the same %s (sha256 %s): provide each case once (a directory "+
-				"holding a kit .tgz together with its extracted files counts it twice)", other, f, fileRecoveryJSON,
-				c.RecoveryHash)
-		}
-		bySource[c.RecoveryHash] = f
-		cases = append(cases, *c)
-	}
-	return cases, nil
-}
-
-func loadRecoveryCase(file string) (*recoveryCase, error) {
-	var recJSON, moveSh []byte
-	if strings.HasSuffix(file, ".tgz") {
-		var err error
-		recJSON, moveSh, err = readKitTarball(file)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", file, err)
-		}
-	} else {
-		var err error
-		if recJSON, err = os.ReadFile(file); err != nil {
-			return nil, fmt.Errorf("read %s: %w", file, err)
-		}
-		// A missing move.sh next to a loose recovery.json is fine (hash falls back to recovery.json only).
-		if mv, err := os.ReadFile(filepath.Join(filepath.Dir(file), fileRecoveryMove)); err == nil {
-			moveSh = mv
+		file = filepath.Join(p, fileRecoveryVerify)
+		if !fileExists(file) {
+			return nil, fmt.Errorf("options.recoveriesPath %s: no %s in it (only that file is read: subdirectories "+
+				"are not searched); name the file directly or put it there", p, fileRecoveryVerify)
 		}
 	}
-	c := &recoveryCase{Source: file, CaseHash: recoveryCaseHash(recJSON, moveSh), RecoveryHash: hexSHA256(recJSON)}
-	version, err := recoveryFileVersion(recJSON)
-	if err == nil {
-		if version == recoveryVersionLegacy {
-			c.Recovery, err = parseRecoveryFile(recJSON)
-		} else {
-			var v1 *recoveryV1
-			if v1, err = parseRecoveryFileV1(recJSON); err == nil {
-				c.Exits, c.OriginSCFunds = v1.Exits, v1.OriginSCFunds
-			}
-		}
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", file, err)
 	}
+	v, err := parseRecoveryFileV1(data)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", file, err)
 	}
-	return c, nil
-}
-
-// readKitTarball extracts recovery.json (required) and move.sh (optional) from a kit .tgz. The archive is
-// untrusted: nothing is written to disk and only those two files are read, each capped in size. An archive
-// is one case: a second recovery.json or move.sh (at any depth) is an error, not something to ignore.
-func readKitTarball(file string) (recJSON, moveSh []byte, err error) {
-	f, err := os.Open(file)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer f.Close()
-	gz, err := gzip.NewReader(f)
-	if err != nil {
-		return nil, nil, fmt.Errorf("not a gzip file: %w", err)
-	}
-	defer gz.Close()
-	tr := tar.NewReader(gz)
-	var recName, moveName string
-	for {
-		hdr, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return nil, nil, fmt.Errorf("read tar: %w", err)
-		}
-		if hdr.Typeflag != tar.TypeReg {
-			continue
-		}
-		switch path.Base(hdr.Name) {
-		case fileRecoveryJSON:
-			if recName != "" {
-				return nil, nil, fmt.Errorf("the archive has more than one %s (%s and %s): one case per archive",
-					fileRecoveryJSON, recName, hdr.Name)
-			}
-			recName = hdr.Name
-			if recJSON, err = readCapped(tr); err != nil {
-				return nil, nil, err
-			}
-		case fileRecoveryMove:
-			if moveName != "" {
-				return nil, nil, fmt.Errorf("the archive has more than one %s (%s and %s): one case per archive",
-					fileRecoveryMove, moveName, hdr.Name)
-			}
-			moveName = hdr.Name
-			if moveSh, err = readCapped(tr); err != nil {
-				return nil, nil, err
-			}
-		}
-	}
-	if recJSON == nil {
-		return nil, nil, fmt.Errorf("the archive has no %s", fileRecoveryJSON)
-	}
-	return recJSON, moveSh, nil
-}
-
-func readCapped(r io.Reader) ([]byte, error) {
-	data, err := io.ReadAll(io.LimitReader(r, maxRecoveryFile+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > maxRecoveryFile {
-		return nil, fmt.Errorf("file larger than %d bytes", maxRecoveryFile)
-	}
-	return data, nil
-}
-
-// recoveryCaseHash is the kit's case hash (ownership-proof/case-hash.sh): the sha256 of the lines
-// "<sha256 recovery.json>  recovery.json" and "<sha256 move.sh>  move.sh". Without a move.sh it falls
-// back to the sha256 of recovery.json.
-func recoveryCaseHash(recJSON, moveSh []byte) string {
-	if moveSh == nil {
-		return hexSHA256(recJSON)
-	}
-	lines := fmt.Sprintf("%s  %s\n%s  %s\n", hexSHA256(recJSON), fileRecoveryJSON, hexSHA256(moveSh), fileRecoveryMove)
-	return hexSHA256([]byte(lines))
-}
-
-func hexSHA256(b []byte) string {
-	h := sha256.Sum256(b)
-	return hex.EncodeToString(h[:])
-}
-
-// parseRecoveryFile parses and validates a legacy-format recovery.json with the same rules as the kit's
-// recovery-tx/validate-recovery.sh: no unknown fields, real addresses (not the zero/dead placeholders),
-// destination != locked_contract, a non-empty funds list, positive base-unit amounts as strings, and no
-// token listed twice.
-func parseRecoveryFile(data []byte) (*RecoveryFile, error) {
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	var rec RecoveryFile
-	if err := dec.Decode(&rec); err != nil {
-		return nil, fmt.Errorf("invalid %s: %w", fileRecoveryJSON, err)
-	}
-	var errs []error
-	locked, errLocked := recoveryAddress("locked_contract", rec.LockedContract)
-	dest, errDest := recoveryAddress("destination", rec.Destination)
-	errs = append(errs, errLocked, errDest)
-	if errLocked == nil && errDest == nil && locked == dest {
-		errs = append(errs, errors.New("destination must differ from locked_contract"))
-	}
-	if len(rec.Funds) == 0 {
-		errs = append(errs, errors.New("funds must be a non-empty list"))
-	}
-	seen := map[string]bool{}
-	for i, f := range rec.Funds {
-		tok := strings.ToLower(f.Token)
-		if tok != recoveryNativeTok {
-			if _, err := recoveryAddress(fmt.Sprintf("funds[%d].token", i), f.Token); err != nil {
-				errs = append(errs, err)
-			}
-		}
-		if !recoveryAmountRe.MatchString(f.Amount) {
-			errs = append(errs, fmt.Errorf("funds[%d].amount must be a positive integer in base units, got %q", i, f.Amount))
-		}
-		if seen[tok] {
-			errs = append(errs, fmt.Errorf("token %s is listed more than once", f.Token))
-		}
-		seen[tok] = true
-	}
-	if err := errors.Join(errs...); err != nil {
-		return nil, err
-	}
-	return &rec, nil
-}
-
-func recoveryAddress(field, v string) (common.Address, error) {
-	if !common.IsHexAddress(v) || !strings.HasPrefix(v, "0x") {
-		return common.Address{}, fmt.Errorf("%s must be an address (0x + 40 hex chars), got %q", field, v)
-	}
-	a := common.HexToAddress(v)
-	for _, p := range kitPlaceholders {
-		if a == p {
-			return common.Address{}, fmt.Errorf("%s is a template placeholder (%s)", field, a.Hex())
-		}
-	}
-	return a, nil
+	return &recoveryCase{
+		Source: file, CaseHash: v.CaseHash, RecoveryHash: v.RecoveryHash,
+		Exits: v.Exits, OriginSCFunds: v.OriginSCFunds,
+	}, nil
 }
 
 // --- applying cases ---
 
-// lockedTokenKey is what a recovery consumes: the funds of one token that a locked contract holds for one
-// destination wallet. Several owners of the same vault/pool/multisig recover with different destinations; the
-// same destination twice for the same contract+token is what the ledger refuses (a re-packaged copy).
-type lockedTokenKey struct {
-	Locked common.Address
-	Token  common.Address
-	Dest   common.Address
-}
-
 // applyRecoveries checks the cases against the state and, only if every check passes, updates the state
 // in place and returns the new exits. On any error the state is left untouched. env carries the exiting network,
-// and for version-1 cases the next deposit count and the L2 snapshot balances (recoveries_guards.go).
+// the next deposit count and the L2 snapshot balances (recoveries_guards.go). A run has one case
+// (loadRecoveryCase); several are applied in order, as if they were consecutive outputs.
 //
-// Rules for every case: a case already in the ledger (same case hash) is skipped; a recovery.json already in
-// the ledger under another case hash (the same recovery re-packaged with another move.sh) is an error; per
-// token the new recoveries must fit in the pendingSCLockedBalance still left. Legacy cases: a (locked
-// contract, token, destination) already recovered by a different case is an error, and the L2 token must be
-// in the LBT. Version-1 cases: a Transfer's token_info must be an LBT origin (not a token native to the L2); a
-// Message must come from the L2 and go to another network, and the ETH it carries (if any) is charged to ETH;
-// per (contract, token) of origin_SC_funds the contract's balance at the L2 snapshot must cover what earlier
-// deltas and this batch take (checkSCBudgets); every output's deposit_count must be the one its exit gets in
-// this delta (checkRecoveryDepositCounts).
+// Rules: a case already in the ledger (same case hash) is skipped; a recovery already in the ledger under
+// another case hash (the same recovery packaged again with another move.sh, recoveryV1.RecoveryHash) is an
+// error; per token the new recoveries must fit in the pendingSCLockedBalance still left; a Transfer's
+// token_info must be an LBT origin (not a token native to the L2); a Message must come from the L2 and go to
+// another network, and the ETH it carries (if any) is charged to ETH; per (contract, token) of origin_SC_funds
+// the contract's balance at the L2 snapshot must cover what earlier deltas and this case take (checkSCBudgets);
+// every output's deposit_count must be the one its exit gets in this delta (checkRecoveryDepositCounts).
 func applyRecoveries(st *recoveriesState, env *recoveriesEnv, cases []recoveryCase) (*recoveriesOutcome, error) {
 	idx := newRecoveryIndex(st)
 	applied := map[string]bool{}
-	byRecoveryHash := map[string]string{} // recovery.json sha256 → case hash
-	recovered := map[lockedTokenKey]string{}
-	inLedger := map[lockedTokenKey]bool{}
+	byRecoveryHash := map[string]string{} // recoveryV1.RecoveryHash → case hash
 	for _, l := range st.Ledger {
 		applied[l.CaseHash] = true
 		if l.RecoveryHash != "" {
 			byRecoveryHash[l.RecoveryHash] = l.CaseHash
 		}
-		if l.LockedContract == nil {
-			continue // version 1: no locked contract
-		}
-		k := lockedTokenKey{*l.LockedContract, l.Token, l.Destination}
-		recovered[k] = l.Source
-		inLedger[k] = true
 	}
 
 	out := &recoveriesOutcome{}
 	var errs []error
-	var newV1 []recoveryCase
+	var newCases []recoveryCase
 	perToken := map[tokenKey]*big.Int{}
 	accrue := func(k tokenKey, amount *big.Int) {
 		if perToken[k] == nil {
@@ -446,20 +197,15 @@ func applyRecoveries(st *recoveriesState, env *recoveriesEnv, cases []recoveryCa
 			continue
 		}
 		if prev, dup := byRecoveryHash[c.RecoveryHash]; dup && c.RecoveryHash != "" {
-			errs = append(errs, fmt.Errorf("%s: its %s (sha256 %s) is already in the recoveries ledger under case "+
-				"hash %s: the same recovery re-packaged with another %s is not applied twice", c.Source,
-				fileRecoveryJSON, c.RecoveryHash, prev, fileRecoveryMove))
+			errs = append(errs, fmt.Errorf("%s: the same recovery (outputs and origin_SC_funds, hash %s) is already "+
+				"in the recoveries ledger under case hash %s: a recovery packaged again with another move.sh is not "+
+				"applied twice", c.Source, c.RecoveryHash, prev))
 			continue
 		}
 		applied[c.CaseHash] = true
-		var entries []RecoveryLedgerEntry
-		var caseErrs []error
-		if c.Recovery != nil {
-			entries, caseErrs = legacyRecoveryEntries(c, idx, recovered, inLedger, accrue)
-		} else {
-			entries, caseErrs = v1RecoveryEntries(c, idx, env.L2NetworkID, accrue)
-			newV1 = append(newV1, c)
-		}
+		byRecoveryHash[c.RecoveryHash] = c.CaseHash
+		entries, caseErrs := recoveryEntries(c, idx, env.L2NetworkID, accrue)
+		newCases = append(newCases, c)
 		errs = append(errs, caseErrs...)
 		out.Applied = append(out.Applied, entries...)
 	}
@@ -469,7 +215,7 @@ func applyRecoveries(st *recoveriesState, env *recoveriesEnv, cases []recoveryCa
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
-	scRecovered, scRows, scErrs := checkSCBudgets(st, idx, env, newV1)
+	scRecovered, scRows, scErrs := checkSCBudgets(st, idx, env, newCases)
 	if err := errors.Join(scErrs...); err != nil {
 		return nil, err
 	}
@@ -508,27 +254,17 @@ type recoveryExitKey struct {
 }
 
 // rejectDuplicateRecoveryExits fails when two exits of this delta would be the same leaf, which the delta mode
-// refuses (rejectDuplicateLeaves): two identical outputs of one version-1 case, or of two cases of this
-// delta, or a version-1 Transfer identical to the exit of a legacy (destination, token) — legacy cases are
-// merged into one exit per (destination, token) by buildRecoveryExits, so they never collide among
-// themselves. A Transfer with an empty metadata gets the token's metadata in the delta mode
-// (deltaRawMetadata), so it collides with an otherwise identical Transfer whatever the latter's metadata.
-// Leaves identical to exits of previous runs are not checked here.
+// refuses (rejectDuplicateLeaves): two identical outputs of the case. A Transfer with an empty metadata gets the
+// token's metadata in the delta mode (deltaRawMetadata), so it collides with an otherwise identical Transfer
+// whatever the latter's metadata. Leaves identical to exits of previous runs are not checked here.
 //
-// It assumes every case passed its checks: each version-1 output then has exactly one entry, in order, so an
-// entry's position within its case is its outputs[] index.
+// It assumes every case passed its checks: each output then has exactly one entry, in order, so an entry's
+// position within its case is its outputs[] index.
 func rejectDuplicateRecoveryExits(applied []RecoveryLedgerEntry) error {
 	type exit struct {
 		label    string
 		metadata string // 0x hex; "" = none
 	}
-	type legacyKey struct {
-		Dest  common.Address
-		Token tokenKey
-	}
-	legacySum := map[legacyKey]*big.Int{}
-	legacySources := map[legacyKey][]string{}
-	var legacyOrder []legacyKey
 	byKey := map[recoveryExitKey][]exit{}
 	var errs []error
 	outputIdx := map[string]int{} // case hash → next outputs[] index
@@ -537,34 +273,17 @@ func rejectDuplicateRecoveryExits(applied []RecoveryLedgerEntry) error {
 		if !ok {
 			return fmt.Errorf("%s: amount %q is not a base-10 integer", a.Source, a.Amount)
 		}
-		token := tokenKey{a.OriginNetwork, a.OriginTokenAddress}
-		if a.Version == recoveryVersionLegacy {
-			k := legacyKey{a.Destination, token}
-			if legacySum[k] == nil {
-				legacySum[k] = new(big.Int)
-				legacyOrder = append(legacyOrder, k)
-			}
-			legacySum[k].Add(legacySum[k], amount)
-			legacySources[k] = append(legacySources[k], a.Source)
-			continue
-		}
 		i := outputIdx[a.CaseHash]
 		outputIdx[a.CaseHash] = i + 1
 		k := recoveryExitKey{
-			Message: a.isMessage(), Token: token, DestinationNetwork: a.DestinationNetwork,
-			Destination: a.Destination, Amount: amount.String(),
+			Message: a.isMessage(), Token: tokenKey{a.OriginNetwork, a.OriginTokenAddress},
+			DestinationNetwork: a.DestinationNetwork, Destination: a.Destination, Amount: amount.String(),
 		}
 		metadata := strings.ToLower(a.Metadata)
 		if metadata == "0x" {
 			metadata = ""
 		}
 		byKey[k] = append(byKey[k], exit{label: fmt.Sprintf("%s: outputs[%d]", a.Source, i), metadata: metadata})
-	}
-	for _, k := range legacyOrder {
-		ek := recoveryExitKey{Token: k.Token, Destination: k.Dest, Amount: legacySum[k].String()}
-		label := fmt.Sprintf("the legacy exit of %s (funds of token %d/%s for %s)",
-			strings.Join(legacySources[k], ", "), k.Token.OriginNetwork, k.Token.OriginTokenAddress.Hex(), k.Dest.Hex())
-		byKey[ek] = append([]exit{{label: label}}, byKey[ek]...)
 	}
 	keys := make([]recoveryExitKey, 0, len(byKey))
 	for k, exits := range byKey {
@@ -596,7 +315,7 @@ func rejectDuplicateRecoveryExits(applied []RecoveryLedgerEntry) error {
 	return errors.Join(errs...)
 }
 
-// recoveryIndex resolves tokens against the LBT: L2 token → origin (legacy) and origin → L2 token (version 1).
+// recoveryIndex resolves tokens against the LBT: origin → L2 token, and L2 token → origin.
 type recoveryIndex struct {
 	wrapped  map[common.Address]tokenKey
 	byOrigin map[tokenKey]common.Address
@@ -615,53 +334,8 @@ func newRecoveryIndex(st *recoveriesState) *recoveryIndex {
 	return idx
 }
 
-// legacyRecoveryEntries builds the ledger entries of a legacy case: one per funds[] token.
-func legacyRecoveryEntries(
-	c recoveryCase, idx *recoveryIndex, recovered map[lockedTokenKey]string, inLedger map[lockedTokenKey]bool,
-	accrue func(tokenKey, *big.Int),
-) ([]RecoveryLedgerEntry, []error) {
-	var entries []RecoveryLedgerEntry
-	var errs []error
-	locked := common.HexToAddress(c.Recovery.LockedContract)
-	dest := common.HexToAddress(c.Recovery.Destination)
-	for _, f := range c.Recovery.Funds {
-		var l2Token common.Address // zero = native
-		if strings.ToLower(f.Token) != recoveryNativeTok {
-			l2Token = common.HexToAddress(f.Token)
-		}
-		origin, ok := idx.wrapped[l2Token]
-		if !ok {
-			errs = append(errs, fmt.Errorf("%s: token %s is not in the LBT (step-0-lbt.json)", c.Source, f.Token))
-			continue
-		}
-		k := lockedTokenKey{locked, l2Token, dest}
-		if prev, dup := recovered[k]; dup {
-			if inLedger[k] {
-				errs = append(errs, fmt.Errorf("%s: %s already recovered %s for %s in %s (recoveries ledger); a "+
-					"contract+token+destination is recovered once", c.Source, locked.Hex(), f.Token, dest.Hex(), prev))
-			} else {
-				errs = append(errs, fmt.Errorf("%s: %s and %s are two different cases recovering %s from %s for "+
-					"%s in this same batch (a contract+token+destination is recovered once) — if they are the "+
-					"same case in two packagings, supply it once", c.Source, prev, c.Source, f.Token,
-					locked.Hex(), dest.Hex()))
-			}
-			continue
-		}
-		recovered[k] = c.Source
-		amount, _ := new(big.Int).SetString(f.Amount, decimalBase) // validated by parseRecoveryFile
-		accrue(origin, amount)
-		lockedAddr := locked
-		entries = append(entries, RecoveryLedgerEntry{
-			CaseHash: c.CaseHash, Source: c.Source, RecoveryHash: c.RecoveryHash, LockedContract: &lockedAddr,
-			Destination: dest, Token: l2Token,
-			OriginNetwork: origin.OriginNetwork, OriginTokenAddress: origin.OriginTokenAddress, Amount: f.Amount,
-		})
-	}
-	return entries, errs
-}
-
-// v1RecoveryEntries builds the ledger entries of a version-1 case: one per output, in order.
-func v1RecoveryEntries(
+// recoveryEntries builds the ledger entries of a case: one per output, in order.
+func recoveryEntries(
 	c recoveryCase, idx *recoveryIndex, l2NetworkID uint32, accrue func(tokenKey, *big.Int),
 ) ([]RecoveryLedgerEntry, []error) {
 	var entries []RecoveryLedgerEntry
@@ -785,31 +459,15 @@ func applyToState(st *recoveriesState, perToken map[tokenKey]*big.Int) {
 	}
 }
 
-// buildRecoveryExits builds the delta exits of the applied entries. Legacy entries become one Transfer exit to
-// L1 per (destination, origin token), summing the amounts of cases that coincide (the delta mode rejects
-// identical exits), sorted for a deterministic file. Version-1 entries follow, one exit per output, field by
-// field and in the order of the cases and of their outputs — the order of the BridgeEvents of the kit's
-// simulated move: they are never merged nor reordered.
+// buildRecoveryExits builds the delta exits of the applied entries: one exit per output, field by field and in
+// the order of the cases and of their outputs — the order of the BridgeEvents of the kit's simulated move, which
+// their deposit counts follow: they are never merged nor reordered.
 func buildRecoveryExits(applied []RecoveryLedgerEntry) ([]*agglayertypes.BridgeExit, error) {
-	type key struct {
-		Dest  common.Address
-		Token tokenKey
-	}
-	sums := map[key]*big.Int{}
-	var outputs []*agglayertypes.BridgeExit
+	exits := make([]*agglayertypes.BridgeExit, 0, len(applied))
 	for _, a := range applied {
 		amount, ok := new(big.Int).SetString(a.Amount, decimalBase)
 		if !ok {
 			return nil, fmt.Errorf("%s: amount %q is not a base-10 integer", a.Source, a.Amount)
-		}
-		token := tokenKey{a.OriginNetwork, a.OriginTokenAddress}
-		if a.Version == recoveryVersionLegacy {
-			k := key{a.Destination, token}
-			if sums[k] == nil {
-				sums[k] = new(big.Int)
-			}
-			sums[k].Add(sums[k], amount)
-			continue
 		}
 		metadata, err := ledgerMetadata(a)
 		if err != nil {
@@ -819,10 +477,10 @@ func buildRecoveryExits(applied []RecoveryLedgerEntry) ([]*agglayertypes.BridgeE
 		if a.isMessage() {
 			leafType = bridgetypes.LeafTypeMessage
 		}
-		outputs = append(outputs, &agglayertypes.BridgeExit{
+		exits = append(exits, &agglayertypes.BridgeExit{
 			LeafType: leafType,
 			TokenInfo: &agglayertypes.TokenInfo{
-				OriginNetwork: token.OriginNetwork, OriginTokenAddress: token.OriginTokenAddress,
+				OriginNetwork: a.OriginNetwork, OriginTokenAddress: a.OriginTokenAddress,
 			},
 			DestinationNetwork: a.DestinationNetwork,
 			DestinationAddress: a.Destination,
@@ -830,35 +488,10 @@ func buildRecoveryExits(applied []RecoveryLedgerEntry) ([]*agglayertypes.BridgeE
 			Metadata:           metadata,
 		})
 	}
-	keys := make([]key, 0, len(sums))
-	for k := range sums {
-		keys = append(keys, k)
-	}
-	sort.Slice(keys, func(i, j int) bool {
-		if c := bytes.Compare(keys[i].Dest[:], keys[j].Dest[:]); c != 0 {
-			return c < 0
-		}
-		if keys[i].Token.OriginNetwork != keys[j].Token.OriginNetwork {
-			return keys[i].Token.OriginNetwork < keys[j].Token.OriginNetwork
-		}
-		return bytes.Compare(keys[i].Token.OriginTokenAddress[:], keys[j].Token.OriginTokenAddress[:]) < 0
-	})
-	exits := make([]*agglayertypes.BridgeExit, 0, len(keys)+len(outputs))
-	for _, k := range keys {
-		exits = append(exits, &agglayertypes.BridgeExit{
-			LeafType: bridgetypes.LeafTypeAsset,
-			TokenInfo: &agglayertypes.TokenInfo{
-				OriginNetwork: k.Token.OriginNetwork, OriginTokenAddress: k.Token.OriginTokenAddress,
-			},
-			DestinationNetwork: 0,
-			DestinationAddress: k.Dest,
-			Amount:             sums[k],
-		})
-	}
-	return append(exits, outputs...), nil
+	return exits, nil
 }
 
-// ledgerMetadata decodes the metadata of a ledger entry (empty for the legacy format).
+// ledgerMetadata decodes the metadata of a ledger entry.
 func ledgerMetadata(a RecoveryLedgerEntry) ([]byte, error) {
 	if a.Metadata == "" {
 		return nil, nil
@@ -961,8 +594,8 @@ func loadRecoveriesState(dir string) (*recoveriesState, error) {
 }
 
 // runRecoveries is the `--step recoveries` entry point: it reads the state of options.previousRun and the
-// cases of options.recoveriesPath, and writes the updated state, the ledger and the delta exits file to
-// <outputDir>/recoveries. It never modifies the previous run.
+// case of options.recoveriesPath (loadRecoveryCase), and writes the updated state, the ledger and the delta
+// exits file to <outputDir>/recoveries. It never modifies the previous run.
 func runRecoveries(ctx context.Context, cfg *Config) error {
 	if cfg.Options.RecoveriesPath == "" {
 		return fmt.Errorf("step %s requires options.recoveriesPath", stepRecoveries)
@@ -986,18 +619,13 @@ func runRecoveries(ctx context.Context, cfg *Config) error {
 	if err != nil {
 		return fmt.Errorf("load recoveries state from %s: %w", stateDir, err)
 	}
-	cases, err := loadRecoveryCases(cfg.Options.RecoveriesPath)
+	c, err := loadRecoveryCase(cfg.Options.RecoveriesPath)
 	if err != nil {
 		return err
 	}
-	legacy := 0
-	for _, c := range cases {
-		if c.version() == recoveryVersionLegacy {
-			legacy++
-		}
-	}
-	log.Infof("Recoveries: %d case(s) from %s (%d legacy format, %d version %d); state from %s (%d already applied)",
-		len(cases), cfg.Options.RecoveriesPath, legacy, len(cases)-legacy, recoveryVersionV1, stateDir, len(st.Ledger))
+	cases := []recoveryCase{*c}
+	log.Infof("Recoveries: case %s from %s (%d outputs); state from %s (%d ledger entries)",
+		c.CaseHash, c.Source, len(c.Exits), stateDir, len(st.Ledger))
 
 	env, err := newRecoveriesEnv(ctx, cfg, st, cases)
 	if err != nil {
@@ -1015,7 +643,7 @@ func runRecoveries(ctx context.Context, cfg *Config) error {
 			r.Token.OriginNetwork, r.Token.OriginTokenAddress.Hex(), r.PendingBefore, r.Recovered, r.Aft)
 	}
 	if len(out.Applied) == 0 {
-		log.Info("nothing to apply: every case was already in the ledger")
+		log.Info("nothing to apply: the case is already in the ledger")
 		return nil
 	}
 	return writeRecoveriesOutput(outDir, st, out)
@@ -1081,7 +709,7 @@ func recoveriesReport(out *recoveriesOutcome) string {
 			r.Token.OriginNetwork, r.Token.OriginTokenAddress.Hex(), r.PendingBefore, r.Recovered, r.Aft)
 	}
 	if len(out.SCBudget) > 0 {
-		b.WriteString("\n## Version-1 origin contracts (balance at the L2 snapshot block)\n\n" +
+		b.WriteString("\n## Origin contracts (balance at the L2 snapshot block)\n\n" +
 			"| contract | origin | snapshot | recovered before | this run | left |\n|---|---|---:|---:|---:|---:|\n")
 		for _, r := range out.SCBudget {
 			fmt.Fprintf(&b, "| %s | %d/%s | %s | %s | %s | %s |\n", r.Contract.Hex(), r.Token.OriginNetwork,

@@ -247,16 +247,6 @@ func TestApplyRecoveries_DepositCounts(t *testing.T) {
 			},
 			"b: outputs[0]: deposit_count 40, but this exit gets deposit count 41",
 		},
-		"legacy exits come first": {
-			func(t *testing.T) []recoveryCase {
-				t.Helper()
-				return []recoveryCase{
-					v1Case(t, "a", "h-a", v1DocAt(40, transfer)),
-					recCase("legacy", "h-l", recLocked1, recDest2, RecoveryFund{Token: "native", Amount: "1"}),
-				}
-			},
-			"a: outputs[0]: deposit_count 40, but this exit gets deposit count 41",
-		},
 		"outputs out of order": {
 			func(t *testing.T) []recoveryCase {
 				t.Helper()
