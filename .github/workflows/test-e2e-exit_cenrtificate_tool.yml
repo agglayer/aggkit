@@ -106,13 +106,15 @@ jobs:
           "${install_dir}/kurtosis" analytics disable
           "${install_dir}/kurtosis" version
 
-      # The delta recoveries are real zkevm-proof-of-ownership-kit submissions (prepare/verify-submission.sh),
-      # pinned to a commit of the kit's main (bump it deliberately when the kit changes).
+      # The delta recoveries are real zkevm-proof-of-ownership-kit submissions (prepare-submission.sh, then
+      # verify.sh on the latest state, which certificate-to-move.sh builds for the first certificate). Pinned to
+      # a commit (bump it deliberately when the kit changes): the head of kit PR #7 (feat/certificate-to-move,
+      # stacked on #8 verify.sh and #6 recovery.json version 1) until they reach the kit's main.
       - name: Checkout zkevm-proof-of-ownership-kit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           repository: agglayer/zkevm-proof-of-ownership-kit
-          ref: 1e2fed4eb612a48bdc5a1b142e6b6527f25ccf22
+          ref: 30ce181431640c86d9ffd30278027503539f6ec0
           path: zkevm-proof-of-ownership-kit
           persist-credentials: false
 
