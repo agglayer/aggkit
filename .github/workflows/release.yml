@@ -8,17 +8,20 @@ name: Release
 #   preflight -> build -> publish (environment: release, needs approval)
 #
 # `build` pushes the per-platform images by digest to the staging package
-# ghcr.io/<repo>-dev (the same package used by branch builds), never to the
-# production package ghcr.io/<repo>, and attests the provenance of each image.
-# The reviewer approves the images that were actually built (their digests are
-# in the job summaries). Only `publish`, which runs after the approval of the
-# `release` environment, writes to the production package: it verifies the
-# attestation of every staged image, assembles the tagged manifest lists from
-# the staged digests of this run and signs them. It builds nothing, and its
-# token can only request an OIDC token (id-token) and read attestations. It
-# logs in to ghcr.io with a credential that exists only as a secret of the
-# `release` environment; the workflow token (GITHUB_TOKEN) is used only for the
-# staging package. Nothing reaches ghcr.io/<repo> before the approval.
+# ghcr.io/<repo>-dev (the same package used by branch builds) with the workflow
+# token, and attests the provenance of each image. The reviewer approves the
+# images that were actually built (their digests are in the job summaries). Only
+# `publish`, which runs after the approval of the `release` environment, writes
+# to the production repository, which is in Google Artifact Registry and is
+# named by repository variables (see scripts/release/check_release_target.sh):
+# it verifies the attestation of every staged image, authenticates to Google
+# Cloud with GitHub OIDC and Workload Identity Federation (no secret, no key, no
+# token stored anywhere), copies the staged digests there as the tagged manifest
+# lists and signs them. It builds nothing, and its token can only request an
+# OIDC token (id-token) and read packages and attestations. The workload
+# identity provider accepts only this repository, the `release` environment, a
+# release tag and this workflow file, so no other job or workflow can write to
+# the production repository. Nothing reaches it before the approval.
 #
 # The plain `v*` tag trigger of the earlier flow lives on only in the workflow
 # of the release/0.12 branch (see docs/release_lifecycle.md for the exception).
@@ -36,13 +39,14 @@ concurrency:
 permissions: {}
 
 env:
-  REGISTRY: ghcr.io
-  # Production package: written only by `publish`, after approval, with the
-  # credential held by the `release` environment.
-  REGISTRY_IMAGE: ghcr.io/${{ github.repository }}
-  # Staging package: `build` pushes the per-platform images here, by digest.
+  # Staging package: `build` pushes the per-platform images here, by digest,
+  # with the workflow token. It is never the release target.
+  STAGING_REGISTRY: ghcr.io
   STAGING_IMAGE: ghcr.io/${{ github.repository }}-dev
-  REGEX_IMAGE: ${{ github.repository }}:\\d+\\.\\d+\\.\\d+
+  # The production target is not set here: it comes from the repository
+  # variables RELEASE_GCP_* and RELEASE_IMAGE_AGGKIT, is checked by
+  # scripts/release/check_release_target.sh (a missing or foreign target fails)
+  # and is passed on as the output `image` of `preflight`.
 
 jobs:
   # Gate 1: the release must be for a release tag (vX.Y.Z or vX.Y.Z-<pre>) that
@@ -55,6 +59,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.ancestry.outputs.version }}
+      image: ${{ steps.target.outputs.image }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -69,12 +74,27 @@ jobs:
           RELEASE_SHA: ${{ github.sha }}
         run: scripts/release/check_tag_ancestry.sh "$GITHUB_REF"
 
+      # Fails closed: the target comes only from the repository variables, and
+      # it must be an image of the project's own Artifact Registry.
+      - name: Check the release target
+        id: target
+        env:
+          RELEASE_GCP_PROJECT_ID: ${{ vars.RELEASE_GCP_PROJECT_ID }}
+          RELEASE_GCP_LOCATION: ${{ vars.RELEASE_GCP_LOCATION }}
+          RELEASE_GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ vars.RELEASE_GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          RELEASE_GCP_SERVICE_ACCOUNT: ${{ vars.RELEASE_GCP_SERVICE_ACCOUNT }}
+          RELEASE_IMAGE: ${{ vars.RELEASE_IMAGE_AGGKIT }}
+          IMAGE_VARIABLE: RELEASE_IMAGE_AGGKIT
+        run: scripts/release/check_release_target.sh
+
+      # The production repository is public-read, so no login is needed.
       - name: Check the version is not already published
         env:
           VERSION: ${{ steps.ancestry.outputs.version }}
+          RELEASE_IMAGE: ${{ steps.target.outputs.image }}
         run: |
           for tag in "${VERSION}" "${VERSION}-no_shell" "${VERSION}-dev"; do
-            image="${REGISTRY_IMAGE}:${tag}"
+            image="${RELEASE_IMAGE}:${tag}"
             if out=$(docker buildx imagetools inspect "$image" 2>&1); then
               echo "::error::${image} is already published; release versions are immutable, tag a new version instead"
               exit 1
@@ -89,7 +109,7 @@ jobs:
 
   # Builds the platform images and stages them by digest in the staging package
   # (STAGING_IMAGE) with the workflow token; nothing is written to the production
-  # package here. Each platform image gets a build provenance attestation, which
+  # repository here. Each platform image gets a build provenance attestation, which
   # `publish` verifies before promoting it. The digests of what was built are
   # listed in each job summary for the reviewer.
   build:
@@ -114,8 +134,6 @@ jobs:
               description: "development",
             }
     outputs:
-      IMAGE_NAME_PROD: ${{ steps.image_builder_prod.outputs.IMAGE }}
-      IMAGE_NAME_DEV: ${{ steps.image_builder_dev.outputs.IMAGE }}
       TAGS_PROD: ${{ steps.meta_prod.outputs.tags }}
       TAGS_DEV: ${{ steps.meta_dev.outputs.tags }}
       VERSION: ${{ steps.meta_prod.outputs.version }}
@@ -140,7 +158,7 @@ jobs:
         if: matrix.variant.suffix == ''
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302  # v6.2.0
         with:
-          images: ${{ env.REGISTRY_IMAGE }}
+          images: ${{ needs.preflight.outputs.image }}
           flavor: |
             latest=false
           tags: |
@@ -152,25 +170,11 @@ jobs:
         if: matrix.variant.suffix != ''
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302  # v6.2.0
         with:
-          images: ${{ env.REGISTRY_IMAGE }}
+          images: ${{ needs.preflight.outputs.image }}
           flavor: |
             latest=false
           tags: |
             type=semver,pattern={{version}},suffix=-dev
-
-      - name: Image name builder (prod)
-        id: image_builder_prod
-        if: matrix.variant.suffix == ''
-        run: |
-          IMAGE=$(jq -ecr '.tags | map(select(test("${{ env.REGEX_IMAGE }}"; "i"))) | first | sub(":.*$";"")' <<< "$DOCKER_METADATA_OUTPUT_JSON")
-          echo "IMAGE=$IMAGE" >> "$GITHUB_OUTPUT"
-
-      - name: Image name builder (dev)
-        id: image_builder_dev
-        if: matrix.variant.suffix != ''
-        run: |
-          IMAGE=$(jq -ecr '.tags | map(select(test("${{ env.REGEX_IMAGE }}.*-dev$"; "i"))) | first | sub(":.*$";"")' <<< "$DOCKER_METADATA_OUTPUT_JSON")
-          echo "IMAGE=$IMAGE" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
@@ -178,12 +182,12 @@ jobs:
       - name: Login to the container registry (staging package)
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
         with:
-          registry: ${{ env.REGISTRY }}
+          registry: ${{ env.STAGING_REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       # Each platform image carries an SBOM and full (mode=max) build provenance.
-      # The image is pushed to the staging package, not to the production one.
+      # The image is pushed to the staging package, not to the production repository.
       - name: Build and push by digest to staging
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
@@ -211,7 +215,8 @@ jobs:
       # The attested subject is the platform image inside the staged index: it
       # is the manifest that the published manifest list references. The
       # attestation is recorded for the production image name but not pushed
-      # there; it is stored by GitHub and found by digest.
+      # to a registry; it is stored by GitHub and found by digest, so it also
+      # verifies the image copied to Artifact Registry.
       - name: Find the platform image digest
         id: platform_image
         env:
@@ -224,7 +229,7 @@ jobs:
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
         with:
-          subject-name: ${{ env.REGISTRY_IMAGE }}
+          subject-name: ${{ needs.preflight.outputs.image }}
           subject-digest: ${{ steps.platform_image.outputs.digest }}
           push-to-registry: false
 
@@ -253,34 +258,40 @@ jobs:
           retention-days: 30
 
   # Gate 2: deployment review, and the only job that can write the production
-  # package. The `release` environment requires approval by a release approver
-  # other than the person who triggered the run, and it is the only place that
-  # holds the credential for ghcr.io/<repo> (secrets RELEASE_REGISTRY_USER and
-  # RELEASE_REGISTRY_TOKEN). The workflow token is never used for that package,
-  # so no other job, and no other workflow, can write to it. The reviewer
-  # decides on the images staged by `build` (digests in the build job
-  # summaries); this job runs after the approval and promotes exactly these
-  # digests.
+  # repository. The `release` environment requires approval by a release
+  # approver other than the person who published the release. The Google Cloud
+  # workload identity provider only accepts a token that comes from this
+  # repository, this environment, a release tag and this workflow file, so the
+  # job gets write access to the production Artifact Registry repository only
+  # after the approval, and no other job, branch or workflow can obtain it.
+  # There is no registry secret: the credential is a short lived token that
+  # Google issues in exchange for the GitHub OIDC token. The reviewer decides on
+  # the images staged by `build` (digests in the build job summaries); this job
+  # runs after the approval and copies exactly these digests.
   #
-  # First verifies, for every staged platform image of this run, the build
-  # provenance attestation made by `build` (this workflow, this commit, this
-  # tag). Then creates the tagged multi-platform manifest lists in the
-  # production package from the staged digests (taken from the build artifacts,
-  # not looked up by tag) and signs each one with cosign (keyless, bound to
-  # this workflow's identity). The signatures are pushed with the release
-  # credential. Both variants are handled in this one job so that a release
-  # needs a single approval.
+  # First checks that the release target (the repository variables) is still
+  # valid and is the one the run started with, and verifies, for every staged
+  # platform image of this run, the build provenance attestation made by `build`
+  # (this workflow, this commit, this tag). Only then does it authenticate to
+  # Google Cloud, create the tagged multi-platform manifest lists in the
+  # production repository from the staged digests (taken from the build
+  # artifacts, not looked up by tag) and sign each one with cosign (keyless,
+  # bound to this workflow's identity). Both variants are handled in this one
+  # job so that a release needs a single approval.
   #
   # The job builds and tests nothing, and its token has no write scope except
-  # id-token (needed for the keyless signature); attestations are read-only.
+  # id-token (needed for the Google Cloud exchange and the keyless signature);
+  # packages and attestations are read-only. The attestations of the staged
+  # images stay valid for the copies: the copy has the same digests.
   publish:
     needs:
       - preflight
       - build
-    # No packages permission: the workflow token cannot write any package here.
     permissions:
+      contents: read
       id-token: write
       attestations: read
+      packages: read
     environment: release
     runs-on: ubuntu-latest
     steps:
@@ -291,11 +302,33 @@ jobs:
           pattern: digests-*
           merge-multiple: true
 
+      # Only the release scripts are needed, from the commit that was approved.
+      - name: Checkout the release scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          sparse-checkout: scripts/release
+          persist-credentials: false
+
+      # The variables are read again here, after the approval: the target must
+      # still be valid and the one that the images were tagged for.
+      - name: Check the release target
+        id: target
+        env:
+          RELEASE_GCP_PROJECT_ID: ${{ vars.RELEASE_GCP_PROJECT_ID }}
+          RELEASE_GCP_LOCATION: ${{ vars.RELEASE_GCP_LOCATION }}
+          RELEASE_GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ vars.RELEASE_GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          RELEASE_GCP_SERVICE_ACCOUNT: ${{ vars.RELEASE_GCP_SERVICE_ACCOUNT }}
+          RELEASE_IMAGE: ${{ vars.RELEASE_IMAGE_AGGKIT }}
+          IMAGE_VARIABLE: RELEASE_IMAGE_AGGKIT
+          EXPECTED_IMAGE: ${{ needs.preflight.outputs.image }}
+        run: scripts/release/check_release_target.sh
+
       - name: Approved release
         env:
           TAG: ${{ github.ref_name }}
           COMMIT: ${{ github.sha }}
           VERSION: ${{ needs.preflight.outputs.version }}
+          RELEASE_IMAGE: ${{ steps.target.outputs.image }}
         run: |
           {
             echo "### Approved release"
@@ -303,6 +336,7 @@ jobs:
             echo "- Tag: \`${TAG}\`"
             echo "- Commit: \`${COMMIT}\`"
             echo "- Version: \`${VERSION}\`"
+            echo "- Release target: \`${RELEASE_IMAGE}\`"
             echo "- Staged platform images (digest, platform and variant):"
             for f in /tmp/digests/*; do
               name=$(basename "$f")
@@ -310,32 +344,22 @@ jobs:
             done
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Check the release registry credential
-        env:
-          REGISTRY_USER: ${{ secrets.RELEASE_REGISTRY_USER }}
-          REGISTRY_TOKEN: ${{ secrets.RELEASE_REGISTRY_TOKEN }}
-        run: |
-          if [ -z "$REGISTRY_USER" ] || [ -z "$REGISTRY_TOKEN" ]; then
-            echo "::error::the secrets RELEASE_REGISTRY_USER and RELEASE_REGISTRY_TOKEN must be set in the release environment"
-            exit 1
-          fi
-
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
 
-      # The credential for the production package. It is stored only as secrets
-      # of the `release` environment, and it also serves the cosign signature
-      # and the attestation pushes below (both read the registry login).
-      - name: Login to the container registry with the release credential
+      # Read access to the staged images; the workflow token cannot write to
+      # any package in this job.
+      - name: Login to the container registry (staging package, read only)
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
         with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ secrets.RELEASE_REGISTRY_USER }}
-          password: ${{ secrets.RELEASE_REGISTRY_TOKEN }}
+          registry: ${{ env.STAGING_REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
 
       # Every staged platform image must have a provenance attestation made by
       # the build job of this very run: this workflow file, the release tag and
-      # the commit of the release. Nothing is promoted otherwise.
+      # the commit of the release. Nothing is promoted otherwise, and Google
+      # Cloud is not contacted before this passes.
       - name: Verify the attestations of the staged images
         env:
           GH_TOKEN: ${{ github.token }}
@@ -364,16 +388,37 @@ jobs:
             exit 1
           fi
 
+      # Workload Identity Federation: GitHub's OIDC token is exchanged for a
+      # short lived access token of the publisher service account, which only
+      # has write access to the production repository. No credentials file is
+      # written and nothing is exported to the environment.
+      - name: Authenticate to Google Cloud
+        id: gcp
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093  # v3.0.0
+        with:
+          workload_identity_provider: ${{ steps.target.outputs.provider }}
+          service_account: ${{ steps.target.outputs.service_account }}
+          token_format: access_token
+          create_credentials_file: false
+          export_environment_variables: false
+
+      # The registry login also serves the cosign signature push below.
+      - name: Login to Artifact Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          registry: ${{ steps.target.outputs.registry }}
+          username: oauth2accesstoken
+          password: ${{ steps.gcp.outputs.access_token }}
+
       # Sources are the staged per-platform digests of this run; each manifest
-      # list is created in the production package under the final tags. The
+      # list is created in the production repository under the final tags. The
       # source images keep their SBOM and provenance attestation manifests.
       - name: Create manifest lists from staged digests and push
         id: manifest
         working-directory: /tmp/digests
         env:
-          IMAGE_NAME_PROD: ${{ needs.build.outputs.IMAGE_NAME_PROD }}
+          RELEASE_IMAGE: ${{ steps.target.outputs.image }}
           TAGS_PROD: ${{ needs.build.outputs.TAGS_PROD }}
-          IMAGE_NAME_DEV: ${{ needs.build.outputs.IMAGE_NAME_DEV }}
           TAGS_DEV: ${{ needs.build.outputs.TAGS_DEV }}
         run: |
           promote() {
@@ -382,6 +427,12 @@ jobs:
             while IFS= read -r tag; do
               tag="${tag//[[:space:]]/}"
               if [ -n "$tag" ]; then
+                # Every tag must be in the release target, whatever the build
+                # job passed on.
+                case "$tag" in
+                  "${image}:"*) ;;
+                  *) echo "::error::tag ${tag} is not in the release target ${image}"; exit 1 ;;
+                esac
                 args+=(-t "$tag")
                 [ -n "$first_tag" ] || first_tag="$tag"
               fi
@@ -407,17 +458,14 @@ jobs:
               echo "::error::expected 2 staged platform images for the ${variant} variant, found ${sources}"
               exit 1
             fi
-            echo "Promoting ${sources} staged images of ${STAGING_IMAGE} to ${image}"
+            echo "Copying ${sources} staged images of ${STAGING_IMAGE} to ${image}"
             docker buildx imagetools create "${args[@]}"
             manifest_digest=$(docker buildx imagetools inspect "$first_tag" --format '{{json .Manifest}}' | jq -er .digest)
             echo "Manifest list of ${first_tag}: ${manifest_digest}"
-            {
-              echo "image_${variant}=${image}"
-              echo "digest_${variant}=${manifest_digest}"
-            } >> "$GITHUB_OUTPUT"
+            echo "digest_${variant}=${manifest_digest}" >> "$GITHUB_OUTPUT"
           }
-          promote prod "" "$IMAGE_NAME_PROD" "$TAGS_PROD"
-          promote dev "-dev" "$IMAGE_NAME_DEV" "$TAGS_DEV"
+          promote prod "" "$RELEASE_IMAGE" "$TAGS_PROD"
+          promote dev "-dev" "$RELEASE_IMAGE" "$TAGS_DEV"
 
       - name: Install cosign
         uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532  # v4.1.3
@@ -426,19 +474,27 @@ jobs:
       # release tag, issued through GitHub's OIDC token.
       - name: Sign manifest lists
         env:
-          IMAGE_PROD: ${{ steps.manifest.outputs.image_prod }}
+          RELEASE_IMAGE: ${{ steps.target.outputs.image }}
           DIGEST_PROD: ${{ steps.manifest.outputs.digest_prod }}
-          IMAGE_DEV: ${{ steps.manifest.outputs.image_dev }}
           DIGEST_DEV: ${{ steps.manifest.outputs.digest_dev }}
         run: |
-          cosign sign --yes "${IMAGE_PROD}@${DIGEST_PROD}"
-          cosign sign --yes "${IMAGE_DEV}@${DIGEST_DEV}"
+          cosign sign --yes "${RELEASE_IMAGE}@${DIGEST_PROD}"
+          cosign sign --yes "${RELEASE_IMAGE}@${DIGEST_DEV}"
 
       - name: Inspect images
         env:
           TAGS_PROD: ${{ needs.build.outputs.TAGS_PROD }}
           TAGS_DEV: ${{ needs.build.outputs.TAGS_DEV }}
+          RELEASE_IMAGE: ${{ steps.target.outputs.image }}
+          DIGEST_PROD: ${{ steps.manifest.outputs.digest_prod }}
+          DIGEST_DEV: ${{ steps.manifest.outputs.digest_dev }}
         run: |
           # Use the first tag of each variant for inspection
           docker buildx imagetools inspect "$(head -n1 <<< "$TAGS_PROD")"
           docker buildx imagetools inspect "$(head -n1 <<< "$TAGS_DEV")"
+          {
+            echo "### Published"
+            echo ""
+            echo "- \`${RELEASE_IMAGE}@${DIGEST_PROD}\` (production, tags: $(tr '\n' ' ' <<< "$TAGS_PROD"))"
+            echo "- \`${RELEASE_IMAGE}@${DIGEST_DEV}\` (development, tags: $(tr '\n' ' ' <<< "$TAGS_DEV"))"
+          } >> "$GITHUB_STEP_SUMMARY"

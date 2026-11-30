@@ -6,7 +6,8 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
 # Stub gh: `gh api [flags] PATH` prints testdata/$SCENARIO/<path> (falling back
-# to testdata/pass), with '/', '?', '&' and '=' mapped to '_'.
+# to testdata/pass), with '/', '?', '&' and '=' mapped to '_'. A file named
+# <path>.404 or <path>.403 in a scenario makes the path answer with that status.
 cat > "$TMP/gh" <<'STUB'
 #!/usr/bin/env bash
 [ "${1:-}" = api ] || { echo "stub gh: unsupported: $*" >&2; exit 2; }
@@ -15,6 +16,9 @@ path=""
 for a in "$@"; do case "$a" in -*) ;; *) path="$a"; break ;; esac; done
 name="$(printf '%s' "$path" | tr '/?&=' '____')"
 for dir in "$SCENARIO" pass; do
+  for code in 404 403; do
+    if [ -f "$TESTDATA/$dir/$name.$code" ]; then echo "gh: error (HTTP $code)" >&2; exit 1; fi
+  done
   if [ -f "$TESTDATA/$dir/$name" ]; then cat "$TESTDATA/$dir/$name"; exit 0; fi
 done
 echo "gh: Not Found (HTTP 404)" >&2
@@ -39,11 +43,11 @@ expect "all-pass: exit 0" "$([ "$RC" -eq 0 ]; echo $?)"
 expect "all-pass: no FAIL lines" "$(has '^FAIL' && echo 1 || echo 0)"
 expect "all-pass: tag ruleset PASS" "$(has '^PASS tag-ruleset' ; echo $?)"
 expect "all-pass: environment PASS" "$(has '^PASS environment'; echo $?)"
-expect "all-pass: environment secrets PASS" "$(has '^PASS environment-secrets'; echo $?)"
+expect "all-pass: environment credentials PASS" "$(has '^PASS environment-credentials'; echo $?)"
+expect "all-pass: release target PASS" "$(has '^PASS release-target.*europe-docker.pkg.dev/acme-releases/aggkit/aggkit'; echo $?)"
 expect "all-pass: teams PASS" "$(has '^PASS teams'; echo $?)"
 expect "all-pass: both branch checks PASS" "$(has '^PASS branch-rules\[develop\]' && has '^PASS branch-rules\[release/1.1\]' && has '^PASS branch-rules\[release/1.2\]' && has '^PASS branch-rules\[release/1.10\]'; echo $?)"
-expect "package ACL is MANUAL" "$(has '^MANUAL ghcr-package-acl'; echo $?)"
-expect "package visibility reported" "$(has 'visibility: private'; echo $?)"
+expect "no package or registry secret control any more" "$(has 'ghcr|package|REGISTRY_(USER|TOKEN)' && echo 1 || echo 0)"
 
 run no_ruleset
 expect "missing tag ruleset: FAIL line" "$(has '^FAIL tag-ruleset'; echo $?)"
@@ -53,9 +57,24 @@ run no_self_review
 expect "no prevent-self-review: FAIL line" "$(has '^FAIL environment.*prevent_self_review'; echo $?)"
 expect "no prevent-self-review: exit 1" "$([ "$RC" -eq 1 ]; echo $?)"
 
-run no_secrets
-expect "missing environment secret: FAIL line" "$(has '^FAIL environment-secrets.*RELEASE_REGISTRY_TOKEN'; echo $?)"
-expect "missing environment secret: exit 1" "$([ "$RC" -eq 1 ]; echo $?)"
+run env_secret
+expect "secret in the release environment: FAIL line" "$(has '^FAIL environment-credentials.*secrets: SOME_TOKEN'; echo $?)"
+expect "secret in the release environment: exit 1" "$([ "$RC" -eq 1 ]; echo $?)"
+run env_variable
+expect "variable in the release environment: FAIL line" "$(has '^FAIL environment-credentials.*variables: RELEASE_IMAGE_AGGKIT'; echo $?)"
+expect "variable in the release environment: exit 1" "$([ "$RC" -eq 1 ]; echo $?)"
+
+run no_variable
+expect "missing variable: FAIL line names it" "$(has '^FAIL release-target.*RELEASE_GCP_PROJECT_ID is not set'; echo $?)"
+expect "missing variable: exit 1" "$([ "$RC" -eq 1 ]; echo $?)"
+run foreign_image
+expect "image outside the project's registry: FAIL line" "$(has "^FAIL release-target.*RELEASE_IMAGE_AGGKIT 'ghcr.io/acme/widget' is not in this repository's own registry"; echo $?)"
+expect "image outside the project's registry: exit 1" "$([ "$RC" -eq 1 ]; echo $?)"
+run unreadable_variables
+expect "unreadable variable: MANUAL, not PASS" "$(has '^MANUAL release-target.*RELEASE_GCP_LOCATION.*HTTP 403'; echo $?)"
+expect "unreadable variable: exit 0" "$([ "$RC" -eq 0 ]; echo $?)"
+IMAGE_VARIABLE=RELEASE_IMAGE_OTHER run pass
+expect "another image variable: FAIL line names it" "$(has '^FAIL release-target.*RELEASE_IMAGE_OTHER is not set'; echo $?)"
 
 run admin_bypass
 expect "admin bypass on environment: FAIL line" "$(has '^FAIL environment.*can_admins_bypass'; echo $?)"

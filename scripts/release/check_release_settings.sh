@@ -13,8 +13,13 @@
 # Env:   REPO (agglayer/aggkit), ORG (owner of REPO), APPROVERS_TEAM
 #        (release-approvers), RELEASE_TEAM (release-manager), ENVIRONMENT (release),
 #        NPM_APPROVERS_TEAM (npm-publish-approvers), NPM_ENVIRONMENT (release-sdk),
-#        REGISTRY_SECRETS (space separated names of the environment secrets that
-#        hold the production registry credential)
+#        IMAGE_VARIABLE (RELEASE_IMAGE_AGGKIT, the repository variable that names the
+#        production image of the legacy environment)
+# For `legacy` it also checks the release target: the repository variables that
+# name the Google Artifact Registry image and the workload identity (the same
+# fail-closed check as the release workflow), and that the release environment
+# holds no secrets and no variables of its own. Images are published with GitHub
+# OIDC, so no registry credential must exist.
 # Besides the controls of the components, it checks that immutable releases are
 # enabled: releases start the release workflows.
 # Output: one line per control: PASS|FAIL|MANUAL <control>: <detail>
@@ -28,7 +33,8 @@ ENVIRONMENT="${ENVIRONMENT:-release}"
 NPM_APPROVERS_TEAM="${NPM_APPROVERS_TEAM:-npm-publish-approvers}"
 NPM_ENVIRONMENT="${NPM_ENVIRONMENT:-release-sdk}"
 MAX_ENV_REVIEWERS=6
-REGISTRY_SECRETS="${REGISTRY_SECRETS:-RELEASE_REGISTRY_USER RELEASE_REGISTRY_TOKEN}"
+IMAGE_VARIABLE="${IMAGE_VARIABLE:-RELEASE_IMAGE_AGGKIT}"
+TARGET_CHECK="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/check_release_target.sh"
 TAG_PATTERN='v*'
 
 JSON=0
@@ -213,21 +219,62 @@ check_environment() {
   fi
 }
 
-# The credential for the production package must exist only as secrets of the
-# release environment. Secret values are never readable; only the names are.
-check_environment_secrets() {
-  local name missing=""
+# The images are published with GitHub OIDC and Workload Identity Federation,
+# so the release environment needs no credential, and its variables would
+# shadow the repository variables that name the release target. Secret values
+# are never readable; only the names are.
+check_environment_credentials() {
+  local secrets variables found=""
   if ! api "repos/$REPO/environments/$ENVIRONMENT/secrets"; then
-    report MANUAL environment-secrets "cannot read the secrets of environment $ENVIRONMENT (HTTP $API_STATUS); check https://github.com/$REPO/settings/environments that ${REGISTRY_SECRETS// /, } exist there"
+    report MANUAL environment-credentials "cannot read the secrets of environment $ENVIRONMENT (HTTP $API_STATUS); check https://github.com/$REPO/settings/environments that it has no secrets and no variables"
     return
   fi
-  for name in $REGISTRY_SECRETS; do
-    jq -e --arg n "$name" 'any(.secrets[]?; .name == $n)' <<<"$API_BODY" >/dev/null || missing="$missing $name"
-  done
-  if [ -z "$missing" ]; then
-    report PASS environment-secrets "environment $ENVIRONMENT has the secrets ${REGISTRY_SECRETS// /, }; also check that they are not repository or organization secrets"
+  secrets="$(jq -r '[.secrets[]?.name] | join(", ")' <<<"$API_BODY")"
+  if ! api "repos/$REPO/environments/$ENVIRONMENT/variables"; then
+    report MANUAL environment-credentials "cannot read the variables of environment $ENVIRONMENT (HTTP $API_STATUS); check https://github.com/$REPO/settings/environments that it has no secrets and no variables"
+    return
+  fi
+  variables="$(jq -r '[.variables[]?.name] | join(", ")' <<<"$API_BODY")"
+  [ -z "$secrets" ] || found="$found secrets: $secrets;"
+  [ -z "$variables" ] || found="$found variables: $variables;"
+  if [ -z "$found" ]; then
+    report PASS environment-credentials "environment $ENVIRONMENT has no secrets and no variables; the publish job authenticates with OIDC and reads the repository variables"
   else
-    report FAIL environment-secrets "environment $ENVIRONMENT is missing the secrets:${missing// /, }"
+    report FAIL environment-credentials "environment $ENVIRONMENT must have no secrets and no variables (the publish job needs no credential, and environment variables would shadow the repository variables):${found%;}"
+  fi
+}
+
+# The release target is named only by repository variables. Their values go
+# through the same check as the release workflow runs before publishing, so a
+# missing variable, a registry that is not the project's own Artifact Registry
+# or a service account of another project fails here too.
+check_release_target() {
+  local name value out rc
+  local -A vars=()
+  for name in RELEASE_GCP_PROJECT_ID RELEASE_GCP_LOCATION RELEASE_GCP_WORKLOAD_IDENTITY_PROVIDER RELEASE_GCP_SERVICE_ACCOUNT "$IMAGE_VARIABLE"; do
+    if api "repos/$REPO/actions/variables/$name"; then
+      value="$(jq -r '.value // ""' <<<"$API_BODY")"
+    elif [ "$API_STATUS" = 404 ]; then
+      value=""
+    else
+      report MANUAL release-target "cannot read the repository variable $name (HTTP $API_STATUS); check https://github.com/$REPO/settings/variables/actions"
+      return
+    fi
+    vars[$name]="$value"
+  done
+  out="$(env -i PATH="$PATH" IMAGE_VARIABLE="$IMAGE_VARIABLE" \
+    RELEASE_GCP_PROJECT_ID="${vars[RELEASE_GCP_PROJECT_ID]}" \
+    RELEASE_GCP_LOCATION="${vars[RELEASE_GCP_LOCATION]}" \
+    RELEASE_GCP_WORKLOAD_IDENTITY_PROVIDER="${vars[RELEASE_GCP_WORKLOAD_IDENTITY_PROVIDER]}" \
+    RELEASE_GCP_SERVICE_ACCOUNT="${vars[RELEASE_GCP_SERVICE_ACCOUNT]}" \
+    RELEASE_IMAGE="${vars[$IMAGE_VARIABLE]}" \
+    "$TARGET_CHECK" 2>&1)"
+  rc=$?
+  if [ "$rc" -eq 0 ]; then
+    report PASS release-target "the repository variables name the release image $out and its workload identity; publication is limited to it"
+  else
+    out="${out//::error::/}"
+    report FAIL release-target "${out//$'\n'/; }"
   fi
 }
 
@@ -276,19 +323,6 @@ check_branch_rules() {
   done
 }
 
-# --- 5 ---------------------------------------------------------------------
-check_package() {
-  local name pkg extra=""
-  name="${REPO#*/}"
-  if api "orgs/$ORG/packages/container/$name"; then pkg="$API_BODY"
-    extra=" (visibility: $(jq -r '.visibility' <<<"$pkg"), linked repository: $(jq -r '.repository.full_name // "none"' <<<"$pkg"))"
-  else
-    extra=" (package not readable, HTTP $API_STATUS; the token may lack read:packages)"
-  fi
-  report MANUAL ghcr-package-acl "the API does not expose package Actions access or inheritance; check https://github.com/orgs/$ORG/packages/container/$name/settings: 'Inherit access from source repository' must be off and Manage Actions access must not list $REPO, so that besides the package admins only the credential held by environment $ENVIRONMENT can write$extra"
-}
-
-
 # Releases start the release workflows, so a published release must stay as it
 # was published. 404 is what the API answers when the setting is off.
 check_immutable_releases() {
@@ -309,14 +343,14 @@ check_teams
 check_tag_ruleset
 if [ "$CHECK_LEGACY" -eq 1 ]; then
   check_environment environment "$ENVIRONMENT" "$APPROVERS_TEAM" "$TAG_PATTERN"
-  check_environment_secrets
+  check_environment_credentials
+  check_release_target
 fi
 if [ "$CHECK_NPM" -eq 1 ]; then
   check_environment environment-npm "$NPM_ENVIRONMENT" "$NPM_APPROVERS_TEAM" 'sdk/v*' default-branch
 fi
 check_branch_rules
 check_immutable_releases
-check_package
 
 if [ "$JSON" -eq 1 ]; then
   printf '%s\n' "${RESULTS[@]}" | jq -s '.'

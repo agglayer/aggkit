@@ -40,7 +40,7 @@ Release images are published only when a release manager publishes a GitHub Rele
 
 1. Create the tag `vX.Y.Z` (or `vX.Y.Z-<pre>` for a pre-release) on a commit of `develop` or a `release/*` branch. Only the `release-manager` team can create release tags.
 2. Publish a GitHub Release for that tag (mark it as a pre-release for a pre-release version). This starts the release workflow. Releases are immutable once published, so check the tag and the notes first.
-3. The workflow checks that the release tag resolves to the commit of the release and is on `develop` or a `release/*` branch, then builds and stages the images. A reviewer from `release-approvers`, other than the person who published the release, approves the `release` environment; the approved images are then promoted by digest to the release package. Each image has an SBOM and build provenance, and is signed.
+3. The workflow checks that the release tag resolves to the commit of the release and is on `develop` or a `release/*` branch, then builds and stages the images. A reviewer from `release-approvers`, other than the person who published the release, approves the `release` environment; the approved images are then copied by digest to the public Google Artifact Registry repository, which the workflow reaches with GitHub OIDC and Workload Identity Federation (no registry secret). Each image has an SBOM and build provenance, and is signed.
 
 - [Verifying release images](./release_verification.md): published tags, signature and provenance verification, pinning by digest.
 - [Release settings runbook](./release_admin_runbook.md): the repository and organization settings that protect the release process, and how to check them.

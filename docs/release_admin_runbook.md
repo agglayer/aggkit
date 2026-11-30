@@ -1,24 +1,25 @@
 # Release settings runbook
 
-This page is for organization owners and repository admins. It describes the GitHub settings that protect the release process and how to confirm them. For how the images are published and verified, see [Verifying release images](./release_verification.md).
+This page is for organization owners and repository admins. It describes the GitHub settings and the Google Cloud requests that protect the release process and how to confirm them. For how the images are published and verified, see [Verifying release images](./release_verification.md).
 
 ## Purpose
 
 A production image must not be publishable by a single account. The release workflow (`.github/workflows/release.yml`) starts only when a GitHub Release is published (`release: published`) for a `v*` tag; a tag push or a manual dispatch never starts it. Creating the tag is limited to `release-manager` by the tag ruleset (step 3), publishing the release is a second, deliberate action, and the environment approval is a third. The workflow has three jobs, in this order:
 
-1. `preflight` checks that the tag of the release is the tag the run was started for, that it resolves to the commit of the release, that this commit is on `develop` or a `release/*` branch and that the version is not published yet.
-2. `build` builds the per-platform images (with SBOM and build provenance, without any build cache) and pushes them by digest to the staging package `ghcr.io/agglayer/aggkit-dev`. It attests the build provenance of each platform image. It writes nothing to the production package `ghcr.io/agglayer/aggkit`. Its job summaries list the staged digests.
-3. `publish` uses the `release` environment, so it waits for a reviewer other than the person who published the release to approve it, and the reviewer decides on images that were actually built. After the approval it prints the tag, the commit, the version and the staged digests, verifies the provenance attestation of every staged platform image (this workflow, this tag, this commit), creates the tagged manifest lists in `ghcr.io/agglayer/aggkit` from the approved staged digests of the same run (the digests come from the build job artifacts, not from a tag lookup) and signs them. It builds nothing. Its only write scope is `id-token` (for the keyless signature), and it is the only job that can write to `aggkit`: it logs in to `ghcr.io` with a credential that is stored only as secrets of the `release` environment (`RELEASE_REGISTRY_USER` and `RELEASE_REGISTRY_TOKEN`). The workflow token (`GITHUB_TOKEN`) has no write access to `aggkit`, so neither `build` nor any other workflow of the repository can publish there.
+1. `preflight` checks that the tag of the release is the tag the run was started for, that it resolves to the commit of the release, that this commit is on `develop` or a `release/*` branch, that the release target named by the repository variables is valid, and that the version is not published yet.
+2. `build` builds the per-platform images (with SBOM and build provenance, without any build cache) and pushes them by digest to the staging package `ghcr.io/agglayer/aggkit-dev` with the workflow token. It attests the build provenance of each platform image. It writes nothing to the production repository. Its job summaries list the staged digests.
+3. `publish` uses the `release` environment, so it waits for a reviewer other than the person who published the release to approve it, and the reviewer decides on images that were actually built. After the approval it checks the release target again, prints the tag, the commit, the version and the staged digests, and verifies the provenance attestation of every staged platform image (this workflow, this tag, this commit). Only then does it authenticate to Google Cloud with GitHub OIDC and Workload Identity Federation, creates the tagged manifest lists in the production Artifact Registry repository from the approved staged digests of the same run (the digests come from the build job artifacts, not from a tag lookup) and signs them keyless with cosign. It builds nothing. Its write scope is only `id-token` (for the Google Cloud exchange and the keyless signature); packages and attestations are read-only. It is the only job that can write to the production repository: the workload identity provider accepts only this repository, the `release` environment, a release tag and the release workflow file. There is no registry secret, token or service account key anywhere: a workflow token, a branch or another workflow cannot publish there.
 
-Nothing reaches `aggkit` before the approval. These checks only hold if the settings below are in place: otherwise one account could move a tag, change a protected branch, read the credential, or push to the packages directly.
+The production repository is a public-read Google Artifact Registry Docker repository, named by repository variables (step 6), never by a default in the workflow: a missing variable, or a target that is not an image of the configured project's own Artifact Registry, fails the run before anything is built or published.
+
+Nothing reaches the production repository before the approval. These checks only hold if the settings below are in place: otherwise one account could move a tag, change a protected branch, widen the federation, or push to the repository directly.
 
 ## Prerequisites
 
-- Organization owner: create teams, org-level rulesets, manage package settings.
-- Repository admin on `agglayer/aggkit`: environments, rulesets, branch rules.
-- Package admin on the `aggkit` and `aggkit-dev` container packages.
-- A dedicated machine account, owned by the organization and not used by people, to hold the registry credential (step 6).
-- GitHub CLI (`gh`) logged in with `repo`, `admin:org` and `read:packages` scopes for the `gh api` commands.
+- Organization owner: create teams, org-level rulesets, manage package settings of the staging package.
+- Repository admin on `agglayer/aggkit`: environments, rulesets, branch rules, repository variables.
+- Google Cloud owners (agglayer-infra / polygon-devops): create the Artifact Registry repository, the Workload Identity pool and provider and the service account (step 5).
+- GitHub CLI (`gh`) logged in with `repo` and `admin:org` scopes for the `gh api` commands.
 
 Names used below: org `agglayer`, repository `agglayer/aggkit`, teams `release-approvers` and `release-manager`, environment `release`. The npm environments also use the organization team `npm-publish-approvers`, which only the organization owners can create.
 
@@ -31,19 +32,20 @@ scripts/release/apply_release_settings.sh --repo agglayer/aggkit            # dr
 scripts/release/apply_release_settings.sh --repo agglayer/aggkit --apply    # make the changes
 ```
 
-Without `--apply` it only reads settings. It prints every `gh api` call it would make, with a diff against the live state, so the output is what to review before applying. Running it again changes nothing once the settings match. It never creates teams, changes packages, or sets secrets: for those it prints the text to send to the people who own them. It needs the two teams of step 1 to exist; until they do, the dry run shows placeholder ids and `--apply` writes only the branch rules.
+Without `--apply` it only reads settings. It prints every `gh api` call it would make, with a diff against the live state, so the output is what to review before applying. Running it again changes nothing once the settings match. It never creates teams, changes Google Cloud resources, or sets variables or secrets: for those it prints the text to send to the people who own them. It needs the two teams of step 1 to exist; until they do, the dry run shows placeholder ids and `--apply` writes only the branch rules.
 
 What it sets:
 
 - A tag ruleset `release-tags` on `refs/tags/v*`: creation, update, deletion and force pushes are restricted to the team `release-manager`. An existing `OrganizationAdmin` bypass entry of the same ruleset is kept; any other bypass actor is removed.
 - Branch rules on `develop`, `release/*` (and `release/*/*` with components): a pull request with at least one approval, no deletion and no force push. They are added to the existing repository ruleset `Merge only PR ruleset` (override the name with `BRANCH_RULESET_NAME`) instead of a second ruleset, and nothing already in it is removed. If no such ruleset exists, one with that name is created.
 - The environment `release`: required reviewers `release-approvers`, prevent self-review, administrators cannot bypass, deployment only from tags `v*` (other deployment policies are removed).
+- The release target variables, read only: it reports which of the repository variables of step 6 exist, and prints the request for the Google Cloud owners (with the federation condition for this repository and environment) while any is missing.
 - Immutable releases on the repository: once a GitHub Release is published, its tag and assets cannot be changed or deleted. Releases are what start the release workflow, so this keeps a published release as it was when it was approved.
 - With the component `sdk`, the npm environment `release-sdk`: required reviewers are the organization team `npm-publish-approvers` plus the owning team (`NPM_OWNER_TEAMS`, default `aggkit`), at most six reviewers, prevent self-review, administrators cannot bypass, deployment only from tags `sdk/v*` and the default branch. The image environments keep `release-approvers`. The script also prints the request for the npm owners: set the package to "Require two-factor authentication and disallow tokens", and configure a trusted publisher bound to the repository, the release workflow and the environment `release-sdk`.
 
 `--components` takes a comma separated list of `legacy`, `aggkit`, `ger_validator_signer`, `sdk` and `dev_ui`; the default is `legacy`, the layout described on this page. The organization team `npm-publish-approvers` is needed for `sdk`; until it exists the script shows the environment with a placeholder, applies nothing for `sdk` and prints the request to the organization owners. A component other than `legacy` gets an environment `release-<component>` that deploys only from tags `<component>/v*`, the tag ruleset also covers `refs/tags/*/v*`, and the branch rules also cover `release/*/*`. The tests of the script are `scripts/release/apply_release_settings_test.sh`.
 
-After applying, run the settings check (step 8). The package and secret steps (5 to 7) stay manual.
+After applying, run the settings check (step 9). The Google Cloud request, the variables and the staging package (steps 5 to 8) stay manual.
 
 ## Steps
 
@@ -151,58 +153,61 @@ JSON
 
 Confirm: `gh api repos/agglayer/aggkit/rules/branches/develop --jq '.[].type'` lists `pull_request`, `deletion` and `non_fast_forward`; repeat with a `release/...` branch. The settings check covers `develop` and every `release/*` branch.
 
-### 5. Restrict the `aggkit` package
+### 5. Request the production Artifact Registry repository and the federation
 
-UI: Organization -> Packages -> `aggkit` -> Package settings.
+Images are published to Google Artifact Registry through GitHub OIDC and Workload Identity Federation. Nothing is stored in GitHub: no personal access token, no machine account, no service account key. Ask the Google Cloud owners (`apply_release_settings.sh` prints this request with the right names):
 
-- Manage Actions access: remove `agglayer/aggkit`. The repository must have no Actions access to this package, so that its workflow token cannot write to it.
-- Disable "Inherit access from source repository" (so repository roles do not grant push to the package).
-- Visibility: keep the package public. The `preflight` job checks whether a version already exists without logging in, so a private or internal package makes every release fail there.
-- Manage access: remove any individual user or team that has Write or Admin, except the package admins and the machine account of step 6.
+- A Docker repository in Artifact Registry, location `<location>`, for example `<location>-docker.pkg.dev/<project>/aggkit`, with **public read** (`roles/artifactregistry.reader` for `allUsers`; check the organization policy on allowed IAM member domains) so that consumers pull and verify anonymously, with **immutable tags** on, and no cleanup policy that deletes images.
+- A Workload Identity pool and an OIDC provider for `https://token.actions.githubusercontent.com`, mapping `google.subject=assertion.sub`, `attribute.repository`, `attribute.environment`, `attribute.ref` and `attribute.job_workflow_ref`, with this attribute condition and nothing wider:
 
-The API does not expose the Actions access list or inheritance, so this step is checked by hand. Confirm by reading the settings page and by listing direct grants: `gh api orgs/agglayer/packages/container/aggkit --jq '{visibility, repository: .repository.full_name}'`.
+  ```
+  assertion.repository == "agglayer/aggkit" && assertion.environment == "release" &&
+  assertion.ref.startsWith("refs/tags/v") &&
+  assertion.job_workflow_ref.startsWith("agglayer/aggkit/.github/workflows/release.yml@refs/tags/v")
+  ```
 
-The `build` job has `packages: write` because it has to push to `aggkit-dev`. `GITHUB_TOKEN` permissions are not scoped per package: the token can write to every package that grants the repository Actions access. That is why the repository must not appear in the Actions access of `aggkit`. With that setting, no job that uses the workflow token can write to `aggkit`, whatever its steps do, and the only credential that can is the one in the `release` environment, which a job gets only after the environment approval.
+  Components use `release-<component>`, the tag prefix `<component>/v` and the component release workflow in the same condition.
+- A service account whose only role is `roles/artifactregistry.writer` **on that repository**, with service account keys disabled by organization policy, and `roles/iam.workloadIdentityUser` on it for the principal set `attribute.repository/agglayer/aggkit` of the pool.
+- An audit-log alert for writes to the repository that do not come from that service account.
+- The values for the variables of step 6.
 
-### 6. Create the release registry credential
+Anyone who can administer Google Cloud IAM or the GitHub settings can still change this gate; keep both groups small and review the audit logs. Separate federations and repositories serve `agglayer/aggkit-staging` (never the production repository) and the private copy.
 
-`ghcr.io` accepts a personal access token (classic) of a user, and does not accept a fine-grained token or an app token for packages. Use a dedicated machine account for it:
+### 6. Set the repository variables
 
-1. Give the account no access to the `agglayer/aggkit` repository: it must not be able to push branches or tags. Its package access is granted directly on the packages.
-2. UI: Organization -> Packages -> `aggkit` -> Package settings -> Manage access: invite the machine account with the role Write.
-3. UI: Organization -> Packages -> `aggkit-dev` -> Package settings -> Manage access: invite the machine account with the role Read (or keep `aggkit-dev` public). `publish` reads the staged images there and copies them to `aggkit`.
-4. As the machine account, create a personal access token (classic) with the single scope `write:packages` (it includes `read:packages`), a short expiry and a note naming its purpose. If the organization enforces SAML single sign-on, authorize the token for it.
-5. Store it as secrets of the `release` environment only (UI: Repository -> Settings -> Environments -> `release` -> Environment secrets), not as repository or organization secrets, because those would be readable by every workflow:
+The release workflow publishes only to the target named by repository variables. They are not secrets; set them as **repository** variables (UI: Repository -> Settings -> Secrets and variables -> Actions -> Variables), never on the `release` environment, where they would shadow the repository values:
+
+| Variable | Value |
+| --- | --- |
+| `RELEASE_GCP_PROJECT_ID` | the Google Cloud project that owns the repository |
+| `RELEASE_GCP_LOCATION` | the Artifact Registry location, for example `europe` |
+| `RELEASE_GCP_WORKLOAD_IDENTITY_PROVIDER` | `projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>` |
+| `RELEASE_GCP_SERVICE_ACCOUNT` | the email of the service account of step 5 |
+| `RELEASE_IMAGE_AGGKIT` | `<location>-docker.pkg.dev/<project>/<repository>/aggkit`, without a tag |
 
 ```bash
-gh secret set RELEASE_REGISTRY_USER --repo agglayer/aggkit --env release --body '<machine account login>'
-gh secret set RELEASE_REGISTRY_TOKEN --repo agglayer/aggkit --env release
+gh variable set RELEASE_GCP_PROJECT_ID --repo agglayer/aggkit --body '<project id>'
+gh variable set RELEASE_IMAGE_AGGKIT --repo agglayer/aggkit --body '<location>-docker.pkg.dev/<project>/<repository>/aggkit'
 ```
 
-The second command asks for the token on the terminal. Delete the token from any other place afterwards. Rotate it before it expires: create a new token, update the environment secret, then revoke the old one. A dry run (step 9) confirms the new token works.
-
-Confirm:
-
-```bash
-gh api repos/agglayer/aggkit/environments/release/secrets --jq '.secrets[].name'
-gh secret list --repo agglayer/aggkit
-gh secret list --org agglayer
-```
-
-The first lists `RELEASE_REGISTRY_TOKEN` and `RELEASE_REGISTRY_USER`; the other two must not list either name. Values are never readable through the API.
+The workflow checks them with `scripts/release/check_release_target.sh` in `preflight` and again in `publish` after the approval, and fails if one is missing, if the image is not under `<location>-docker.pkg.dev/<project>/` (so ghcr.io, Docker Hub, `gcr.io` and another project are refused), if the service account does not belong to the project, or if the image changed while the run waited for approval. The settings check (step 9) runs the same check on the live values.
 
 ### 7. Configure `aggkit-dev` before the first release
 
-Release builds push their per-platform images to `aggkit-dev`, so the package settings must exist and be right before the first release is tagged. The package is created the first time an image is pushed to it, for example by running `Build and Push Docker Image` on a branch once. After that, open Organization -> Packages -> `aggkit-dev` -> Package settings and set:
+Release builds stage their per-platform images in the GitHub package `ghcr.io/agglayer/aggkit-dev`, with the workflow token, so the package settings must exist and be right before the first release is published. It is the only place the workflow token writes to: it is never the release target. The package is created the first time an image is pushed to it, for example by running `Build and Push Docker Image` on a branch once. After that, open Organization -> Packages -> `aggkit-dev` -> Package settings and set:
 
-- Manage Actions access: `agglayer/aggkit` with role Write. The `build` job needs it to stage the images. `publish` reads the staged images with the machine account of step 6, which has the Read role here.
-- Visibility: as wanted for test images (public or internal).
-- Manage access: do not grant individual users or other teams Write beyond the package admins, and do not add other repositories to Actions access. `publish` promotes the digests recorded by the `build` job of the same run, so nothing that someone else pushes to `aggkit-dev` is promoted, but keeping the package tight limits pollution and confusion.
+- Manage Actions access: `agglayer/aggkit` with role Write. `build` needs it to stage the images, and `publish` reads them with the same token (`packages: read`).
+- Visibility: as wanted for test images (public or internal). The `preflight` job does not read it.
+- Manage access: do not grant individual users or other teams Write beyond the package admins, and do not add other repositories to Actions access. `publish` copies the digests recorded by the `build` job of the same run, so nothing that someone else pushes to `aggkit-dev` is published, but keeping the package tight limits pollution and confusion.
 - Do not enable a cleanup policy that deletes untagged versions: the staged release images are untagged digests, and they must still exist when the approval is given and `publish` runs.
 
-`aggkit-dev` is not a release channel and nothing in it is signed as a release. It holds branch builds and the staged, not yet approved, release images. The `Build and Push Docker Image` workflow keeps writing branch builds there with the same permission.
+`aggkit-dev` is not a release channel and nothing in it is signed as a release. It holds branch builds and the staged, not yet approved, release images. The staging package stays on ghcr.io instead of moving to a second Artifact Registry repository because it needs no new federation, branch builds already use it and nothing in it is trusted by consumers.
 
-### 8. Run the settings check
+### 8. Retire the old `aggkit` package
+
+Versions already published to `ghcr.io/agglayer/aggkit` stay readable, and nothing new is pushed there. To keep it that way, open Organization -> Packages -> `aggkit` -> Package settings and remove `agglayer/aggkit` from Manage Actions access, and leave the package public. Verification instructions point to the Artifact Registry image only; a version that appears in the old package from now on did not come from the release workflow.
+
+### 9. Run the settings check
 
 From a checkout of the repository, with `gh` and `jq` available and enough access to read the settings:
 
@@ -210,38 +215,39 @@ From a checkout of the repository, with `gh` and `jq` available and enough acces
 scripts/release/check_release_settings.sh
 ```
 
-Optional: `--json` prints the results as JSON; `--repo owner/name` selects another repository and `--components legacy,sdk` selects what to check (`legacy` is the default; `sdk` adds the npm environment `release-sdk`, its reviewers `npm-publish-approvers` and its deployment policies; the other components are not checked yet); the environment variables `REPO`, `ORG`, `APPROVERS_TEAM`, `RELEASE_TEAM`, `ENVIRONMENT`, `NPM_APPROVERS_TEAM`, `NPM_ENVIRONMENT` and `REGISTRY_SECRETS` override the defaults (`agglayer/aggkit`, `agglayer`, `release-approvers`, `release-manager`, `release`, `npm-publish-approvers`, `release-sdk`, `RELEASE_REGISTRY_USER RELEASE_REGISTRY_TOKEN`). The check also fails when immutable releases are not enabled on the repository.
+Optional: `--json` prints the results as JSON; `--repo owner/name` selects another repository and `--components legacy,sdk` selects what to check (`legacy` is the default; `sdk` adds the npm environment `release-sdk`, its reviewers `npm-publish-approvers` and its deployment policies; the other components are not checked yet); the environment variables `REPO`, `ORG`, `APPROVERS_TEAM`, `RELEASE_TEAM`, `ENVIRONMENT`, `NPM_APPROVERS_TEAM`, `NPM_ENVIRONMENT` and `IMAGE_VARIABLE` override the defaults (`agglayer/aggkit`, `agglayer`, `release-approvers`, `release-manager`, `release`, `npm-publish-approvers`, `release-sdk`, `RELEASE_IMAGE_AGGKIT`). The check also fails when immutable releases are not enabled on the repository.
 
-Expected: every line is `PASS`, except the package control, which prints `MANUAL` and must be confirmed by hand as in steps 5 and 6. The check lists the names of the environment secrets (`environment-secrets`); it cannot tell whether the same names also exist as repository or organization secrets, so confirm that with the commands of step 6. If the token cannot read environment secrets (this needs repository admin access), that line prints `MANUAL` instead. The script exits non-zero when any control prints `FAIL`. The script only reads settings; it changes nothing.
+Expected: every line is `PASS`. `release-target` reads the repository variables of step 6 and fails when one is missing or the target is not an image of the configured project's Artifact Registry; `environment-credentials` fails when the `release` environment holds any secret or variable. Both print `MANUAL` when the token cannot read them (this needs repository admin access). The script exits non-zero when any control prints `FAIL`. It only reads settings; it changes nothing. What it cannot read are the Google Cloud side (repository visibility, the federation condition, the service account role): confirm those with the owners from step 5, and with the dry run of step 10.
 
-### 9. Dry run with a release candidate
+### 10. Dry run with a release candidate
 
 Before the first real release, create a pre-release tag (for example `v0.0.0-rc.1`, on a commit of `develop` or a `release/*` branch), publish a GitHub Release for it marked as a pre-release, and check each control:
 
-1. The `Release` run (event `release`) finishes `preflight` and `build`, and then `publish` waits for review of the `release` environment. The `build` job summaries show the staged image digests in `ghcr.io/agglayer/aggkit-dev`, and nothing exists yet in `ghcr.io/agglayer/aggkit` for the version (`docker buildx imagetools inspect ghcr.io/agglayer/aggkit:<version>` reports not found).
+1. The `Release` run (event `release`) finishes `preflight` and `build`, and then `publish` waits for review of the `release` environment. The `build` job summaries show the staged image digests in `ghcr.io/agglayer/aggkit-dev`, and nothing exists yet in the production repository for the version (`docker buildx imagetools inspect <image>:<version>` reports not found).
 2. The person who published the release cannot approve the run, and a user outside `release-approvers` cannot either.
-3. A release for a `v*` tag on a commit that is not on `develop` or a `release/*` branch fails in `preflight` and never reaches `build` or `publish`. A published release cannot be deleted once immutable releases are on, so run this case in a copy of the repository, and test the tag check locally with `scripts/release/check_tag_ancestry.sh` (`RELEASE_TAG` and `RELEASE_SHA` reproduce the release event).
-4. After approval, `publish` prints the tag, the commit, the version and the same digests, and its attestation verification step passes for every staged image. It creates the tags in `aggkit`. The platform image digests inside the published manifest list match the staged digests. The login to `ghcr.io` in `publish` succeeds with the release credential, and the signature push works with it.
-5. A run started from a branch is not accepted by the `release` environment, so it cannot read `RELEASE_REGISTRY_TOKEN`. A tag push without a published release, and a manual dispatch, do not start the workflow at all.
-6. After a green run, verify the result as described in [Verifying release images](./release_verification.md): `cosign verify` succeeds for the new tags, and `gh attestation verify` succeeds for the platform images.
+3. A release for a `v*` tag on a commit that is not on `develop` or a `release/*` branch fails in `preflight` and never reaches `build` or `publish`. A published release cannot be deleted once immutable releases are on, so run this case in a copy of the repository, and test the tag check locally with `scripts/release/check_tag_ancestry.sh` (`RELEASE_TAG` and `RELEASE_SHA` reproduce the release event). Clear one variable of step 6 in the copy to see `preflight` fail on the release target.
+4. After approval, `publish` prints the tag, the commit, the version and the same digests, and its attestation verification step passes for every staged image. The Google Cloud authentication succeeds without any secret, and the login to Artifact Registry and the copy create the tags in the production repository. The platform image digests inside the published manifest list match the staged digests, and the signature push works.
+5. The federation refuses everything else: a run from a branch is not accepted by the `release` environment, and the same workflow in a fork, another repository or another environment fails at `Authenticate to Google Cloud`. A tag push without a published release, and a manual dispatch, do not start the workflow at all. The audit log of the repository shows only writes from the publisher service account.
+6. After a green run, verify the result as described in [Verifying release images](./release_verification.md): `cosign verify` succeeds for the new tags, and `gh attestation verify` succeeds for the platform images, both without any login.
 
 Tag names are immutable once published, so use a throwaway version for the dry run and do not reuse it.
 
 ## When publishing fails part way
 
-If `preflight` or `build` fails, nothing was written to `aggkit`; only untagged staged digests may remain in `aggkit-dev`, and a re-run after fixing the cause is safe. If the attestation verification in `publish` fails, nothing was promoted either; do not work around it, find out why a staged image has no valid attestation. If a run is not approved or is rejected, the staged images stay in `aggkit-dev` unreferenced and are not published. The staged digests that `publish` needs are kept as run artifacts for 30 days, which is also the longest a run can wait for approval; a run approved or re-run after the artifacts expired fails in `publish` without writing anything, so tag a new version instead.
+If `preflight` or `build` fails, nothing was written to the production repository; only untagged staged digests may remain in `aggkit-dev`, and a re-run after fixing the cause is safe. If the release target check fails, fix the repository variables of step 6 (the message names the variable). If the attestation verification in `publish` fails, nothing was promoted either; do not work around it, find out why a staged image has no valid attestation. If a run is not approved or is rejected, the staged images stay in `aggkit-dev` unreferenced and are not published. The staged digests that `publish` needs are kept as run artifacts for 30 days, which is also the longest a run can wait for approval; a run approved or re-run after the artifacts expired fails in `publish` without writing anything, so publish a new version instead. If `Authenticate to Google Cloud` fails, the federation condition did not match the run (repository, environment, tag, workflow file) or the provider or service account variable is wrong; nothing was written.
 
-The `publish` job pushes the manifest lists first and then signs them. If signing fails after the manifests were pushed, the version is already visible in the registry but is not signed. Do not trust or use an unsigned published version. Either use "Re-run failed jobs" on the run, which skips `preflight` and `build`, asks for the approval of the `release` environment again, and finishes the publication with the same staged digests, or cut a new version. A full re-run of the whole workflow fails in `preflight` because the version is already published.
+The `publish` job pushes the manifest lists first and then signs them. If signing fails after the manifests were pushed, the version is already visible in the registry but is not signed. Do not trust or use an unsigned published version. Either use "Re-run failed jobs" on the run, which skips `preflight` and `build`, asks for the approval of the `release` environment again, and repeats the copy from the same staged digests before signing (if the registry refuses to write a tag that already exists, because the repository has immutable tags, this is not possible), or cut a new version. A full re-run of the whole workflow fails in `preflight` because the version is already published.
 
-Besides the version tags, the package also lists signature artifacts (tags such as `sha256-<digest>.sig`) and the SBOM and provenance manifests of the platform images. These are expected and are not extra releases.
+Besides the version tags, the repository also lists signature artifacts (tags such as `sha256-<digest>.sig`) and the SBOM and provenance manifests of the platform images. These are expected and are not extra releases.
 
 ## Residual risks
 
 - Two colluding maintainers (one starting the run, one in `release-approvers`) can still publish an image. Keep the approver team small and review membership regularly.
-- Whoever can read the `release` environment secrets, or create and replace the machine account token, can publish to `aggkit` without a release run. Keep the repository admins and the owners of the machine account few, audit changes to the environment secrets, and rotate the token on a schedule and after any change in who can administer the repository.
-- A tag that passes the environment rules gives its workflow run, after the approval, the registry credential. The run uses the workflow file of the tagged commit, so the tag ruleset (step 3), the protection of the branches the tag must come from (step 4) and the review of the approvers are what keep a modified workflow from using it. The environment only deploys from `v*` tags, so a workflow on a branch cannot get the credential.
-- If the `aggkit` package ever grants the repository Actions access again (for example when the package is recreated, or inheritance is switched back on), `GITHUB_TOKEN` with `packages: write` can write to it again from any workflow, and the environment credential no longer is the only way in. Re-check step 5 after any change to the package, and keep running the settings check.
-- A staged image can be tampered with only in a bounded way. `publish` promotes the exact digests recorded by the `build` job of the same run, and a digest is the hash of the content, so a different image pushed to `aggkit-dev` cannot take their place and is never promoted. Anyone with write access to `aggkit-dev` can still add or delete versions there (for example delete a staged image, which makes `publish` fail), but cannot change what is promoted. For that reason `aggkit-dev` should grant write access only to the repository and the package admins, but it is not part of the trust base of a published image.
+- Whoever can administer Google Cloud IAM for the project (widen the federation condition, add a key, grant the writer role), or administer the GitHub repository settings (the environment rules and the variables), can publish to the production repository without a release run. Keep both groups small, keep service account keys disabled by organization policy, and use the audit-log alert on writes that do not come from the publisher service account.
+- A tag that passes the environment rules gives its workflow run, after the approval, write access to the production repository. The run uses the workflow file of the tagged commit, so the tag ruleset (step 3), the protection of the branches the tag must come from (step 4) and the review of the approvers are what keep a modified workflow from using it. The federation condition adds the second lock: it only accepts the environment `release`, a release tag and the workflow file path, and the environment only deploys from `v*` tags, so a workflow on a branch cannot get the access.
+- The repository variables name the target but grant nothing: changing them to another project only makes the publish fail, because the federation and the service account belong to the configured project, and the checks refuse a registry that is not that project's own. A variable set on the `release` environment would shadow the repository value, so the settings check fails when the environment has any.
+- The old `ghcr.io/agglayer/aggkit` package can still be written by anyone with write access to it, and a workflow with `packages: write` could write to it if its Actions access is granted again. Nothing documented points to it any more, but keep step 8 and re-check it after any change to the package.
+- A staged image can be tampered with only in a bounded way. `publish` copies the exact digests recorded by the `build` job of the same run, and a digest is the hash of the content, so a different image pushed to `aggkit-dev` cannot take their place and is never published. Anyone with write access to `aggkit-dev` can still add or delete versions there (for example delete a staged image, which makes `publish` fail), but cannot change what is published. For that reason `aggkit-dev` should grant write access only to the repository and the package admins, but it is not part of the trust base of a published image.
 - The reviewer sees the staged digests in the `build` job summaries before approving, not a human-readable review of the code in the images. The approval confirms the tag, the commit and that the build succeeded, including the version check inside the image.
 - The ancestry check in `preflight` relies on steps 3 and 4. A release run uses the workflow file from the tagged commit, so someone who can create a tag could also create it on a modified workflow. Protecting tags (step 3) and the branches the tags must come from (step 4) is what keeps this check meaningful, and immutable releases keep a published release and its tag from being replaced afterwards.
-- The release workflow of this branch no longer runs for a plain tag push. The `release/0.12` branch keeps the earlier tag-triggered workflow under a documented, time-limited exception (see [Release lifecycle](./release_lifecycle.md#exception-the-release012-branch)); until it ends, a `v*` tag created on that branch starts a release run without a GitHub Release, and the controls of steps 2 to 4 are what protect it.
+- The release workflow of this branch no longer runs for a plain tag push. The `release/0.12` branch keeps the earlier tag-triggered workflow under a documented, time-limited exception (see [Release lifecycle](./release_lifecycle.md#exception-the-release012-branch)); until it ends, a `v*` tag created on that branch starts a release run without a GitHub Release, and the controls of steps 2 to 4 are what protect it. That workflow is not changed by the Artifact Registry publication and is not covered by the federation.

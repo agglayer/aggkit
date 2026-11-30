@@ -18,8 +18,13 @@
 #     default branch
 #   - immutable releases: GitHub Releases cannot be changed or deleted after they
 #     are published (releases start the release workflows)
-# It never changes organization teams, packages, secrets or tokens: for those it
-# prints the request text to hand to whoever owns them.
+#   - the release target variables (read only): the repository variables that name
+#     the Google Artifact Registry image and the workload identity the release
+#     workflow publishes with are reported, never written
+# It never changes organization teams, Google Cloud resources, variables, secrets
+# or tokens: for those it prints the request text to hand to whoever owns them.
+# Images are published with GitHub OIDC and Workload Identity Federation, so there
+# is no registry credential to create or store.
 #
 # Usage: apply_release_settings.sh [--repo owner/name] [--components list] [--apply]
 #   --repo        repository to configure (default agglayer/aggkit)
@@ -377,11 +382,46 @@ ensure_immutable_releases() {
   fi
 }
 
+# --- release target variables ---------------------------------------------------
+# The release workflow publishes only to the target named by repository
+# variables (see check_release_target.sh). Their values come from the Google
+# Cloud owners, so they are only reported here. VARS_MISSING[component] lists
+# what is not set.
+declare -A VARS_MISSING=()
+check_release_variables() {
+  local c name image_var any=0
+  local -A seen=()
+  section "Release target variables"
+  for c in "${TARGETS[@]}"; do
+    case "$c" in
+      sdk) continue ;;
+      legacy|aggkit) image_var=RELEASE_IMAGE_AGGKIT ;;
+      ger_validator_signer) image_var=RELEASE_IMAGE_GER_VALIDATOR_SIGNER ;;
+      dev_ui) image_var=RELEASE_IMAGE_DEV_UI ;;
+    esac
+    any=1
+    for name in RELEASE_GCP_PROJECT_ID RELEASE_GCP_LOCATION RELEASE_GCP_WORKLOAD_IDENTITY_PROVIDER RELEASE_GCP_SERVICE_ACCOUNT "$image_var"; do
+      if api "repos/$REPO/actions/variables/$name"; then
+        [ -n "${seen[$name]:-}" ] || info "ok     variable $name"
+      elif [ "$API_STATUS" = 404 ]; then
+        [ -n "${seen[$name]:-}" ] || info "MISSING variable $name (set by the Google Cloud request below)"
+        VARS_MISSING[$c]="${VARS_MISSING[$c]:-} $name"
+      else
+        [ -n "${seen[$name]:-}" ] || info "UNREADABLE variable $name (HTTP $API_STATUS)"
+        VARS_MISSING[$c]="${VARS_MISSING[$c]:-} $name"
+      fi
+      seen[$name]=1
+    done
+  done
+  [ "$any" -eq 1 ] || info "no image component selected"
+}
+
 # --- requests for other people -------------------------------------------------
 # What this script cannot do. Printed text is meant to be forwarded as is.
 print_requests() {
   section "Requests for others (this script never changes these)"
-  local c env pkg t any=0
+  local c env image_var ar_repo ar_image workflow tag_prefix t any=0
+  local -A REQUESTED=()
   if [ -n "$MISSING_TEAMS" ]; then
     any=1
     cat <<EOF
@@ -418,28 +458,45 @@ EOF
   fi
   for c in "${TARGETS[@]}"; do
     case "$c" in
-      legacy) env=release; pkg="${REPO#*/}" ;;
-      aggkit) env=release-aggkit; pkg=aggkit ;;
-      ger_validator_signer) env=release-ger_validator_signer; pkg=ger-validator-signer ;;
-      dev_ui) env=release-dev_ui; pkg=agglayer-dev-ui ;;
-      sdk) env=release-sdk; pkg="" ;;
+      legacy) env=release; image_var=RELEASE_IMAGE_AGGKIT; ar_repo=aggkit; ar_image=aggkit; workflow=release.yml; tag_prefix=v ;;
+      aggkit) env=release-aggkit; image_var=RELEASE_IMAGE_AGGKIT; ar_repo=aggkit; ar_image=aggkit; workflow=release-component.yml; tag_prefix=aggkit/v ;;
+      ger_validator_signer) env=release-ger_validator_signer; image_var=RELEASE_IMAGE_GER_VALIDATOR_SIGNER; ar_repo=ger-validator-signer; ar_image=ger-validator-signer; workflow=release-component.yml; tag_prefix=ger_validator_signer/v ;;
+      dev_ui) env=release-dev_ui; image_var=RELEASE_IMAGE_DEV_UI; ar_repo=agglayer-dev-ui; ar_image=agglayer-dev-ui; workflow=release-component.yml; tag_prefix=dev_ui/v ;;
+      sdk) env=release-sdk; image_var="" ;;
     esac
-    any=1
-    if [ -n "$pkg" ]; then
+    if [ -n "$image_var" ]; then
+      if [ -n "${REQUESTED[$image_var]:-}" ] || [ -z "${VARS_MISSING[$c]:-}" ]; then continue; fi
+      REQUESTED[$image_var]=1
+      any=1
       cat <<EOF
-To the admins of the package ghcr.io/$ORG/$pkg ($c):
-  Organization -> Packages -> $pkg -> Package settings:
-    - turn off "Inherit access from source repository"
-    - Manage Actions access: $REPO must not be listed (the repository's workflow token must not write here)
-    - Manage access: write only for the package admins and one machine account owned by the organization
-  Then, as that machine account, create a personal access token (classic) with the scope write:packages and
-  store it only in the environment $env of $REPO (never as a repository or organization secret):
-    gh secret set RELEASE_REGISTRY_USER --repo $REPO --env $env --body '<machine account login>'
-    gh secret set RELEASE_REGISTRY_TOKEN --repo $REPO --env $env
-  The branch-build package ghcr.io/$ORG/$pkg-dev must grant $REPO Actions write.
+To the Google Cloud owners (agglayer-infra / polygon-devops), for $c:
+  Create the public-read Artifact Registry Docker repository that holds the release images, with immutable tags,
+  and the identity that may write to it. Nothing here uses a key or a stored credential:
+    - repository: format DOCKER, location <location>, e.g. <location>-docker.pkg.dev/<project>/$ar_repo; grant
+      roles/artifactregistry.reader to allUsers (check the organization policy on allowed IAM member domains) so
+      consumers pull and verify anonymously; enable immutable tags; no cleanup policy that deletes untagged images
+    - a Workload Identity pool and an OIDC provider for https://token.actions.githubusercontent.com, mapping
+      google.subject=assertion.sub, attribute.repository, attribute.environment, attribute.ref and
+      attribute.job_workflow_ref, with this attribute condition (and nothing wider):
+        assertion.repository == "$REPO" && assertion.environment == "$env" &&
+        assertion.ref.startsWith("refs/tags/$tag_prefix") &&
+        assertion.job_workflow_ref.startsWith("$REPO/.github/workflows/$workflow@refs/tags/$tag_prefix")
+    - a service account with the single role roles/artifactregistry.writer on that repository only; service
+      account keys disabled by organization policy; roles/iam.workloadIdentityUser for the principal set
+      principalSet://iam.googleapis.com/projects/<number>/locations/global/workloadIdentityPools/<pool>/attribute.repository/$REPO
+    - an audit-log alert for writes to the repository that do not come from this service account
+  Keep the group that can administer Google Cloud and GitHub settings small: they can still bypass this gate.
+  Then set the repository variables (not secrets; none of them is sensitive) and run this script again:
+    gh variable set RELEASE_GCP_PROJECT_ID --repo $REPO --body '<project id>'
+    gh variable set RELEASE_GCP_LOCATION --repo $REPO --body '<location>'
+    gh variable set RELEASE_GCP_WORKLOAD_IDENTITY_PROVIDER --repo $REPO --body 'projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>'
+    gh variable set RELEASE_GCP_SERVICE_ACCOUNT --repo $REPO --body '<service account email>'
+    gh variable set $image_var --repo $REPO --body '<location>-docker.pkg.dev/<project>/$ar_repo/$ar_image'
+  Do not set any of them on the environment $env: environment variables would shadow these.
 
 EOF
     else
+      any=1
       cat <<EOF
 To the npm owners of @agglayer/sdk ($c):
   List the current maintainers and the publish tokens that exist, so the extra ones can be revoked. Then, in the
@@ -468,6 +525,7 @@ for c in "${TARGETS[@]}"; do
   esac
 done
 ensure_immutable_releases
+check_release_variables
 print_requests
 
 section "Summary"

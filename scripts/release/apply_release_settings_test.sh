@@ -66,7 +66,10 @@ expect "dry run: prints the branch rules update" "$(has 'would run: gh api -X PU
 expect "dry run: prints the environment creation" "$(has 'would run: gh api -X PUT repos/acme/widget/environments/release'; echo $?)"
 expect "dry run: prints the deployment policy" "$(has 'would run: gh api -X POST repos/acme/widget/environments/release/deployment-branch-policies'; echo $?)"
 expect "dry run: shows a diff for the branch ruleset" "$(has '\+ *"refs/heads/release/\*"'; echo $?)"
-expect "dry run: package requests are printed" "$(has 'ghcr.io/acme/widget'; echo $?)"
+expect "dry run: missing release target variables are reported" "$(has 'MISSING variable RELEASE_IMAGE_AGGKIT' && has 'MISSING variable RELEASE_GCP_WORKLOAD_IDENTITY_PROVIDER'; echo $?)"
+expect "dry run: Google Cloud request is printed" "$(has 'To the Google Cloud owners' && has 'gh variable set RELEASE_IMAGE_AGGKIT --repo acme/widget'; echo $?)"
+expect "dry run: federation condition is bound to repository, environment, tag and workflow" "$(has 'assertion.repository == "acme/widget" && assertion.environment == "release"' && has 'assertion.job_workflow_ref.startsWith\("acme/widget/.github/workflows/release.yml@refs/tags/v"\)'; echo $?)"
+expect "dry run: no package or registry credential steps" "$(has 'ghcr|package|personal access token|REGISTRY_(USER|TOKEN)' && echo 1 || echo 0)"
 expect "dry run: states that nothing is changed" "$(has '5 call\(s\) would be made'; echo $?)"
 
 run base --apply
@@ -85,6 +88,7 @@ expect "apply: tag deployment policy" "$(called 'POST repos/acme/widget/environm
 run converged
 expect "converged: exit 0" "$([ "$RC" -eq 0 ]; echo $?)"
 expect "converged: reports no change" "$(has 'The live settings already match'; echo $?)"
+expect "converged: variables are present, no Google Cloud request" "$(has 'ok     variable RELEASE_IMAGE_AGGKIT' && ! has 'To the Google Cloud owners'; echo $?)"
 run converged --apply
 expect "converged apply: makes no call" "$([ "$(ncalls)" -eq 0 ]; echo $?)"
 expect "converged apply: exit 0" "$([ "$RC" -eq 0 ]; echo $?)"
@@ -114,8 +118,12 @@ expect "components: image environments keep the release approvers" "$(called 'PU
 expect "components: aggkit environment has no default branch policy" "$(! called 'release-aggkit/deployment-branch-policies \{"name":"develop"'; echo $?)"
 expect "components: legacy environment untouched" "$(! called 'environments/release '; echo $?)"
 expect "components: npm request printed for sdk" "$(has 'npm owners of @agglayer/sdk'; echo $?)"
+expect "components: legacy and aggkit share one image variable, set in the fixture" "$(! has 'To the Google Cloud owners'; echo $?)"
 run converged --components dev_ui
-expect "components: dev_ui package request" "$(has 'ghcr.io/acme/agglayer-dev-ui'; echo $?)"
+expect "components: dev_ui Google Cloud request" "$(has 'To the Google Cloud owners .*for dev_ui' && has 'gh variable set RELEASE_IMAGE_DEV_UI --repo acme/widget --body .europe-docker|<location>-docker.pkg.dev/<project>/agglayer-dev-ui/agglayer-dev-ui' && has 'environment == "release-dev_ui"' && has 'refs/tags/dev_ui/v'; echo $?)"
+expect "components: only the missing image variable is reported for dev_ui" "$(has 'ok     variable RELEASE_GCP_PROJECT_ID' && has 'MISSING variable RELEASE_IMAGE_DEV_UI'; echo $?)"
+run base --components legacy,aggkit
+expect "components: legacy and aggkit get a single request for the shared image" "$([ "$(grep -c 'To the Google Cloud owners' <<<"$OUT")" -eq 1 ]; echo $?)"
 
 # The npm approvers team does not exist: the sdk environment waits for it.
 run npm_no_team --components legacy,sdk
