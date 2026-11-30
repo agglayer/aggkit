@@ -114,7 +114,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           repository: agglayer/zkevm-proof-of-ownership-kit
-          ref: 30ce181431640c86d9ffd30278027503539f6ec0
+          ref: e18a7c45003bccb72223a24e679ef55a5c88da5f
           path: zkevm-proof-of-ownership-kit
           persist-credentials: false
 
