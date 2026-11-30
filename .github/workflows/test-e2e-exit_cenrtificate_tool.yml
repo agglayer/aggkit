@@ -107,9 +107,10 @@ jobs:
           "${install_dir}/kurtosis" analytics disable
           "${install_dir}/kurtosis" version
 
-      # The delta recoveries are real zkevm-proof-of-ownership-kit submissions (prepare/verify-submission.sh).
-      # Deltas 1 and 2 use the legacy recovery.json format: the kit is pinned to a commit of its main
-      # (bump it deliberately when the kit changes).
+      # The delta recoveries are real zkevm-proof-of-ownership-kit submissions (prepare-submission.sh, then
+      # verify.sh on the latest state, which certificate-to-move.sh builds for the first certificate). Pinned to
+      # a commit (bump it deliberately when the kit changes): the head of kit PR #7 (feat/certificate-to-move,
+      # stacked on #8 verify.sh and #6 recovery.json version 1) until they reach the kit's main.
       - name: Checkout zkevm-proof-of-ownership-kit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -118,22 +119,10 @@ jobs:
           path: zkevm-proof-of-ownership-kit
           persist-credentials: false
 
-      # Delta 3 (Circle USDC, Message exits) needs the kit that writes recovery.json version 1: the
-      # multiple-outputs format with the top-level origin_SC_funds (kit PR #6), pinned to its commit (bump it
-      # deliberately when the kit changes).
-      - name: Checkout zkevm-proof-of-ownership-kit (recovery.json version 1)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          repository: agglayer/zkevm-proof-of-ownership-kit
-          ref: 198ff5c819859474d1e0514056b871306ba94632
-          path: zkevm-proof-of-ownership-kit-v1
-          persist-credentials: false
-
       - name: Run exit-certificate delta E2E test
         env:
           VERBOSE: "1"
           KIT_DIR: ${{ github.workspace }}/zkevm-proof-of-ownership-kit
-          KIT_V1_DIR: ${{ github.workspace }}/zkevm-proof-of-ownership-kit-v1
           # Exercise the claimer through its docker-compose deployment (the same
           # artifact users deploy) instead of a host binary.
           CLAIMER_MODE: docker

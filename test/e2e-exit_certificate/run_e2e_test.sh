@@ -17,8 +17,8 @@ Options:
                           (ETH locked in two smart contracts is left behind), then two delta
                           certificates chained on top recover one contract each (two verified
                           recoveries applied with --step recoveries), and a third delta recovers
-                          Circle's USDC.e with bridge Message exits (a kit case in the recovery.json
-                          v1 format). Every exit — old and new — is claimed against the latest
+                          Circle's USDC.e with bridge Message exits (a kit case verified with the
+                          kit's verify.sh). Every exit — old and new — is claimed against the latest
                           certificate. Each settled run is archived (--step upload) in a GCS
                           emulator, each delta reads its previous run from that archive, and the
                           claimer serves it from there in follow mode.
@@ -133,7 +133,7 @@ if [[ "${DELTA_MODE}" == "1" ]]; then
     run_quiet "${SCRIPT_DIR}/61-claimer_follow.sh" start "${AGGKIT_TMP}/exit_certificate-kurtosis-delta-2.json"
     run_quiet "${SCRIPT_DIR}/62-check_circle_usdc_claims.sh" not-yet
 
-    log_info "🧩 Delta 3: Circle USDC.e recovered with Message exits (kit case in the recovery.json v1 format), chained on delta 2"
+    log_info "🧩 Delta 3: Circle USDC.e recovered with Message exits (kit case verified with verify.sh), chained on delta 2"
     run_quiet "${SCRIPT_DIR}/53-generate_circle_usdc_delta.sh"
 
     log_info "📦 Archive delta 3"

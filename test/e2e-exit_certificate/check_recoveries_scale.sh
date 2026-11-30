@@ -3,11 +3,14 @@
 # the Kurtosis e2e. The e2e recovers a handful of outputs; the Circle USDC.e recovery of zkEVM has thousands.
 # This script feeds that recovery to the tool offline and checks what the tool writes at that size:
 #
-#   1. normalise_input: takes the package (.tgz or unpacked dir), a case dir, or a bare recovery.json, and
-#      prints what it holds (outputs, leaf types, decoded payout total). A recovery.json in the older shape
-#      (numeric leaf_type + deposit_count) is converted to the current one, and the script says so. The
-#      version-1 fields the tool requires are completed when missing (origin_SC_funds, derived synthetically)
-#      and the deposit counts are set to 0..n-1, the ones the outputs get on the synthetic (empty) exit tree.
+#   1. normalise_input: takes the package (.tgz or unpacked dir), a case dir, a bare recovery.json or a
+#      recovery-verify.json, and prints what it holds (outputs, leaf types, decoded payout total). A recovery.json
+#      in the older shape (numeric leaf_type + deposit_count) is converted to the current one, and the script says
+#      so. The version-1 fields the tool requires are completed when missing (origin_SC_funds, derived
+#      synthetically) and the deposit counts are set to 0..n-1, the ones the outputs get on the synthetic (empty)
+#      exit tree. The tool reads a recovery-verify.json (what the kit's submission/verify.sh writes): the script
+#      writes one, with metadata.case_hash taken from the input (its metadata, or the package's case-hash.txt),
+#      else synthetic, and passes that file as options.recoveriesPath.
 #   2. build_synthetic_previous_run: the smallest state `--step recoveries` accepts (step-0-lbt.json,
 #      step-c-sc-locked-values.json, step-f-checks.json, step-0-l2_target_block.json and an empty lite DB; no
 #      certificate). When origin_SC_funds has entries, an anvil L2 stub answers the per-contract balance reads.
@@ -55,7 +58,7 @@ STUB_TOKEN_CODE="0x7f${STUB_BALANCE#0x}60005260206000f3"
 
 usage() {
     cat >&2 <<EOF
-Usage: $(basename "$0") <package.tgz | package dir | case dir | recovery.json> [--work-dir <dir>] [--keep]
+Usage: $(basename "$0") <package.tgz | package dir | case dir | recovery.json | recovery-verify.json> [--work-dir <dir>] [--keep]
 
 Feeds a real version-1 recovery.json to 'exit_certificate --step recoveries' (delta mode) offline and checks
 the delta exits file it writes at that size (exact match with the outputs, ledger, duplicates, determinism),
@@ -164,7 +167,9 @@ JQ_EXIT_FIELDS='[.leaf_type, .token_info.origin_network, (.token_info.origin_tok
 # --- 1. input ---
 INPUT_DIR="${WORK_DIR}/input"        # normalised copy: case/recovery.json [+ move.sh, case-hash.txt], extras
 RECOVERY="${INPUT_DIR}/case/recovery.json"
-RECOVERIES_PATH=""                   # what options.recoveriesPath gets
+RECOVERIES_PATH=""                   # what options.recoveriesPath gets: the recovery-verify.json written below
+CASE_HASH=""                         # its metadata.case_hash
+CASE_HASH_SOURCE=""
 CONVERTED=0
 PACKAGE_DELTA_EXITS=""               # the delta exits file a package may ship next to case/
 PACKAGE_SUMS=""                      # its SHA256SUMS
@@ -236,6 +241,19 @@ normalise_input() {
         exit 1
     fi
 
+    # A recovery-verify.json: keep its case hash and work on the recovery.json part (its deposit counts are the
+    # ones of the state the kit verified it on; they are set again below for the synthetic exit tree).
+    if jq -e 'has("metadata")' "$RECOVERY" >/dev/null; then
+        CASE_HASH="$(jq -r '.metadata.case_hash // ""' "$RECOVERY")"
+        CASE_HASH_SOURCE="the input's metadata.case_hash"
+        jq 'del(.metadata) | .outputs |= map(del(.deposit_count))' "$RECOVERY" > "${INPUT_DIR}/recovery.stripped.json"
+        mv "${INPUT_DIR}/recovery.stripped.json" "$RECOVERY"
+        log_info "📄 Input is a recovery-verify.json (case hash ${CASE_HASH:-none})"
+    elif [[ -f "${INPUT_DIR}/case/case-hash.txt" ]]; then
+        CASE_HASH="$(tr -d '[:space:]' < "${INPUT_DIR}/case/case-hash.txt")"
+        CASE_HASH_SOURCE="the package's case-hash.txt"
+    fi
+
     # Older shape of the package: numeric leaf_type (0 = Transfer, 1 = Message) and an extra deposit_count.
     if jq -e '[.outputs[] | ((.leaf_type | type) == "number") or has("deposit_count")] | any' "$RECOVERY" >/dev/null; then
         CONVERTED=1
@@ -255,13 +273,15 @@ normalise_input() {
 
     complete_v1_fields
 
-    # options.recoveriesPath: the package .tgz itself when it needs no conversion (the tool reads recovery.json
-    # and move.sh from it in memory, which also exercises that reader), else the normalised case dir.
-    if [[ "$CONVERTED" -eq 0 && -f "$INPUT" && ( "$INPUT" == *.tgz || "$INPUT" == *.tar.gz ) ]]; then
-        RECOVERIES_PATH="$INPUT"
-    else
-        RECOVERIES_PATH="${INPUT_DIR}/case"
+    # options.recoveriesPath: a recovery-verify.json, as the kit's verify.sh writes it (the recovery.json with
+    # each output's deposit_count, already set above, and metadata.case_hash).
+    if [[ ! "$CASE_HASH" =~ ^[0-9a-f]{64}$ ]]; then
+        CASE_HASH="$(sha256sum < "$RECOVERY" | cut -d' ' -f1)"
+        CASE_HASH_SOURCE="SYNTHETIC (sha256 of the recovery.json; the input carries no case hash)"
+        log_warn "⚠️  No case hash in the input: metadata.case_hash is SYNTHETIC (${CASE_HASH})"
     fi
+    RECOVERIES_PATH="${INPUT_DIR}/recovery-verify.json"
+    jq --arg h "$CASE_HASH" '{version, metadata: {case_hash: $h}, outputs, origin_SC_funds}' "$RECOVERY" > "$RECOVERIES_PATH"
 
     OUTPUTS="$(jq '.outputs | length' "$RECOVERY")"
     LEAF_TYPES="$(jq -r '[.outputs[].leaf_type] | group_by(.) | map("\(.[0]): \(length)") | join(", ")' "$RECOVERY")"
@@ -287,7 +307,7 @@ normalise_input() {
         [[ "$MSG_NON_ABI" -eq 0 ]] || log_warn "   ${MSG_NON_ABI} Message metadata are not abi.encode(address,uint256): left out of that total"
     fi
     [[ "$TRANSFERS" -eq 0 ]] || log_info "   Transfer amounts: total ${TRANSFER_TOTAL} base units (all tokens)"
-    log_info "   options.recoveriesPath = ${RECOVERIES_PATH}"
+    log_info "   options.recoveriesPath = ${RECOVERIES_PATH} (case hash from ${CASE_HASH_SOURCE})"
 }
 
 # complete_v1_fields adds what the tool requires of a version-1 recovery.json and the input may lack, or holds
@@ -487,10 +507,8 @@ check_outputs() {
     check "the ledger records the deposit counts of the outputs (0..$((OUTPUTS - 1)) on the synthetic exit tree)" \
         jq -e '[.[].depositCount] == [range(0; length)]' "$ledger" >/dev/null
     LEDGER_CASE_HASH="$(jq -r '.[0].caseHash' "$ledger")"
-    if [[ -f "${INPUT_DIR}/case/case-hash.txt" && "$CONVERTED" -eq 0 ]]; then
-        check "the tool's case hash is the kit's case-hash.txt ($(tr -d '[:space:]' < "${INPUT_DIR}/case/case-hash.txt"))" \
-            test "$LEDGER_CASE_HASH" = "$(tr -d '[:space:]' < "${INPUT_DIR}/case/case-hash.txt")"
-    fi
+    check "the tool's case hash is metadata.case_hash (${CASE_HASH}, from ${CASE_HASH_SOURCE})" \
+        test "$LEDGER_CASE_HASH" = "$CASE_HASH"
     if [[ -n "$PACKAGE_SUMS" && "$CONVERTED" -eq 0 ]]; then
         check "case/recovery.json matches the package SHA256SUMS" \
             test "$(sha256sum < "$RECOVERY" | cut -d' ' -f1)" = "$(awk '$2 == "./case/recovery.json" || $2 == "case/recovery.json" {print $1}' "$PACKAGE_SUMS")"
