@@ -277,6 +277,8 @@ Spaces around commas are ignored. Execution stops at the first step that fails.
 
 Ranges use `from-to` (inclusive). An open-ended `from-` that starts at or before `sign` runs through `sign`: the post-submission steps (`submit`, `wait`, `upload`) are left out, so `f-` never submits by surprise, and must be named explicitly (e.g. `0-wait`, or `0-upload` to also archive the run). An open-ended range that starts at a post-submission step runs to the end: `submit-` = `submit,wait,upload`, `wait-` = `wait,upload`.
 
+If `upload` fails, the earlier steps have already run (the certificate is submitted and settled), so do not run them again. The tool logs the remaining steps and the exact command line to resume from `upload`, with the original `--step` cut at `upload`: `--step submit-` → `--step upload-`, `--step submit,wait,upload` → `--step upload`. Steps listed after `upload` are kept.
+
 ### CLI flags
 
 | Flag | Short | Default | Description |

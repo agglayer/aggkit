@@ -237,6 +237,10 @@ func selectPreviousRunFiles(m *runarchive.Manifest) ([]string, error) {
 // before: the archive is write-once and the prefix is fixed by the certificate height, so files added
 // afterwards are never archived.
 func runUpload(ctx context.Context, cfg *Config, open archiveOpener) error {
+	log.Info("═══════════════════════════════════════════")
+	log.Info(" STEP UPLOAD — Archive the settled run")
+	log.Info("═══════════════════════════════════════════")
+
 	if cfg.Options.ArchiveURI == "" {
 		return fmt.Errorf("step %s requires options.archiveURI (gs://<bucket>/<base prefix>)", stepUpload)
 	}
@@ -332,6 +336,7 @@ func runUpload(ctx context.Context, cfg *Config, open archiveOpener) error {
 	}
 	log.Infof("Archived run: %s (manifest sha256 %s). Use it as options.previousRun of the next delta.",
 		loc, res.ManifestSHA256)
+	log.Info("STEP UPLOAD complete")
 	return nil
 }
 

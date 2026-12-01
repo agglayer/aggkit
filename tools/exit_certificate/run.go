@@ -122,12 +122,107 @@ func Run(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	for _, s := range steps {
+	return runStepList(ctx, cfg, step, steps)
+}
+
+// runStepList runs the steps parsed from the --step value raw in order, stopping at the first failure.
+// When the failed step is resumable (upload: everything before it already happened, e.g. the certificate
+// was submitted and settled, so re-running those steps is wrong), it logs the command line that resumes
+// the run from that step.
+func runStepList(ctx context.Context, cfg *Config, raw string, steps []string) error {
+	for i, s := range steps {
 		if err := runSingleStep(ctx, s, cfg); err != nil {
+			if s == stepUpload {
+				logResumeHint(raw, i, s)
+			}
 			return err
 		}
 	}
 	return nil
+}
+
+// logResumeHint logs the remaining steps and the command line to relaunch from the step at index failedIdx
+// of the expansion of raw.
+func logResumeHint(raw string, failedIdx int, failed string) {
+	resume, err := resumeStepArg(raw, failedIdx)
+	if err != nil {
+		log.Warnf("Step %s failed; could not compute the resume command: %v", failed, err)
+		return
+	}
+	remaining, err := parseStepList(resume)
+	if err != nil {
+		log.Warnf("Step %s failed; could not compute the resume command: %v", failed, err)
+		return
+	}
+	log.Warnf("Step %s failed. The previous steps completed; do not re-run them. Remaining steps: %s",
+		failed, strings.Join(remaining, ", "))
+	log.Warnf("Fix the cause and resume from %s with: %s", failed,
+		shellQuoteArgs(withStepArg(os.Args, resume)))
+}
+
+// resumeStepArg rewrites the --step value raw so that it starts at the step at index failedIdx of its
+// expansion (parseStepList), keeping everything after it as written: the tokens before the one that
+// produced that step are dropped, and that token is cut there. A range keeps its end, so an open range
+// stays open and still reaches whatever steps follow in the pipeline:
+//
+//	"submit-"             (failed upload) → "upload-"
+//	"upload-"                             → "upload-"
+//	"submit,wait,upload"                  → "upload"
+//	"sign-upload"                         → "upload"
+//	"submit-upload,x"                     → "upload,x"
+func resumeStepArg(raw string, failedIdx int) (string, error) {
+	var tokens []string
+	for _, token := range strings.Split(raw, ",") {
+		if token = strings.TrimSpace(token); token != "" {
+			tokens = append(tokens, token)
+		}
+	}
+	pos := 0
+	for t, token := range tokens {
+		expanded, err := parseStepList(token)
+		if err != nil {
+			return "", err
+		}
+		if failedIdx >= pos+len(expanded) {
+			pos += len(expanded)
+			continue
+		}
+		failed := expanded[failedIdx-pos]
+		head := failed
+		if strings.Contains(token, "-") {
+			to := strings.TrimSpace(strings.SplitN(token, "-", splitInTwo)[1])
+			switch {
+			case to == "":
+				head = failed + "-"
+			case aliasRangeEnd(to) != failed:
+				head = failed + "-" + to
+			}
+		}
+		return strings.Join(append([]string{head}, tokens[t+1:]...), ","), nil
+	}
+	return "", fmt.Errorf("step index %d out of range for --step %q", failedIdx, raw)
+}
+
+// withStepArg returns a copy of args with the --step value replaced by step (appended when absent).
+// It accepts the forms urfave/cli does: --step v, --step=v, -step v, -step=v.
+func withStepArg(args []string, step string) []string {
+	out := append([]string(nil), args...)
+	for i, a := range out {
+		switch a {
+		case "--step", "-step":
+			if i+1 < len(out) {
+				out[i+1] = step
+				return out
+			}
+		}
+		for _, prefix := range []string{"--step=", "-step="} {
+			if strings.HasPrefix(a, prefix) {
+				out[i] = prefix + step
+				return out
+			}
+		}
+	}
+	return append(out, "--step", step)
 }
 
 // orderedSteps is the canonical pipeline order used for range expansion.

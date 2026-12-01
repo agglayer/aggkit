@@ -55,6 +55,12 @@ that starts at or before `sign` ends at `lastAutoStep` (`sign`), so `f-` never s
 that starts at a post-submission step runs to the end: `submit-` = submit, wait, upload. Explicit ends can
 name them (`0-wait`, `sign-upload`, `submit-upload`).
 
+`runStepList` (shared with delta mode) runs the parsed list and stops at the first failure. When the failed
+step is `upload` (everything before it already happened: the certificate is submitted and settled), it logs
+the remaining steps and the command line to resume from it: `resumeStepArg` cuts the original `--step` value
+at the failed step, keeping what follows (`submit-` → `upload-`, `submit,wait,upload` → `upload`,
+`submit-upload,x` → `upload,x`), and `withStepArg` puts it in `os.Args`.
+
 Each step reads its inputs from disk (output dir) and writes its outputs to disk. The
 `runAll` path passes data in memory directly; `runSingleStep` always loads from disk.
 

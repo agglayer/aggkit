@@ -365,12 +365,7 @@ func runDeltaSteps(ctx context.Context, cfg *Config, step string) error {
 	if err != nil {
 		return err
 	}
-	for _, s := range steps {
-		if err := runSingleStep(ctx, s, cfg); err != nil {
-			return err
-		}
-	}
-	return nil
+	return runStepList(ctx, cfg, step, steps)
 }
 
 func sameDir(a, b string) bool {
