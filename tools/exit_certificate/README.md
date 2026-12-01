@@ -127,15 +127,16 @@ The field names are identical in both formats. Pass whichever you created with `
 | `capMode` | `"none"` | Selects how Step F allocates each token's cap budget when it needs to trim exits. `"none"` (default) forbids capping entirely: Step F fails if any exit would have to be trimmed — including the genesis pre-fund trim, so `genesisPrefundETHWei` requires a trimming mode. `"amount"` serves the smallest-amount exits first, so the largest holders are the first to be capped/dropped once the budget runs out; `"appearance"` serves exits in the order they appear. In both trimming modes the surviving exits are emitted in their original order. Any other value is rejected by `LoadConfig`. |
 | `genesisPrefundETHWei` | `""` | Optional amount of native token (in Wei, as a decimal string) pre-funded at genesis. Those funds sit in accounts — and therefore in the certificate's bridge exits — without a matching agglayer deposit, so Step F subtracts this value from the native-token certificate sum before comparing it against the agglayer balance and the LBT (which only count genuinely bridged funds), logging the certificate total, the pre-fund and the difference. The cap budget stays `min(agglayer, lbt)`, and the Step 0 LBT and Step C SC-locked totals are untouched. The pre-funded amount has no agglayer collateral, so even when the checks match Step F emits `step-f-capped-certificate.json` trimming the native exits to that budget (see [Step F](#step-f--agglayer-token-balance-verification)). Validated by `LoadConfig` (non-negative base-10 integer). When set, Step B additionally verifies that the declared value equals the detected genesis ETH preload total and errors on mismatch — this error is **not** suppressed by `ignoreGenesisBalance` (a wrong declaration would make the Step F subtraction silently wrong). Example: `100000` ETH = `"100000000000000000000000"`. |
 | `ignoreUnclaimed` | `false` | When `true`, Step E detects and logs unclaimed deposits but leaves the certificate unchanged. When `false` (default), any unclaimed asset deposit causes the pipeline to error. |
+| `pendingClaimMessages` | `false` | When `true`, the [PENDING_CLAIMS step](#step-pending_claims--unclaimed-l2l1-bridges-emitted-before-the-certificate) also lists the unclaimed pre-certificate L2→L1 **messages** (`leaf_type=1`, claimed with `claimMessage`), along with the assets. Off by default: assets only, the output of the first mainnet run. The `--pending-claim-messages` CLI flag overrides it. |
 | `bridgeServiceURL` | `""` | Base URL of the bridge service REST API. When set, Step E cross-checks its unclaimed deposit set against the bridge service and returns an error on any discrepancy. |
 | `bridgeServiceType` | `"aggkit"` | Bridge service API flavour. `"aggkit"` uses `GET /bridge/v1/bridges` (aggkit bridge service); `"zkevm"` uses `GET /pending-bridges` (zkevm-bridge-service). |
 | `extraErc20Contracts` | `[]` | Optional list of ERC-20 contract addresses to decompose into individual holder balances in Step B3. Step A includes these contracts in its `Transfer`-log scan so even passive holders (no ETH/nonce/code) are discovered; Step B3 then calls `balanceOf` for every EOA collected in Step A. Example: `["0xAbc...123", "0xDef...456"]`. |
 | `ignoreUnsupportedL2Events` | `false` | When `true`, the Step G lite syncer logs a warning and continues instead of aborting when it sees an L2 event that would invalidate a BridgeEvent-only reconstruction (`SetSovereignTokenAddress`, `MigrateLegacyToken`, `RemoveLegacySovereignTokenAddress`, `BackwardLET`, `ForwardLET`). The computed `NewLocalExitRoot` may then be incorrect — enable only to knowingly inspect such a chain. |
 | `ignoreLERMismatch` | `false` | When `true`, the AET-11 unsettled-bridge-exits verification (Step CHECK check 9, the Step 0 guard, and Step H's LER cross-check) logs a warning and continues instead of aborting when the L2 bridge's LER at the target block does not match the agglayer's `settled_ler`. The certificate then chains from a `PrevLocalExitRoot` that does not cover every emitted bridge exit, so the agglayer will most likely reject it — enable only to knowingly inspect such a snapshot. Step H's pending-certificate guard is unaffected. Rejected with `deltaMode`. |
 | `deltaMode` | `false` | When `true`, builds a certificate that only carries the **new** bridge exits of `deltaExitsFile`, chained on the previous run (`previousRun`). See [Delta mode](#delta-mode--chain-additional-exits-on-a-previous-certificate). `exitAddress` is not required in this mode. |
-| `previousRun` | `""` | Required with `deltaMode`: output directory of the previous (settled) run, or its archive `gs://<bucket>/<prefix>` (see [Archiving runs](#archiving-runs-in-a-gcs-bucket)). Relative paths resolve from the config file directory. Must differ from `outputDir`. Setting it without `deltaMode` is rejected. |
+| `previousRun` | `""` | Required with `deltaMode`: output directory of the previous (settled) run, its archive `gs://<bucket>/<base>/<networkID>/<height>`, or the archive base `gs://<bucket>/<base>` to use the run of the last settled certificate (see [Archiving runs](#archiving-runs-in-a-gcs-bucket)). Relative paths resolve from the config file directory. Must differ from `outputDir`. Setting it without `deltaMode` is rejected. |
 | `deltaExitsFile` | `""` | Required with `deltaMode`: JSON file with the new exits (format in [Delta mode](#delta-mode--chain-additional-exits-on-a-previous-certificate)). Relative paths resolve from the config file directory. |
-| `recoveriesPath` | `""` | Only with `deltaMode`, input of `--step recoveries`: a directory (searched recursively), a `.tgz` of the [zkevm-proof-of-ownership-kit](https://github.com/agglayer/zkevm-proof-of-ownership-kit) or a `recovery.json` with already verified recoveries. See [Recoveries step](#recoveries-step--from-verified-recoveries-to-delta-exits). Relative paths resolve from the config file directory. |
+| `recoveriesPath` | `""` | Only with `deltaMode`, input of `--step recoveries`: the `recovery-verify.json` of one case verified by the [zkevm-proof-of-ownership-kit](https://github.com/agglayer/zkevm-proof-of-ownership-kit) (`submission/verify.sh`), given as the file itself (any name) or as the directory that holds it (only `<dir>/recovery-verify.json` is read; no recursion). See [Recoveries step](#recoveries-step--from-verified-recoveries-to-delta-exits). Relative paths resolve from the config file directory. |
 | `archiveURI` | `""` | Archive base for `--step upload`, `gs://<bucket>/<prefix>` (e.g. `gs://polygonlabs-zkevm-prod-let-archive/runs`): the run goes to `<archiveURI>/<networkID>/<height>`, height taken from the certificate. Only the upload step needs it. See [Archiving runs](#archiving-runs-in-a-gcs-bucket). |
 | `archiveCacheDir` | `"archive-cache"` next to `outputDir` | Base directory archived runs are downloaded into (`<archiveCacheDir>/<bucket>/<prefix>/`): the `gs://` `previousRun` of a delta, and the claimer's `--run-source`. Relative paths resolve from the config file directory. |
 | `archiveMetaFiles` | `[]` | Extra files that document the run (notes, the inputs it was built from...). `--step upload` copies each one, as is, to `<outputDir>/metafiles/<file name>` (files there no longer listed are removed) right before uploading, and archives them, compressed with zstd, with the rest of the run. File names must be unique; relative paths resolve from the config file directory. Once the output dir was uploaded they are not copied again. **Never list files holding secrets** (keystores, a config with passwords or tokens). See [Meta files](#meta-files--optionsarchivemetafiles). |
@@ -548,12 +549,20 @@ certificate's `new_local_exit_root`. This step lists them so the claimer can ser
 
 1. Reads every leaf of `step-g-l2bridgesyncerlite.sqlite` and drops the last `bridgeExitCount` ones
    (`step-g-new-local-exit-root.json`): those are the certificate's own exits.
-2. Keeps the assets (`leaf_type=0`) destined to L1 (`destination_network=0`). Messages are left out: the
-   claimer only builds `claimAsset` calls.
+2. Keeps the assets (`leaf_type=0`) destined to L1 (`destination_network=0`) and, **only with
+   `options.pendingClaimMessages=true` or `--pending-claim-messages`**, the messages (`leaf_type=1`) too. A
+   message is claimed with `claimMessage`: the claimer serves it through its API (`/claimer/v2`). The option
+   is off by default so the step keeps the output of the first mainnet run (assets only); the log says which
+   mode was used.
 3. Calls `isClaimed(depositCount, l2NetworkId)` on `l1BridgeAddress` through `l1RpcUrl` and keeps the
-   unclaimed ones.
+   unclaimed ones (`claimAsset` and `claimMessage` share the same claimed bitmap).
 
 Requires `l1RpcUrl` and `l1BridgeAddress` (it defaults to `l2BridgeAddress`), and the Step G output in the output directory.
+
+```bash
+exit_certificate --config parameters.toml --step pending_claims                           # assets only
+exit_certificate --config parameters.toml --step pending_claims --pending-claim-messages  # assets + messages
+```
 
 **Output:** `step-pending-l2-bridges.json` (`[]PendingBridge`: `depositCount`, `blockNumber`, `leafType`, origin and destination, `amount`, raw `metadata`, `txHash`). The claimer adds them to `/bridges` and `/claim-params` when the file exists.
 
@@ -598,10 +607,23 @@ The new exits, with the same `BridgeExit` shape as a certificate's `bridge_exits
 }
 ```
 
-- Only `Transfer` exits are supported, with a positive `amount`, a `token_info`, and a `dest_network` other than the exiting network.
-- An exit identical to **any leaf already in the exit tree** (exits of previous runs and older L2 bridges, read from the copied lite DB) or to another delta exit — same token, destination, amount and metadata — is rejected: both would be distinct leaves with the same hash and the claimer indexes leaves by hash, so it could not tell them apart. Merge repeated delta exits into one (sum the amounts); against an already settled leaf, change the amount.
-- `metadata`, when present, is the **raw** leaf metadata as plain hex (the tool hashes it): no `0x` prefix and even length — a malformed value is rejected instead of being silently dropped (which would regenerate it from the L2 and change the leaf). A certificate's `metadata` is the keccak hash: do not copy it here (a 32-byte value logs a warning). When absent the tool derives it from the L2 bridge the way `bridgeAsset` does: the ABI-encoded name/symbol/decimals of the L2 token for ERC-20 exits, the gas-token metadata for native exits.
-- **The L2 RPC (`l2RpcUrl`) must still answer in delta mode**: it is used for the L2 bridge's gas token and for that metadata derivation (every exit produced by `--step recoveries` carries none). Balances are never read from it.
+- `Transfer` and `Message` exits are supported, with a `token_info` and a `dest_network` other than the exiting network. A `Transfer` (`bridgeAsset`) needs a positive `amount`. A `Message` (`bridgeMessage`; `--step recoveries` produces them from the cases' outputs) has its own rules: `amount` may be `"0"` or the ETH it carries (charged to L1 ETH, as the agglayer does), `metadata` is mandatory and non-empty (it is the message), and `token_info` is not a token but the **sender**: `origin_network` must be the exiting network and `origin_token_address` a non-zero address. Example:
+
+  ```json
+  {
+    "leaf_type": "Message",
+    "token_info": { "origin_network": 1, "origin_token_address": "0xBDa0B27f93B2FD3f076725b89cf02e48609bC189" },
+    "dest_network": 0,
+    "dest_address": "0x70E70e58ed7B1Cec0D8ef7464072ED8A52d755eB",
+    "amount": "0",
+    "metadata": "00000000000000000000000000000000b0e79c68cafc54802726c6f102cca30000000000000000000000000000000000000000000000000000000000000f4240"
+  }
+  ```
+
+  A value-less `Message` moves no balance, so Step F leaves it out of the per-token check (a delta of such `Message` exits only has nothing to compare); one carrying ETH is checked with the ETH exits. It is claimed on the destination network with `claimMessage`, not `claimAsset`.
+- Two delta exits identical to each other — same token (or sender), destination, amount and metadata — are rejected: they would be two leaves with the same hash with no reason to exist. Merge repeated exits into one (sum the amounts). An exit identical to a **leaf already in the exit tree** (an exit of a previous run or an older L2 bridge, read from the copied lite DB) is accepted, with a warning in the log: it is appended as a new leaf with its own deposit count and global index, so both can be claimed separately. This needs a claimer that matches certificate exits to leaves by position; one that indexes leaves by hash would serve only one of the two.
+- `metadata`, when present, is the **raw** leaf metadata as plain hex (the tool hashes it): no `0x` prefix and even length — a malformed value is rejected instead of being silently dropped (which would regenerate it from the L2 and change the leaf). A certificate's `metadata` is the keccak hash: do not copy it here (a 32-byte value logs a warning). When absent the tool derives it from the L2 bridge the way `bridgeAsset` does: the ABI-encoded name/symbol/decimals of the L2 token for ERC-20 exits, the gas-token metadata for native exits. A `Message`'s metadata is the message itself: it is used as given, never derived, and an exit without it is rejected.
+- **The L2 RPC (`l2RpcUrl`) must still answer in delta mode**: it is used for the L2 bridge's gas token and for that metadata derivation (exits written by hand may leave `metadata` out; the exits of `--step recoveries` carry the metadata of their `BridgeEvent`s). The delta run never reads balances from it (`--step recoveries` reads the contracts' balances at the frozen snapshot block).
 
 ### Pipeline
 
@@ -671,7 +693,8 @@ One height is one run: the bucket is write-once, so a second, different run for 
 uploaded. After the sunset every certificate of the network is one of ours, so the heights are consecutive and
 the run that follows height `h` is always at `h+1`.
 
-`archive-manifest.json` has `"compression": "zstd"` and lists every file with the size and SHA-256 of the
+`archive-manifest.json` has `"version": 1` (the manifest format), `"dataVersion"` (the format of the archived
+files, see [Versions](#versions)), `"compression": "zstd"` and lists every file with the size and SHA-256 of the
 **original** file plus the name, size and CRC32C of its compressed object. Its `info` records the run: tool
 version, `full`/`delta`, network ID, `height`, `prevLocalExitRoot`, `newLocalExitRoot`, certificate hash,
 `createdAt`, and for a delta the archive of its previous run. It is uploaded **last**: a prefix without it is
@@ -736,9 +759,52 @@ usual); once the output dir has been uploaded (`archive-manifest.json` present) 
 archive is write-once. **Do not list files holding secrets** — the archive is readable by everyone with
 `roles/storage.objectViewer`.
 
+### Versions
+
+The manifest carries two independent versions:
+
+| Field | What it versions | Today |
+| ----- | ---------------- | ----- |
+| `version` | The manifest itself (its fields, how objects are named and compressed). | `1` |
+| `dataVersion` | The format of the archived files as their readers see it: the certificate JSON, the lite syncer DB schema (`step-g-l2bridgesyncerlite.sqlite`), `step-wait-result.json`, `step-pending-l2-bridges.json` and the `recoveries/` state. | `1` |
+
+- `--step upload` records the `dataVersion` of the tool that produced the run (`ArchiveDataVersion` in
+  `archive.go`). **Bump it whenever a change to one of those files would break an older reader**, and extend
+  the range each reader supports (`supportedArchiveDataVersions` for a delta, `SupportedDataVersions` in the
+  claimer) once it can read the new format.
+- A manifest without `dataVersion` (the first archived runs) is read as `dataVersion` 1.
+- A reader that finds a `version` or `dataVersion` it does not support fails with a distinct error
+  (`ErrUnsupportedVersion`: "use a newer version of the tool"), told apart from a corrupted manifest, and
+  downloads nothing. A **delta** stops there: chaining on an older run is never valid. The **claimer** refuses
+  such a run at startup, and in follow mode keeps serving the run it has (see its README).
+
 ### Delta from an archived run
 
-Set the delta's `options.previousRun` to the archive of the previous run:
+Set the delta's `options.previousRun` to the archive **base** and the tool finds the latest run on its own:
+
+```toml
+[options]
+deltaMode = true
+previousRun = "gs://polygonlabs-zkevm-prod-let-archive/runs"   # the base: use the run of the last settled certificate
+deltaExitsFile = "./delta-exits.json"
+outputDir = "./output-delta-1"
+archiveURI = "gs://polygonlabs-zkevm-prod-let-archive/runs"   # --step upload puts this delta at runs/1/0000000005
+```
+
+- The tool asks the agglayer (`agglayerClient.grpc.url`) for the network's last settled height `H` and reads
+  `<base>/<l2NetworkId>/<H>/` directly: the prefix is computed, the bucket is never listed (read access to
+  objects is enough).
+- It fails with a clear error when that prefix has no manifest (the last settled run was not archived: run
+  `--step upload` on its output dir, or use its local directory), when the manifest says another
+  `newLocalExitRoot` than the agglayer's `settled_ler`, when the network has a pending certificate, or when it
+  has no settled certificate at all. It never falls back to an older run.
+- Step CHECK and Step H still check the agglayer's `settled_ler` and height against the downloaded
+  certificate, as with any `previousRun`.
+- `delta-manifest.json` records the run that was chosen (`previousRunArchive`, e.g.
+  `gs://…/runs/1/0000000004`) and the SHA-256 of its manifest.
+
+`previousRun` is taken as a **run** when it ends with `/<networkID>/<height as 10 digits>` and as the **base**
+otherwise. To pin the run yourself, give its prefix:
 
 ```toml
 [options]
@@ -766,10 +832,10 @@ The claimer can serve an archived run too: `runSource` in its config, or `--run-
 
 ## Recoveries step — from verified recoveries to delta exits
 
-`--step recoveries` (delta mode only, standalone) turns the recoveries that the
+`--step recoveries` (delta mode only, standalone) turns one recovery that the
 [zkevm-proof-of-ownership-kit](https://github.com/agglayer/zkevm-proof-of-ownership-kit) already verified into the
 `deltaExitsFile` of a delta run, and keeps the balance files of the first run up to date so the same funds are
-never released twice. Whether each case is legitimate is a **manual prerequisite** (the kit's verification); the
+never released twice. Whether the case is legitimate is a **manual prerequisite** (the kit's verification); the
 step only checks that the money can be taken from the balance state we have (the L2 RPC no longer reflects
 reality and the agglayer offers no per-contract view).
 
@@ -777,24 +843,103 @@ reality and the agglayer offers no per-contract view).
 ./target/exit_certificate --config parameters.json --step recoveries
 ```
 
-Config (besides `deltaMode`, `previousRun`, `outputDir`): `options.recoveriesPath`.
+Config (besides `deltaMode`, `previousRun`, `outputDir`): `options.recoveriesPath`, which is **one case**:
 
-Each `recovery.json` (`locked_contract`, `destination`, `funds[]` with `token` = `native` or the L2 token address,
-and `amount` in base units) becomes one Transfer exit to L1 per (destination, origin token); the L2 token is
-resolved to its origin through `step-0-lbt.json`. Checks, all or nothing (on any error nothing is written):
+- a **file**, read whatever its name (e.g. `./cases/case-0412/recovery-verify.json` or a renamed copy), or
+- a **directory**, of which only `<dir>/recovery-verify.json` is read. Subdirectories are not searched and no other
+  file is read: a directory without that file is an error.
 
-- same validation as the kit's `validate-recovery.sh` (no unknown fields, no placeholder addresses, positive
-  amounts, no repeated token);
-- **idempotence**: a case whose case hash (the kit's: sha256 of `recovery.json` and `move.sh`) is already in the
-  ledger is skipped, not an error; a `(locked_contract, token, destination)` already recovered by a *different* case is an error
-  — one recovery per contract+token+destination, ever (the ledger cannot tell a re-packaged copy of an applied case
-  from a new one); a contract holding funds of several owners is recovered once per owner (another destination is
-  accepted), always bounded by the token's pending balance;
-- **one case per archive, each case once per batch**: a `.tgz` with more than one `recovery.json`/`move.sh` is an
-  error, and so is a directory holding the same `recovery.json` twice (e.g. a kit `.tgz` and its extracted files; a
-  loose `recovery.json` without `move.sh` hashes only itself, so it would not look like the `.tgz`'s case);
+A kit `.tgz`, a `recovery.json` (without the verification's `metadata`) and the legacy format
+(`locked_contract`/`destination`/`funds[]`) are **not** accepted.
+
+### `recovery-verify.json`
+
+The file the kit's `submission/verify.sh` writes: it re-runs the case on a fork that loads the **latest archived
+state** (every exit certified so far) and writes the case's `recovery.json` (version 1, built by the kit's
+`build-recovery.sh`) with, in each output, the `deposit_count` it got there, plus the case hash its signatures cover:
+
+```json
+{
+  "version": 1,
+  "metadata": { "case_hash": "26c9f4f3fc46dcb987e4f195192351ae5a86aa0068d3ea55f27c31d267b73870" },
+  "outputs": [
+    {
+      "leaf_type": "Transfer",
+      "token_info": { "origin_network": 0, "origin_token_address": "0x0000000000000000000000000000000000000000" },
+      "destination_network": 0,
+      "destination_address": "0x4512b32d20424960b4c7f11cecb02063e31d85ad",
+      "amount": "14204531250000",
+      "metadata": "0x",
+      "deposit_count": 81234
+    }
+  ],
+  "origin_SC_funds": [
+    {
+      "address": "0x5c8bdb3e8a8bba8ba3a4a6da6b26c6c3bd1c0e2d",
+      "tokens": [
+        {
+          "token_info": { "origin_network": 0, "origin_token_address": "0x0000000000000000000000000000000000000000" },
+          "amount": "14204531250000"
+        }
+      ]
+    }
+  ]
+}
+```
+
+- `metadata.case_hash` (required, 64 lowercase hex chars) is the kit's case hash (`ownership-proof/case-hash.sh`:
+  sha256 over `recovery.json` and `move.sh`). It is the ledger key of the case.
+- `outputs[]` are the bridge exits themselves, one per `BridgeEvent` that `move.sh` emitted. The field names and rules
+  are the kit's (`recovery-tx/validate-recovery.sh`): `destination_network` / `destination_address` (not the `dest_*`
+  names of a certificate), a labelled `leaf_type`, `amount` as a base-10 string, `metadata` as `0x` hex, every field
+  required and no other field. `leaf_type` is `Transfer` (bridgeAsset: `token_info` is the token, ETH is
+  `0`/`0x0…0`; it must go to network 0, with a positive amount, and bridge ETH or a token in the LBT — not one native
+  to the L2) or `Message` (bridgeMessage: `token_info` is the sender — the L2 network and a non-zero address —,
+  `metadata` is the message and cannot be empty, and the destination network cannot be the L2). A `Message` may carry
+  ETH (`bridgeMessage` is payable): its `amount` is charged to ETH, as the agglayer does.
+- **`deposit_count`** (uint32, required in every output) is the deposit count the `BridgeEvent` got on the verified
+  state: the deposit count the exit must get in the next delta.
+- `origin_SC_funds` lists the contracts that held the funds before `move.sh`: each contract once (`address`), each
+  token once per contract, with the total it bridged out as a positive base-10 string; per token, the amounts over
+  all contracts must add up to what the outputs bridge (a Transfer its `token_info`, a Message ETH; outputs of amount
+  `"0"` pay for nothing).
+
+### Checks
+
+**Anti-drain checks** (they need `l2RpcUrl` and the previous run's exit tree):
+
+- **per-contract budget**: for every (contract, token) of `origin_SC_funds`, the contract's balance at the frozen L2
+  snapshot block — the first run's target block (`step-0-l2_target_block.json`, carried in the recoveries state; the
+  L2 is halted) — read with `eth_getBalance` for ETH or `balanceOf(contract)` on the L2 token (resolved through the
+  LBT) must cover what earlier deltas already recovered from it plus what this case takes. The cumulative amounts are
+  kept in `recoveries-sc-funds.json`, delta to delta.
+- **deposit counts (anti-replay)**: each output's `deposit_count` must be the deposit count its exit gets in this
+  delta: the previous run's exit tree size (its lite DB) + the output's position. A stale case — verified on an older
+  state, or an old claim replayed — carries deposit counts already taken and is refused, naming the output and both
+  values: run `verify.sh` on it again against the latest archived run. The recorded deposit count goes to the ledger
+  (`depositCount`), and the delta run's Step G2 checks again that the leaf it appends at that deposit count is that
+  exit (a `delta-exits.json` edited or reordered after `--step recoveries` is refused).
+
+The outputs become the delta exits **one exit per output, field by field and in the same order** (the order of the
+`BridgeEvent`s, which their deposit counts follow): they are never merged, sorted or re-derived, and each keeps its
+`metadata`. Two outputs that would be the same leaf are refused here, naming them, because the delta run would reject
+them after the ledger recorded them; a Transfer with empty `metadata` counts as identical to one with any metadata,
+since the delta run fills it in with the token's. An output identical to a leaf already in the exit tree is accepted
+(see [Delta exits file](#delta-exits-file)). Checks, all or nothing (on any error nothing is written):
+
+- the format above;
+- **idempotence**: a case whose case hash is already in the ledger is skipped, not an error (nothing is written); the
+  same recovery already in the ledger under another case hash (packaged again with another `move.sh`: same outputs,
+  except their deposit counts, and same `origin_SC_funds`) is an error. Ledgers written by earlier versions of the
+  tool, including entries of the legacy format, are read as they are: their cases keep their case hash and are still
+  skipped;
 - per token, the sum of the new recoveries ≤ `pendingSCLockedBalance` still left (Step C), and ≤ the
-  `skippedSCLockedAmount` of Step F.
+  `skippedSCLockedAmount` of Step F (the ETH a Message carries counts as ETH). What a Message triggers on the
+  destination network (e.g. a contract paying out in `onMessageReceived`) is **not** checked here — that is part of
+  the manual review of the case;
+- the per-contract budget and deposit counts above.
+
+### State and output
 
 Input state: `<previousRun>/recoveries/` if a previous recoveries run left it there, else the files of
 `previousRun` when it is a first (non-delta) run. A previous delta run **without** `recoveries/` state is refused
@@ -805,23 +950,25 @@ Input state: `<previousRun>/recoveries/` if a previous recoveries run left it th
 | `step-c-sc-locked-values.json` | `pendingSCLockedBalance` −= recovered; `recoveredSCLockedBalance` += recovered. |
 | `step-f-checks.json` | recovered amount moves from `skippedSCLockedAmount` to `certificateAmount` / `lbtAmount` (Step F reports `lbtAmount` net of the skipped SC-locked value). |
 | `step-0-lbt.json` | unchanged copy, so the directory is a complete state for the next run. |
-| `recoveries-applied.json` | ledger of every applied (case, token). |
+| `step-0-l2_target_block.json` | copy of the L2 snapshot block (when the input state has it), for the next run's per-contract budget. |
+| `recoveries-sc-funds.json` | per (contract, token) of `origin_SC_funds`: balance at the snapshot block and cumulative amount recovered. |
+| `recoveries-applied.json` | ledger of every applied (case, output): `caseHash`, `recoveryHash`, `version`, `leafType`, destination, token, `amount`, `metadata` and `depositCount`. |
 | `delta-exits.json` | **only the exits of this run**: set it as `options.deltaExitsFile`. |
-| `recoveries-report.md` | per token: pending before / recovered / pending after. |
+| `recoveries-report.md` | Transfer / Message exit counts, per token: pending before / recovered / pending after, and per contract: snapshot / recovered before / this run / left. |
 
 The state lives in a `recoveries/` subdirectory because the delta pipeline itself writes `step-f-checks.json` in
 `outputDir`. Run the step on every delta (with `previousRun` = the last settled run) so the chain keeps its state.
 
 The step **refuses to run again into an `outputDir` that already has `recoveries/` output** (the state is always read
-from `previousRun`, so a second run would overwrite the output and drop the earlier cases). Put every case of the
-delta in `recoveriesPath` and remove `<outputDir>/recoveries/` to regenerate it.
+from `previousRun`, so a second run would overwrite the output). To use another case for the delta, remove
+`<outputDir>/recoveries/` (or use a new `outputDir`) and run it again.
 
 ## Result
 
 After the full flow completes (the certificate is built and signed, then SUBMIT and WAIT succeed):
 
 - **The agglayer holds every bridge exit in the certificate.** Once the certificate settles, the agglayer accounts for all of the certificate's `bridge_exits` — the value has been bridged out of the L2 and is ready to be claimed on the destination network.
-- **The files needed to claim those bridges have been generated.** Claiming each exit requires calling `claimAsset` on the bridge contract with Merkle proofs and the exit roots. The companion [`exit_certificate_claimer`](../exit_certificate_claimer/README.md) tool consumes the exit_certificate output and produces the parameters for each `claimAsset` call.
+- **The files needed to claim those bridges have been generated.** Claiming each exit requires calling `claimAsset` (or `claimMessage`, for a `Message` exit) on the bridge contract with Merkle proofs and the exit roots. The companion [`exit_certificate_claimer`](../exit_certificate_claimer/README.md) tool consumes the exit_certificate output and produces the parameters for each `claimAsset` / `claimMessage` call.
 
 The output files the claimer needs are:
 
