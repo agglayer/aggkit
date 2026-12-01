@@ -868,10 +868,23 @@ func TestApplyRunSourceFlags(t *testing.T) {
 	require.Nil(t, cfg.RunSourceHeight)
 	require.True(t, cfg.followCleanupOldRuns())
 
-	// No archive flag: nothing changes, nothing is asked.
+	// No archive flag and a run in the output dir: it is served, nothing is asked.
+	local := derived()
+	local.SignedCertificatePath = filepath.Join(t.TempDir(), "exit-certificate-full.json")
+	require.NoError(t, os.WriteFile(local.SignedCertificatePath, []byte("{}"), 0o600))
+	require.NoError(t, apply(newContext(), local, ecArchive, noAgglayer))
+	require.Empty(t, local.RunSource)
+	// ...nor without options.archiveURI, even with no run in the output dir (it fails later, as before).
 	cfg = derived()
-	require.NoError(t, apply(newContext(), cfg, ecArchive, noAgglayer))
+	cfg.SignedCertificatePath = filepath.Join(t.TempDir(), "exit-certificate-full.json")
+	require.NoError(t, apply(newContext(), cfg, ec, noAgglayer))
 	require.Empty(t, cfg.RunSource)
+	// No archive flag and no run in the output dir: options.archiveURI, at the last settled height.
+	cfg = derived()
+	cfg.SignedCertificatePath = filepath.Join(t.TempDir(), "exit-certificate-full.json")
+	require.NoError(t, apply(newContext(), cfg, ecArchive, settled(6)))
+	require.Equal(t, followBaseURI+"/1/0000000006", served(cfg))
+	require.Zero(t, cfg.FollowIntervalSeconds)
 
 	// No --run-source: --from-archive, or any of its companions, serves options.archiveURI; without a
 	// height, the last settled one.

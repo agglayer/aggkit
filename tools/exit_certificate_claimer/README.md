@@ -194,7 +194,9 @@ The run is named in one of two ways:
 
 - **The archive** is `options.archiveURI` of the exit_certificate config (the base `--step upload` archives
   the runs under) when `--run-source` is not given: `--from-archive` (`CLAIMER_FROM_ARCHIVE`) asks for it, and
-  so do `--run-source-height` and the follow flags on their own.
+  so do `--run-source-height` and the follow flags on their own. With none of them it is still used when the
+  output dir has no certificate to serve (a claimer started in a clean dir), and logged; a certificate left in
+  `options.outputDir` (even an old one) is served instead, so pass `--from-archive` to be sure.
 - **The height**, when the archive is a base (`options.archiveURI`, or a `--run-source` base in follow mode)
   and `--run-source-height` is not given, is the one of the network's **last settled certificate**, asked to
   the agglayer of the exit_certificate config (`options.agglayerClient`) at startup. A pending certificate does
@@ -208,7 +210,7 @@ A native config (`--config`) has no agglayer, so there `runSource` and `runSourc
 ```bash
 # serve the last settled run of options.archiveURI and follow the next ones
 ./exit-certificate-claimer --exit-certificate-config parameters.toml --follow-interval-seconds 60
-# serve it, without following
+# serve it, without following (no flag needed when options.outputDir has no certificate)
 ./exit-certificate-claimer --exit-certificate-config parameters.toml --from-archive
 ```
 

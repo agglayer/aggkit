@@ -104,7 +104,8 @@ type settledHeightFunc func(ctx context.Context, cfg *exitcertificate.Config) (h
 // follow mode) to a config derived from an exit_certificate one.
 //
 // Without --run-source the archive is options.archiveURI of the exit_certificate config (the base --step upload
-// archives the runs under): --from-archive asks for it, and so does any of runSourceFlags. Without
+// archives the runs under): --from-archive asks for it, and so does any of runSourceFlags; with none of them it
+// is still used when the output dir has no certificate to serve (localRunExists). Without
 // --run-source-height the height served is the one of the last settled certificate, asked to the agglayer of the
 // exit_certificate config, whenever the source is an archive base: options.archiveURI, or a --run-source that is
 // not a run of the layout in follow mode (a run outside the layout cannot be followed). An explicit --run-source
@@ -127,9 +128,12 @@ func applyRunSourceFlags(
 			implied = implied || c.IsSet(flag)
 		}
 		if !implied {
-			return nil
-		}
-		if ecCfg.Options.ArchiveURI == "" {
+			if ecCfg.Options.ArchiveURI == "" || localRunExists(cfg) {
+				return nil
+			}
+			logger.Infof("the output dir has no run to serve (%s not found): serving from options.archiveURI %s",
+				cfg.SignedCertificatePath, ecCfg.Options.ArchiveURI)
+		} else if ecCfg.Options.ArchiveURI == "" {
 			return fmt.Errorf("--from-archive, --run-source-height and follow mode without --run-source serve " +
 				"options.archiveURI of the exit_certificate config, which is not set: set it, or pass --run-source")
 		}
@@ -155,6 +159,13 @@ func applyRunSourceFlags(
 		cfg.FollowCleanupOldRuns = &cleanup
 	}
 	return cfg.UseRunSource(runSource, ecCfg)
+}
+
+// localRunExists reports whether the exit_certificate output dir has the certificate a derived config serves.
+// Without it (a claimer started in a clean dir) the claimer serves options.archiveURI instead, when set.
+func localRunExists(cfg *Config) bool {
+	_, err := os.Stat(cfg.SignedCertificatePath)
+	return err == nil
 }
 
 // isArchiveRun reports whether uri names a run of the archive layout (<base>/<networkID>/<height, 10 digits>).
