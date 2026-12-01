@@ -185,6 +185,31 @@ func latestSettledRun(
 	return &settledRun{Location: loc, Height: height, LER: settledLER}, nil
 }
 
+// LastSettledHeight asks the agglayer of options.agglayerClient for the height of the last settled certificate
+// of l2NetworkId; ok is false when the network has none. Unlike the steps that build on the settled state, it
+// does not refuse a network with a pending certificate: a reader (the claimer) serves the settled run anyway.
+func LastSettledHeight(ctx context.Context, cfg *Config) (height uint64, ok bool, err error) {
+	return lastSettledHeight(ctx, cfg, newAgglayerClient)
+}
+
+// lastSettledHeight is LastSettledHeight with the function that opens the agglayer client (tests pass a mock).
+func lastSettledHeight(
+	ctx context.Context, cfg *Config, openAgglayer agglayerClientOpener,
+) (height uint64, ok bool, err error) {
+	client, err := openAgglayer(cfg)
+	if err != nil {
+		return 0, false, err
+	}
+	info, err := client.GetNetworkInfo(ctx, cfg.L2NetworkID)
+	if err != nil {
+		return 0, false, fmt.Errorf("get network info (network %d): %w", cfg.L2NetworkID, err)
+	}
+	if info.SettledHeight == nil {
+		return 0, false, nil
+	}
+	return *info.SettledHeight, true, nil
+}
+
 // checkManifest compares what the manifest of the located run says about its certificate (when it does)
 // with the agglayer's settled state, before anything is downloaded. Step CHECK and Step H check it again
 // against the certificate itself (verifyChainsOnPreviousRun).

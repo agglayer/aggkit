@@ -55,19 +55,28 @@ run of each next certificate height as it is archived, without a restart.`
 			Name: "run-source",
 			Usage: "With --exit-certificate-config: serve the run archived at this gs://<bucket>/<prefix> " +
 				"(downloaded into the exit_certificate archive cache) instead of the files of its output dir. " +
-				"With --run-source-height it is the archive base instead of a run",
+				"With --run-source-height, or in follow mode, it is the archive base instead of a run",
 			EnvVars: []string{"CLAIMER_RUN_SOURCE"},
+		},
+		&cli.BoolFlag{
+			Name: "from-archive",
+			Usage: "With --exit-certificate-config: serve from the archive of its options.archiveURI instead of " +
+				"the files of its output dir (implied by --run-source-height and the follow flags without " +
+				"--run-source). Without --run-source-height, the run of the last settled certificate (agglayer)",
+			EnvVars: []string{"CLAIMER_FROM_ARCHIVE"},
 		},
 		&cli.Uint64Flag{
 			Name: "run-source-height",
-			Usage: "With --run-source: --run-source is the archive base and the run served is " +
-				"<base>/<l2NetworkId>/<this certificate height>",
+			Usage: "The archive (--run-source, else options.archiveURI) is the base and the run served is " +
+				"<base>/<l2NetworkId>/<this certificate height>. Default with an archive base and " +
+				"--exit-certificate-config: the height of the last settled certificate, asked to the agglayer",
 			EnvVars: []string{"CLAIMER_RUN_SOURCE_HEIGHT"},
 		},
 		&cli.IntFlag{
 			Name: "follow-interval-seconds",
-			Usage: "With --run-source: follow mode. Look every that many seconds for the run of the next " +
-				"certificate height in the archive and switch to it without a restart (0 = disabled)",
+			Usage: "Follow mode (the archive is --run-source, else options.archiveURI): look every that many " +
+				"seconds for the run of the next certificate height in the archive and switch to it without " +
+				"a restart (0 = disabled)",
 			EnvVars: []string{"CLAIMER_FOLLOW_INTERVAL_SECONDS"},
 		},
 		&cli.BoolFlag{

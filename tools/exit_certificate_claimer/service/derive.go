@@ -10,6 +10,7 @@ import (
 	aggkitcommon "github.com/agglayer/aggkit/common"
 	"github.com/agglayer/aggkit/log"
 	exitcertificate "github.com/agglayer/aggkit/tools/exit_certificate"
+	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/ethclient"
@@ -62,6 +63,10 @@ func selectConfig(ctx context.Context, c *cli.Context, logger *log.Logger) (*Con
 		if c.String("run-source") != "" {
 			return nil, fmt.Errorf("--run-source needs --exit-certificate-config; with --config set runSource in the file")
 		}
+		if c.Bool("from-archive") {
+			return nil, fmt.Errorf("--from-archive needs --exit-certificate-config (it serves its options.archiveURI); " +
+				"with --config set runSource and runSourceHeight in the file")
+		}
 		for _, flag := range runSourceFlags {
 			if c.IsSet(flag) {
 				return nil, fmt.Errorf("--%s needs --exit-certificate-config; with --config set it in the file", flag)
@@ -82,29 +87,66 @@ func selectConfig(ctx context.Context, c *cli.Context, logger *log.Logger) (*Con
 	if err != nil {
 		return nil, err
 	}
-	if err := applyRunSourceFlags(c, cfg, ecCfg); err != nil {
+	if err := applyRunSourceFlags(ctx, c, cfg, ecCfg, exitcertificate.LastSettledHeight, logger); err != nil {
 		return nil, err
 	}
 	return cfg, nil
 }
 
-// runSourceFlags are the flags that only make sense with --run-source.
+// runSourceFlags are the flags that only make sense when the run data comes from an archive.
 var runSourceFlags = []string{"run-source-height", "follow-interval-seconds", "follow-keep-old-runs"}
 
-// applyRunSourceFlags applies --run-source and the flags that go with it (starting height, follow mode) to
-// a config derived from an exit_certificate one.
-func applyRunSourceFlags(c *cli.Context, cfg *Config, ecCfg *exitcertificate.Config) error {
+// settledHeightFunc returns the height of the last settled certificate of the exit_certificate config's network
+// (ok false when it has none): exitcertificate.LastSettledHeight, tests pass a stub.
+type settledHeightFunc func(ctx context.Context, cfg *exitcertificate.Config) (height uint64, ok bool, err error)
+
+// applyRunSourceFlags applies --run-source / --from-archive and the flags that go with them (starting height,
+// follow mode) to a config derived from an exit_certificate one.
+//
+// Without --run-source the archive is options.archiveURI of the exit_certificate config (the base --step upload
+// archives the runs under): --from-archive asks for it, and so does any of runSourceFlags. Without
+// --run-source-height the height served is the one of the last settled certificate, asked to the agglayer of the
+// exit_certificate config, whenever the source is an archive base: options.archiveURI, or a --run-source that is
+// not a run of the layout in follow mode (a run outside the layout cannot be followed). An explicit --run-source
+// that is not a run of the layout, without follow mode, keeps being served as a run outside the layout.
+func applyRunSourceFlags(
+	ctx context.Context, c *cli.Context, cfg *Config, ecCfg *exitcertificate.Config,
+	settledHeight settledHeightFunc, logger *log.Logger,
+) error {
 	runSource := c.String("run-source")
-	if runSource == "" {
+	fromArchive := c.Bool("from-archive")
+	var isBase bool
+	switch {
+	case runSource != "" && fromArchive:
+		return fmt.Errorf("--from-archive serves options.archiveURI: do not pass --run-source with it")
+	case runSource != "":
+		isBase = c.Int("follow-interval-seconds") > 0 && !isArchiveRun(runSource)
+	default:
+		implied := fromArchive
 		for _, flag := range runSourceFlags {
-			if c.IsSet(flag) {
-				return fmt.Errorf("--%s needs --run-source", flag)
-			}
+			implied = implied || c.IsSet(flag)
 		}
-		return nil
+		if !implied {
+			return nil
+		}
+		if ecCfg.Options.ArchiveURI == "" {
+			return fmt.Errorf("--from-archive, --run-source-height and follow mode without --run-source serve " +
+				"options.archiveURI of the exit_certificate config, which is not set: set it, or pass --run-source")
+		}
+		runSource = ecCfg.Options.ArchiveURI
+		isBase = true
 	}
-	if c.IsSet("run-source-height") {
+	switch {
+	case c.IsSet("run-source-height"):
 		height := c.Uint64("run-source-height")
+		cfg.RunSourceHeight = &height
+	case isBase:
+		height, err := lastSettledHeight(ctx, ecCfg, settledHeight, runSource)
+		if err != nil {
+			return err
+		}
+		logger.Infof("runSource: the last settled certificate of network %d has height %d (agglayer), serving "+
+			"it from %s", ecCfg.L2NetworkID, height, runSource)
 		cfg.RunSourceHeight = &height
 	}
 	cfg.FollowIntervalSeconds = c.Int("follow-interval-seconds")
@@ -113,6 +155,36 @@ func applyRunSourceFlags(c *cli.Context, cfg *Config, ecCfg *exitcertificate.Con
 		cfg.FollowCleanupOldRuns = &cleanup
 	}
 	return cfg.UseRunSource(runSource, ecCfg)
+}
+
+// isArchiveRun reports whether uri names a run of the archive layout (<base>/<networkID>/<height, 10 digits>).
+// An invalid URI is reported as not a run: UseRunSource refuses it with the parse error.
+func isArchiveRun(uri string) bool {
+	loc, err := runarchive.ParseURI(uri)
+	if err != nil {
+		return false
+	}
+	if _, _, _, isRun := loc.RunParts(); isRun {
+		return true
+	}
+	return false
+}
+
+// lastSettledHeight asks the agglayer of the exit_certificate config for the height of the last settled
+// certificate, the run served from the archive base when --run-source-height is not given.
+func lastSettledHeight(
+	ctx context.Context, ecCfg *exitcertificate.Config, settledHeight settledHeightFunc, base string,
+) (uint64, error) {
+	height, ok, err := settledHeight(ctx, ecCfg)
+	if err != nil {
+		return 0, fmt.Errorf("serving the archive base %s without --run-source-height: ask the agglayer "+
+			"(options.agglayerClient) for the last settled certificate: %w", base, err)
+	}
+	if !ok {
+		return 0, fmt.Errorf("serving the archive base %s without --run-source-height: the agglayer has no "+
+			"settled certificate for network %d, so there is no run to serve yet", base, ecCfg.L2NetworkID)
+	}
+	return height, nil
 }
 
 // UseRunSource makes a derived config serve the run archived at runSource (a run, or the archive base when

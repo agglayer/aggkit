@@ -817,11 +817,15 @@ func TestHealthFollowJSON(t *testing.T) {
 
 func TestApplyRunSourceFlags(t *testing.T) {
 	t.Parallel()
-	ec := &exitcertificate.Config{Options: exitcertificate.Options{OutputDir: "/runs/output"}}
+	ec := &exitcertificate.Config{L2NetworkID: 1, Options: exitcertificate.Options{OutputDir: "/runs/output"}}
+	ecArchive := &exitcertificate.Config{L2NetworkID: 1, Options: exitcertificate.Options{
+		OutputDir: "/runs/output", ArchiveURI: followBaseURI,
+	}}
 	newContext := func(args ...string) *cli.Context {
 		fs := flag.NewFlagSet("test", flag.ContinueOnError)
 		fs.String("config", "", "")
 		fs.String("run-source", "", "")
+		fs.Bool("from-archive", false, "")
 		fs.Uint64("run-source-height", 0, "")
 		fs.Int("follow-interval-seconds", 0, "")
 		fs.Bool("follow-keep-old-runs", false, "")
@@ -831,43 +835,93 @@ func TestApplyRunSourceFlags(t *testing.T) {
 	derived := func() *Config {
 		return &Config{NetworkID: 1, L1InfoTreeDBPath: "/runs/output/L1InfoTreeSync.sqlite"}
 	}
+	// settled answers like the agglayer with the last settled height; noAgglayer fails the test if asked.
+	settled := func(height uint64) settledHeightFunc {
+		return func(context.Context, *exitcertificate.Config) (uint64, bool, error) { return height, true, nil }
+	}
+	noAgglayer := func(context.Context, *exitcertificate.Config) (uint64, bool, error) {
+		t.Error("the agglayer must not be asked")
+		return 0, false, errors.New("unexpected")
+	}
+	apply := func(c *cli.Context, cfg *Config, ecCfg *exitcertificate.Config, sh settledHeightFunc) error {
+		return applyRunSourceFlags(context.Background(), c, cfg, ecCfg, sh, log.GetDefaultLogger())
+	}
+	served := func(cfg *Config) string {
+		ref, err := cfg.runRef()
+		require.NoError(t, err)
+		return ref.Location.String()
+	}
 
 	// The archive base, a starting height (0 included) and follow mode.
 	cfg := derived()
-	require.NoError(t, applyRunSourceFlags(newContext("--run-source", followBaseURI, "--run-source-height", "0",
-		"--follow-interval-seconds", "30", "--follow-keep-old-runs"), cfg, ec))
-	ref, err := cfg.runRef()
-	require.NoError(t, err)
-	require.Equal(t, followBaseURI+"/1/0000000000", ref.Location.String())
+	require.NoError(t, apply(newContext("--run-source", followBaseURI, "--run-source-height", "0",
+		"--follow-interval-seconds", "30", "--follow-keep-old-runs"), cfg, ec, noAgglayer))
+	require.Equal(t, followBaseURI+"/1/0000000000", served(cfg))
 	require.Equal(t, 30, cfg.FollowIntervalSeconds)
 	require.False(t, cfg.followCleanupOldRuns())
 	require.Equal(t, "/runs/archive-cache", cfg.RunDataDir)
 
 	// An explicit run, followed.
 	cfg = derived()
-	require.NoError(t, applyRunSourceFlags(newContext("--run-source", testRunSource, "--follow-interval-seconds", "30"),
-		cfg, ec))
+	require.NoError(t, apply(newContext("--run-source", testRunSource, "--follow-interval-seconds", "30"),
+		cfg, ec, noAgglayer))
 	require.Nil(t, cfg.RunSourceHeight)
 	require.True(t, cfg.followCleanupOldRuns())
 
-	// No --run-source: nothing changes, and its companions are refused.
+	// No archive flag: nothing changes, nothing is asked.
 	cfg = derived()
-	require.NoError(t, applyRunSourceFlags(newContext(), cfg, ec))
+	require.NoError(t, apply(newContext(), cfg, ecArchive, noAgglayer))
 	require.Empty(t, cfg.RunSource)
-	for _, args := range [][]string{
-		{"--run-source-height", "4"}, {"--follow-interval-seconds", "30"}, {"--follow-keep-old-runs"},
-	} {
-		require.ErrorContains(t, applyRunSourceFlags(newContext(args...), derived(), ec), "needs --run-source")
-	}
 
-	// The base without a height is not a run of the layout: it cannot be followed.
-	err = applyRunSourceFlags(newContext("--run-source", followBaseURI, "--follow-interval-seconds", "30"), derived(), ec)
-	require.ErrorContains(t, err, "--run-source")
-	require.ErrorContains(t, err, "archive layout")
+	// No --run-source: --from-archive, or any of its companions, serves options.archiveURI; without a
+	// height, the last settled one.
+	for _, args := range [][]string{
+		{"--from-archive"}, {"--follow-interval-seconds", "30"}, {"--follow-keep-old-runs"},
+	} {
+		cfg = derived()
+		require.NoError(t, apply(newContext(args...), cfg, ecArchive, settled(7)), args)
+		require.Equal(t, followBaseURI+"/1/0000000007", served(cfg), args)
+	}
+	cfg = derived()
+	require.NoError(t, apply(newContext("--run-source-height", "4"), cfg, ecArchive, noAgglayer))
+	require.Equal(t, followBaseURI+"/1/0000000004", served(cfg))
+
+	// ...which must be set.
+	for _, args := range [][]string{
+		{"--from-archive"}, {"--run-source-height", "4"}, {"--follow-interval-seconds", "30"},
+		{"--follow-keep-old-runs"},
+	} {
+		require.ErrorContains(t, apply(newContext(args...), derived(), ec, noAgglayer), "options.archiveURI", args)
+	}
+	require.ErrorContains(t, apply(newContext("--from-archive", "--run-source", testRunSource), derived(), ecArchive,
+		noAgglayer), "do not pass --run-source")
+
+	// An explicit base followed without a height: the last settled one too.
+	cfg = derived()
+	require.NoError(t, apply(newContext("--run-source", followBaseURI, "--follow-interval-seconds", "30"),
+		cfg, ec, settled(5)))
+	require.Equal(t, followBaseURI+"/1/0000000005", served(cfg))
+	// Not followed, a prefix outside the layout is still served as a run.
+	cfg = derived()
+	require.NoError(t, apply(newContext("--run-source", followBaseURI), cfg, ec, noAgglayer))
+	require.Nil(t, cfg.RunSourceHeight)
+
+	// The agglayer has no settled certificate, or cannot be asked.
+	none := func(context.Context, *exitcertificate.Config) (uint64, bool, error) { return 0, false, nil }
+	require.ErrorContains(t, apply(newContext("--from-archive"), derived(), ecArchive, none),
+		"no settled certificate for network 1")
+	broken := func(context.Context, *exitcertificate.Config) (uint64, bool, error) {
+		return 0, false, errors.New("agglayerClient.grpc.url is required")
+	}
+	err := apply(newContext("--from-archive"), derived(), ecArchive, broken)
+	require.ErrorContains(t, err, "without --run-source-height")
+	require.ErrorContains(t, err, "agglayerClient.grpc.url is required")
 
 	// With --config these flags are refused: the file has the options.
 	_, err = selectConfig(context.Background(), newContext("--config", "x.toml", "--follow-interval-seconds", "30"), nil)
 	require.ErrorContains(t, err, "needs --exit-certificate-config")
+	_, err = selectConfig(context.Background(), newContext("--config", "x.toml", "--from-archive"), nil)
+	require.ErrorContains(t, err, "--from-archive needs --exit-certificate-config")
 	// ...but only when given: their defaults do not get in the way of --config.
 	_, err = selectConfig(context.Background(), newContext("--config", writeNativeClaimerConfig(t)), nil)
 	require.NoError(t, err)

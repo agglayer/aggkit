@@ -234,3 +234,47 @@ func TestResolvePreviousRunVersions(t *testing.T) {
 		require.True(t, supportedArchiveDataVersions.Supports(ArchiveDataVersion))
 	})
 }
+
+func TestLastSettledHeight(t *testing.T) {
+	t.Parallel()
+	cfg := &Config{L2NetworkID: deltaTestNetworkID}
+
+	height, ok, err := lastSettledHeight(context.Background(), cfg, settledAt(t, 7, common.HexToHash("0x1")))
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, uint64(7), height)
+
+	// A pending certificate does not get in the way: the settled height is still served.
+	pending := func(*Config) (agglayer.AgglayerClientInterface, error) {
+		client := mocks.NewAgglayerClientMock(t)
+		client.EXPECT().GetNetworkInfo(mock.Anything, deltaTestNetworkID).Return(agglayertypes.NetworkInfo{
+			SettledHeight: ptrUint64(3), LatestPendingStatus: ptrStatus(agglayertypes.Pending),
+			LatestPendingHeight: ptrUint64(4),
+		}, nil)
+		return client, nil
+	}
+	height, ok, err = lastSettledHeight(context.Background(), cfg, pending)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, uint64(3), height)
+
+	// No settled certificate.
+	none := func(*Config) (agglayer.AgglayerClientInterface, error) {
+		client := mocks.NewAgglayerClientMock(t)
+		client.EXPECT().GetNetworkInfo(mock.Anything, deltaTestNetworkID).Return(agglayertypes.NetworkInfo{}, nil)
+		return client, nil
+	}
+	_, ok, err = lastSettledHeight(context.Background(), cfg, none)
+	require.NoError(t, err)
+	require.False(t, ok)
+
+	// The agglayer cannot be reached.
+	broken := func(*Config) (agglayer.AgglayerClientInterface, error) {
+		client := mocks.NewAgglayerClientMock(t)
+		client.EXPECT().GetNetworkInfo(mock.Anything, deltaTestNetworkID).
+			Return(agglayertypes.NetworkInfo{}, errors.New("unavailable"))
+		return client, nil
+	}
+	_, _, err = lastSettledHeight(context.Background(), cfg, broken)
+	require.ErrorContains(t, err, "unavailable")
+}

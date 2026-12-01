@@ -190,6 +190,28 @@ The run is named in one of two ways:
 
 (A prefix of any other shape is still accepted as a run, but it cannot be followed.)
 
+**Defaults with a derived config.** The archive and the height can be left out:
+
+- **The archive** is `options.archiveURI` of the exit_certificate config (the base `--step upload` archives
+  the runs under) when `--run-source` is not given: `--from-archive` (`CLAIMER_FROM_ARCHIVE`) asks for it, and
+  so do `--run-source-height` and the follow flags on their own.
+- **The height**, when the archive is a base (`options.archiveURI`, or a `--run-source` base in follow mode)
+  and `--run-source-height` is not given, is the one of the network's **last settled certificate**, asked to
+  the agglayer of the exit_certificate config (`options.agglayerClient`) at startup. A pending certificate does
+  not get in the way. With no settled certificate, or no agglayer to ask, the claimer does not start. The run
+  of that height must already be archived: started between the settlement and the end of its `--step upload`,
+  the claimer refuses the incomplete run; restart it, or pass `--run-source-height` with the previous height
+  (follow mode then picks the new one up).
+
+A native config (`--config`) has no agglayer, so there `runSource` and `runSourceHeight` stay explicit.
+
+```bash
+# serve the last settled run of options.archiveURI and follow the next ones
+./exit-certificate-claimer --exit-certificate-config parameters.toml --follow-interval-seconds 60
+# serve it, without following
+./exit-certificate-claimer --exit-certificate-config parameters.toml --from-archive
+```
+
 On startup, before anything else, the claimer downloads into `<runDataDir>/<bucket>/<prefix>/` only what it
 serves — the certificate (`exit-certificate-full.json` for a delta run, else `exit-certificate-signed.json`),
 `step-g-l2bridgesyncerlite.sqlite`, `step-wait-result.json` and, when archived,
@@ -234,7 +256,7 @@ followIntervalSeconds = 60
   --run-source gs://<bucket>/runs --run-source-height 5 --follow-interval-seconds 60
 ```
 
-Flags (derived config only; each has an environment variable): `--run-source-height`
+Flags (derived config only; each has an environment variable): `--from-archive` (`CLAIMER_FROM_ARCHIVE`), `--run-source-height`
 (`CLAIMER_RUN_SOURCE_HEIGHT`), `--follow-interval-seconds` (`CLAIMER_FOLLOW_INTERVAL_SECONDS`),
 `--follow-keep-old-runs` (`CLAIMER_FOLLOW_KEEP_OLD_RUNS`, the opposite of `followCleanupOldRuns`).
 
