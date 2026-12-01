@@ -127,13 +127,14 @@ The field names are identical in both formats. Pass whichever you created with `
 | `capMode` | `"none"` | Selects how Step F allocates each token's cap budget when it needs to trim exits. `"none"` (default) forbids capping entirely: Step F fails if any exit would have to be trimmed — including the genesis pre-fund trim, so `genesisPrefundETHWei` requires a trimming mode. `"amount"` serves the smallest-amount exits first, so the largest holders are the first to be capped/dropped once the budget runs out; `"appearance"` serves exits in the order they appear. In both trimming modes the surviving exits are emitted in their original order. Any other value is rejected by `LoadConfig`. |
 | `genesisPrefundETHWei` | `""` | Optional amount of native token (in Wei, as a decimal string) pre-funded at genesis. Those funds sit in accounts — and therefore in the certificate's bridge exits — without a matching agglayer deposit, so Step F subtracts this value from the native-token certificate sum before comparing it against the agglayer balance and the LBT (which only count genuinely bridged funds), logging the certificate total, the pre-fund and the difference. The cap budget stays `min(agglayer, lbt)`, and the Step 0 LBT and Step C SC-locked totals are untouched. The pre-funded amount has no agglayer collateral, so even when the checks match Step F emits `step-f-capped-certificate.json` trimming the native exits to that budget (see [Step F](#step-f--agglayer-token-balance-verification)). Validated by `LoadConfig` (non-negative base-10 integer). When set, Step B additionally verifies that the declared value equals the detected genesis ETH preload total and errors on mismatch — this error is **not** suppressed by `ignoreGenesisBalance` (a wrong declaration would make the Step F subtraction silently wrong). Example: `100000` ETH = `"100000000000000000000000"`. |
 | `ignoreUnclaimed` | `false` | When `true`, Step E detects and logs unclaimed deposits but leaves the certificate unchanged. When `false` (default), any unclaimed asset deposit causes the pipeline to error. |
+| `pendingClaimMessages` | `false` | When `true`, the [PENDING_CLAIMS step](#step-pending_claims--unclaimed-l2l1-bridges-emitted-before-the-certificate) also lists the unclaimed pre-certificate L2→L1 **messages** (`leaf_type=1`, claimed with `claimMessage`), along with the assets. Off by default: assets only, the output of the first mainnet run. The `--pending-claim-messages` CLI flag overrides it. |
 | `bridgeServiceURL` | `""` | Base URL of the bridge service REST API. When set, Step E cross-checks its unclaimed deposit set against the bridge service and returns an error on any discrepancy. |
 | `bridgeServiceType` | `"aggkit"` | Bridge service API flavour. `"aggkit"` uses `GET /bridge/v1/bridges` (aggkit bridge service); `"zkevm"` uses `GET /pending-bridges` (zkevm-bridge-service). |
 | `extraErc20Contracts` | `[]` | Optional list of ERC-20 contract addresses to decompose into individual holder balances in Step B3. Step A includes these contracts in its `Transfer`-log scan so even passive holders (no ETH/nonce/code) are discovered; Step B3 then calls `balanceOf` for every EOA collected in Step A. Example: `["0xAbc...123", "0xDef...456"]`. |
 | `ignoreUnsupportedL2Events` | `false` | When `true`, the Step G lite syncer logs a warning and continues instead of aborting when it sees an L2 event that would invalidate a BridgeEvent-only reconstruction (`SetSovereignTokenAddress`, `MigrateLegacyToken`, `RemoveLegacySovereignTokenAddress`, `BackwardLET`, `ForwardLET`). The computed `NewLocalExitRoot` may then be incorrect — enable only to knowingly inspect such a chain. |
 | `ignoreLERMismatch` | `false` | When `true`, the AET-11 unsettled-bridge-exits verification (Step CHECK check 9, the Step 0 guard, and Step H's LER cross-check) logs a warning and continues instead of aborting when the L2 bridge's LER at the target block does not match the agglayer's `settled_ler`. The certificate then chains from a `PrevLocalExitRoot` that does not cover every emitted bridge exit, so the agglayer will most likely reject it — enable only to knowingly inspect such a snapshot. Step H's pending-certificate guard is unaffected. Rejected with `deltaMode`. |
 | `deltaMode` | `false` | When `true`, builds a certificate that only carries the **new** bridge exits of `deltaExitsFile`, chained on the previous run (`previousRun`). See [Delta mode](#delta-mode--chain-additional-exits-on-a-previous-certificate). `exitAddress` is not required in this mode. |
-| `previousRun` | `""` | Required with `deltaMode`: output directory of the previous (settled) run, or its archive `gs://<bucket>/<prefix>` (see [Archiving runs](#archiving-runs-in-a-gcs-bucket)). Relative paths resolve from the config file directory. Must differ from `outputDir`. Setting it without `deltaMode` is rejected. |
+| `previousRun` | `""` | Required with `deltaMode`: output directory of the previous (settled) run, its archive `gs://<bucket>/<base>/<networkID>/<height>`, or the archive base `gs://<bucket>/<base>` to use the run of the last settled certificate (see [Archiving runs](#archiving-runs-in-a-gcs-bucket)). Relative paths resolve from the config file directory. Must differ from `outputDir`. Setting it without `deltaMode` is rejected. |
 | `deltaExitsFile` | `""` | Required with `deltaMode`: JSON file with the new exits (format in [Delta mode](#delta-mode--chain-additional-exits-on-a-previous-certificate)). Relative paths resolve from the config file directory. |
 | `recoveriesPath` | `""` | Only with `deltaMode`, input of `--step recoveries`: the `recovery-verify.json` of one case verified by the [zkevm-proof-of-ownership-kit](https://github.com/agglayer/zkevm-proof-of-ownership-kit) (`submission/verify.sh`), given as the file itself (any name) or as the directory that holds it (only `<dir>/recovery-verify.json` is read; no recursion). See [Recoveries step](#recoveries-step--from-verified-recoveries-to-delta-exits). Relative paths resolve from the config file directory. |
 | `archiveURI` | `""` | Archive base for `--step upload`, `gs://<bucket>/<prefix>` (e.g. `gs://polygonlabs-zkevm-prod-let-archive/runs`): the run goes to `<archiveURI>/<networkID>/<height>`, height taken from the certificate. Only the upload step needs it. See [Archiving runs](#archiving-runs-in-a-gcs-bucket). |
@@ -548,12 +549,20 @@ certificate's `new_local_exit_root`. This step lists them so the claimer can ser
 
 1. Reads every leaf of `step-g-l2bridgesyncerlite.sqlite` and drops the last `bridgeExitCount` ones
    (`step-g-new-local-exit-root.json`): those are the certificate's own exits.
-2. Keeps the assets (`leaf_type=0`) destined to L1 (`destination_network=0`). Messages are left out: the
-   claimer only builds `claimAsset` calls.
+2. Keeps the assets (`leaf_type=0`) destined to L1 (`destination_network=0`) and, **only with
+   `options.pendingClaimMessages=true` or `--pending-claim-messages`**, the messages (`leaf_type=1`) too. A
+   message is claimed with `claimMessage`: the claimer serves it through its API (`/claimer/v2`). The option
+   is off by default so the step keeps the output of the first mainnet run (assets only); the log says which
+   mode was used.
 3. Calls `isClaimed(depositCount, l2NetworkId)` on `l1BridgeAddress` through `l1RpcUrl` and keeps the
-   unclaimed ones.
+   unclaimed ones (`claimAsset` and `claimMessage` share the same claimed bitmap).
 
 Requires `l1RpcUrl` and `l1BridgeAddress` (it defaults to `l2BridgeAddress`), and the Step G output in the output directory.
+
+```bash
+exit_certificate --config parameters.toml --step pending_claims                           # assets only
+exit_certificate --config parameters.toml --step pending_claims --pending-claim-messages  # assets + messages
+```
 
 **Output:** `step-pending-l2-bridges.json` (`[]PendingBridge`: `depositCount`, `blockNumber`, `leafType`, origin and destination, `amount`, raw `metadata`, `txHash`). The claimer adds them to `/bridges` and `/claim-params` when the file exists.
 
@@ -684,7 +693,8 @@ One height is one run: the bucket is write-once, so a second, different run for 
 uploaded. After the sunset every certificate of the network is one of ours, so the heights are consecutive and
 the run that follows height `h` is always at `h+1`.
 
-`archive-manifest.json` has `"compression": "zstd"` and lists every file with the size and SHA-256 of the
+`archive-manifest.json` has `"version": 1` (the manifest format), `"dataVersion"` (the format of the archived
+files, see [Versions](#versions)), `"compression": "zstd"` and lists every file with the size and SHA-256 of the
 **original** file plus the name, size and CRC32C of its compressed object. Its `info` records the run: tool
 version, `full`/`delta`, network ID, `height`, `prevLocalExitRoot`, `newLocalExitRoot`, certificate hash,
 `createdAt`, and for a delta the archive of its previous run. It is uploaded **last**: a prefix without it is
@@ -749,9 +759,52 @@ usual); once the output dir has been uploaded (`archive-manifest.json` present) 
 archive is write-once. **Do not list files holding secrets** — the archive is readable by everyone with
 `roles/storage.objectViewer`.
 
+### Versions
+
+The manifest carries two independent versions:
+
+| Field | What it versions | Today |
+| ----- | ---------------- | ----- |
+| `version` | The manifest itself (its fields, how objects are named and compressed). | `1` |
+| `dataVersion` | The format of the archived files as their readers see it: the certificate JSON, the lite syncer DB schema (`step-g-l2bridgesyncerlite.sqlite`), `step-wait-result.json`, `step-pending-l2-bridges.json` and the `recoveries/` state. | `1` |
+
+- `--step upload` records the `dataVersion` of the tool that produced the run (`ArchiveDataVersion` in
+  `archive.go`). **Bump it whenever a change to one of those files would break an older reader**, and extend
+  the range each reader supports (`supportedArchiveDataVersions` for a delta, `SupportedDataVersions` in the
+  claimer) once it can read the new format.
+- A manifest without `dataVersion` (the first archived runs) is read as `dataVersion` 1.
+- A reader that finds a `version` or `dataVersion` it does not support fails with a distinct error
+  (`ErrUnsupportedVersion`: "use a newer version of the tool"), told apart from a corrupted manifest, and
+  downloads nothing. A **delta** stops there: chaining on an older run is never valid. The **claimer** refuses
+  such a run at startup, and in follow mode keeps serving the run it has (see its README).
+
 ### Delta from an archived run
 
-Set the delta's `options.previousRun` to the archive of the previous run:
+Set the delta's `options.previousRun` to the archive **base** and the tool finds the latest run on its own:
+
+```toml
+[options]
+deltaMode = true
+previousRun = "gs://polygonlabs-zkevm-prod-let-archive/runs"   # the base: use the run of the last settled certificate
+deltaExitsFile = "./delta-exits.json"
+outputDir = "./output-delta-1"
+archiveURI = "gs://polygonlabs-zkevm-prod-let-archive/runs"   # --step upload puts this delta at runs/1/0000000005
+```
+
+- The tool asks the agglayer (`agglayerClient.grpc.url`) for the network's last settled height `H` and reads
+  `<base>/<l2NetworkId>/<H>/` directly: the prefix is computed, the bucket is never listed (read access to
+  objects is enough).
+- It fails with a clear error when that prefix has no manifest (the last settled run was not archived: run
+  `--step upload` on its output dir, or use its local directory), when the manifest says another
+  `newLocalExitRoot` than the agglayer's `settled_ler`, when the network has a pending certificate, or when it
+  has no settled certificate at all. It never falls back to an older run.
+- Step CHECK and Step H still check the agglayer's `settled_ler` and height against the downloaded
+  certificate, as with any `previousRun`.
+- `delta-manifest.json` records the run that was chosen (`previousRunArchive`, e.g.
+  `gs://…/runs/1/0000000004`) and the SHA-256 of its manifest.
+
+`previousRun` is taken as a **run** when it ends with `/<networkID>/<height as 10 digits>` and as the **base**
+otherwise. To pin the run yourself, give its prefix:
 
 ```toml
 [options]
@@ -915,7 +968,7 @@ from `previousRun`, so a second run would overwrite the output). To use another 
 After the full flow completes (the certificate is built and signed, then SUBMIT and WAIT succeed):
 
 - **The agglayer holds every bridge exit in the certificate.** Once the certificate settles, the agglayer accounts for all of the certificate's `bridge_exits` — the value has been bridged out of the L2 and is ready to be claimed on the destination network.
-- **The files needed to claim those bridges have been generated.** Claiming each exit requires calling `claimAsset` on the bridge contract with Merkle proofs and the exit roots. The companion [`exit_certificate_claimer`](../exit_certificate_claimer/README.md) tool consumes the exit_certificate output and produces the parameters for each `claimAsset` call.
+- **The files needed to claim those bridges have been generated.** Claiming each exit requires calling `claimAsset` (or `claimMessage`, for a `Message` exit) on the bridge contract with Merkle proofs and the exit roots. The companion [`exit_certificate_claimer`](../exit_certificate_claimer/README.md) tool consumes the exit_certificate output and produces the parameters for each `claimAsset` / `claimMessage` call.
 
 The output files the claimer needs are:
 

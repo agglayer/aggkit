@@ -3,8 +3,9 @@
 # test harness / this workflow itself). The test spins up a Kurtosis CDK
 # network, prepares a settled certificate and runs the exit_certificate tool.
 # Two jobs: the regular exit certificate, and the delta mode (a first certificate that leaves
-# smart-contract-locked funds behind, then two delta certificates recovering them on top of it, each
-# recovery being a zkevm-proof-of-ownership-kit submission built and verified by the kit).
+# smart-contract-locked funds behind, then two delta certificates recovering them on top of it and a third
+# one recovering Circle USDC.e with bridge Message exits, each recovery being a
+# zkevm-proof-of-ownership-kit submission built and verified by the kit).
 name: Test E2E exit-certificate tool
 
 on:
