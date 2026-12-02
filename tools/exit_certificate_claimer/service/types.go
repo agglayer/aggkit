@@ -67,19 +67,28 @@ func claimMethod(leafType uint8) string {
 	return ClaimMethodAsset
 }
 
-// BridgeExitViewV2 is a bridge exit as returned by API v2: the exit fields plus the metadata hash, the
-// claim method and, for a Message exit decoded through a configured message route, its beneficiary,
-// the amount it is paid and the token it is paid in.
+// BridgeExitViewV2 is a bridge exit as returned by API v2: the exit fields plus the metadata hash and the
+// claim method and, for a Message exit decoded through a configured message route, Decoded.
 //
-// Metadata is the raw bridge metadata (for certificate exits and pending bridges alike) and MetadataHash
-// is its keccak256 hash.
+// Every field but Decoded is the exit itself (what the certificate and the exit tree hold, what the claim
+// uses). Metadata is the raw bridge metadata (for certificate exits and pending bridges alike) and
+// MetadataHash is its keccak256 hash.
 type BridgeExitViewV2 struct {
 	BridgeExitView
-	MetadataHash  string        `json:"metadata_hash"`
-	ClaimMethod   string        `json:"claim_method"`
-	Beneficiary   string        `json:"beneficiary,omitempty"`
-	DecodedAmount string        `json:"decoded_amount,omitempty"`
-	DisplayToken  *DisplayToken `json:"display_token,omitempty"`
+	MetadataHash string              `json:"metadata_hash"`
+	ClaimMethod  string              `json:"claim_method"`
+	Decoded      *DecodedMessageView `json:"decoded,omitempty"`
+}
+
+// DecodedMessageView groups what the claimer derives from a Message exit through its message route, so it
+// is not mistaken for exit data: the decoder that read the metadata, the beneficiary, the amount it is paid
+// and the token the destination contract pays it in. Absent for a Transfer exit and for a Message exit with
+// no route (or whose metadata does not decode).
+type DecodedMessageView struct {
+	Decoder      string       `json:"decoder"`
+	Beneficiary  string       `json:"beneficiary"`
+	Amount       string       `json:"amount"`
+	DisplayToken DisplayToken `json:"display_token"`
 }
 
 // ClaimParamsV2 holds the claim arguments of one exit as returned by API v2: the claim arguments (claimAsset

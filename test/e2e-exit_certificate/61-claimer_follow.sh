@@ -133,12 +133,12 @@ start)
     mkdir -p "${TMP_DIR}/output-kurtosis-claimer"
     jq '.options.outputDir = "./output-kurtosis-claimer" | .options.archiveCacheDir = "./claimer-archive-cache"' \
         "$START_CONFIG" > "$CLAIMER_CONFIG"
-    # How API v2 finds a holder's Message exits: ZkMinterBurner (L2) → L1Escrow (L1), metadata
-    # abi.encode(address beneficiary, uint256 amount), paid in L1 USDC.
+    # How API v2 finds a holder's Message exits: ZkMinterBurner (L2) → L1Escrow (L1), decoded with
+    # "beneficiary-amount" (Circle's USDC.e payouts: abi.encode(address beneficiary, uint256 amount)), paid in L1 USDC.
     jq -n --argjson n "$CIRCLE_L2_NETWORK_ID" --arg o "$CIRCLE_ZK_MINTER_BURNER" --arg d "$CIRCLE_L1_ESCROW" \
         --arg t "$CIRCLE_L1_USDC" \
         '{messageRoutes: [{originNetwork: $n, originAddress: $o, destinationNetwork: 0, destinationAddress: $d,
-                           metadataLayout: "address,uint256",
+                           decoder: "beneficiary-amount",
                            displayToken: {address: $t, symbol: "USDC", decimals: 6}}]}' > "$CLAIMER_ROUTES"
 
     log_info "🚀 Start exit_certificate_claimer in follow mode (${CLAIMER_MODE}) on ${CLAIMER_URL}"

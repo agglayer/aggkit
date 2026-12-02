@@ -26,12 +26,15 @@
       "deposit_count": 4,
       "metadata_hash": "0x4c05a509c33764f91bc2b0513a4325bc332d2154f8505d250742d4adf2b21d46",
       "claim_method": "claimMessage",
-      "beneficiary": "0xa11ce00000000000000000000000000000000001",
-      "decoded_amount": "1234560000",
-      "display_token": {
-        "address": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
-        "symbol": "USDC",
-        "decimals": 6
+      "decoded": {
+        "decoder": "beneficiary-amount",
+        "beneficiary": "0xa11ce00000000000000000000000000000000001",
+        "amount": "1234560000",
+        "display_token": {
+          "address": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+          "symbol": "USDC",
+          "decimals": 6
+        }
       }
     },
     {
@@ -45,12 +48,15 @@
       "deposit_count": 1,
       "metadata_hash": "0x4c86a7b1afeef5b6904cf0266e98391c53ca0468ffb6358e53abd218b58c29cc",
       "claim_method": "claimMessage",
-      "beneficiary": "0xa11ce00000000000000000000000000000000001",
-      "decoded_amount": "250500000",
-      "display_token": {
-        "address": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
-        "symbol": "USDC",
-        "decimals": 6
+      "decoded": {
+        "decoder": "beneficiary-amount",
+        "beneficiary": "0xa11ce00000000000000000000000000000000001",
+        "amount": "250500000",
+        "display_token": {
+          "address": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+          "symbol": "USDC",
+          "decimals": 6
+        }
       }
     },
     {

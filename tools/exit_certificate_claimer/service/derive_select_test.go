@@ -200,7 +200,7 @@ func TestLoadOrDeriveConfigMessageRoutesFlag(t *testing.T) {
 
 	// An invalid file is refused.
 	badPath := filepath.Join(t.TempDir(), "routes.json")
-	require.NoError(t, os.WriteFile(badPath, []byte(`{"messageRoutes": [{"metadataLayout": "x"}]}`), 0o600))
+	require.NoError(t, os.WriteFile(badPath, []byte(`{"messageRoutes": [{"decoder": "x"}]}`), 0o600))
 	c = newCLIContext(t, []string{"--config", cfgPath, "--message-routes", badPath})
 	_, err = loadOrDeriveConfig(ctx, c, log.GetDefaultLogger())
 	require.ErrorContains(t, err, "--message-routes")

@@ -75,9 +75,9 @@ echo "$body" | jq -r '
 		(.origin_network|tostring),
 		.origin_token_address,
 		.amount,
-		(.beneficiary // "-"),
-		(.decoded_amount // "-"),
-		(.display_token.symbol // "-")
+		(.decoded.beneficiary // "-"),
+		(.decoded.amount // "-"),
+		(.decoded.display_token.symbol // "-")
 	]) | @tsv' | column -t -s $'\t'
 
 echo

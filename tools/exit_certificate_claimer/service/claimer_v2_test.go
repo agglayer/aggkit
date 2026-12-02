@@ -43,9 +43,7 @@ func TestListBridgesV2ByBeneficiary(t *testing.T) {
 	require.Equal(t, leafTypeAsset, transfer.LeafType)
 	require.Equal(t, f.holder.Hex(), transfer.DestinationAddress)
 	require.Equal(t, "2000000000000000000", transfer.Amount)
-	require.Empty(t, transfer.Beneficiary)
-	require.Empty(t, transfer.DecodedAmount)
-	require.Nil(t, transfer.DisplayToken)
+	require.Nil(t, transfer.Decoded, "a Transfer exit has nothing decoded")
 
 	message := bridges[1]
 	require.Equal(t, ClaimMethodMessage, message.ClaimMethod)
@@ -54,15 +52,18 @@ func TestListBridgesV2ByBeneficiary(t *testing.T) {
 	require.Equal(t, circleZkMinterBurner.Hex(), message.OriginTokenAddress)
 	require.Equal(t, circleL1Escrow.Hex(), message.DestinationAddress)
 	require.Equal(t, "0", message.Amount)
-	require.Equal(t, f.holder.Hex(), message.Beneficiary)
-	require.Equal(t, "1234560000", message.DecodedAmount)
-	require.Equal(t, &DisplayToken{Address: circleL1USDC.Hex(), Symbol: "USDC", Decimals: 6}, message.DisplayToken)
+	require.Equal(t, &DecodedMessageView{
+		Decoder:      MessageDecoderBeneficiaryAmount,
+		Beneficiary:  f.holder.Hex(),
+		Amount:       "1234560000",
+		DisplayToken: DisplayToken{Address: circleL1USDC.Hex(), Symbol: "USDC", Decimals: 6},
+	}, message.Decoded)
 
 	pendingMessage := bridges[2]
 	require.Equal(t, ClaimMethodMessage, pendingMessage.ClaimMethod)
-	require.Equal(t, f.holder.Hex(), pendingMessage.Beneficiary)
-	require.Equal(t, "250500000", pendingMessage.DecodedAmount)
-	require.NotNil(t, pendingMessage.DisplayToken)
+	require.NotNil(t, pendingMessage.Decoded)
+	require.Equal(t, f.holder.Hex(), pendingMessage.Decoded.Beneficiary)
+	require.Equal(t, "250500000", pendingMessage.Decoded.Amount)
 
 	require.Equal(t, ClaimMethodAsset, bridges[3].ClaimMethod)
 
@@ -70,7 +71,7 @@ func TestListBridgesV2ByBeneficiary(t *testing.T) {
 	escrow, err := f.claimer.ListBridgesV2(circleL1Escrow)
 	require.NoError(t, err)
 	require.Equal(t, []uint32{circleDCMessage, circleDCDuplicateMessage, circleDCPendingMessage}, depositCountsV2(escrow))
-	require.Equal(t, f.holder2.Hex(), escrow[1].Beneficiary)
+	require.Equal(t, f.holder2.Hex(), escrow[1].Decoded.Beneficiary)
 
 	nobody, err := f.claimer.ListBridgesV2(common.HexToAddress("0xee"))
 	require.NoError(t, err)
@@ -87,9 +88,7 @@ func TestListBridgesV2UnknownRoute(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []uint32{circleDCUnknownRoute}, depositCountsV2(bridges))
 	require.Equal(t, ClaimMethodMessage, bridges[0].ClaimMethod)
-	require.Empty(t, bridges[0].Beneficiary)
-	require.Empty(t, bridges[0].DecodedAmount)
-	require.Nil(t, bridges[0].DisplayToken)
+	require.Nil(t, bridges[0].Decoded)
 
 	// The address inside its metadata (holder) does not get it: see TestListBridgesV2ByBeneficiary.
 
@@ -116,7 +115,7 @@ func TestListBridgesV2UndecodableMetadata(t *testing.T) {
 	bridges, err = f.claimer.ListBridgesV2(circleL1Escrow)
 	require.NoError(t, err)
 	require.Equal(t, []uint32{circleDCMessage, circleDCDuplicateMessage, circleDCPendingMessage}, depositCountsV2(bridges))
-	require.Empty(t, bridges[2].Beneficiary)
+	require.Nil(t, bridges[2].Decoded)
 }
 
 // The certificate exit that has the same leaf hash as an older leaf gets its own deposit count (its
@@ -130,7 +129,7 @@ func TestDuplicateLeafHashMatchedByPosition(t *testing.T) {
 	require.NoError(t, err)
 	// The historical leaf is not in the certificate nor pending: only the certificate exit is served.
 	require.Equal(t, []uint32{circleDCDuplicateMessage}, depositCountsV2(bridges))
-	require.Equal(t, "3000000000", bridges[0].DecodedAmount)
+	require.Equal(t, "3000000000", bridges[0].Decoded.Amount)
 
 	claims, err := f.claimer.BuildClaimParamsV2(ctx, f.holder2, nil)
 	require.NoError(t, err)
@@ -231,9 +230,9 @@ func TestWithMessageRoutesInvalid(t *testing.T) {
 	t.Parallel()
 	f := newCircleFixture(t)
 	bad := circleRoute()
-	bad.MetadataLayout = "bytes"
+	bad.Decoder = "bytes"
 	_, err := f.claimer.WithMessageRoutes([]MessageRoute{bad})
-	require.ErrorContains(t, err, "unsupported metadataLayout")
+	require.ErrorContains(t, err, "unknown decoder")
 }
 
 // In API v2 metadata is always the raw bridge metadata and metadata_hash its keccak256, for

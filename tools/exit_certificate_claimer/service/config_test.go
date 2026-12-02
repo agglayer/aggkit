@@ -215,7 +215,7 @@ func TestLoadConfigInvalidMessageRoute(t *testing.T) {
 
 	for name, c := range map[string]struct{ old, new, want string }{
 		"address":  {`"0x70E70e58ed7B1Cec0D8ef7464072ED8A52d755eB"`, `"L1Escrow"`, "messageRoutes[0]: destinationAddress"},
-		"layout":   {`"address,uint256"`, `"address,uint256,bytes"`, "messageRoutes[0]: unsupported metadataLayout"},
+		"decoder":  {`"beneficiary-amount"`, `"address,uint256"`, "messageRoutes[0]: unknown decoder"},
 		"decimals": {"decimals = 6", "decimals = 100", "messageRoutes[0]: displayToken.decimals 100 out of range"},
 	} {
 		routes := strings.Replace(circleRoutesTOML, c.old, c.new, 1)

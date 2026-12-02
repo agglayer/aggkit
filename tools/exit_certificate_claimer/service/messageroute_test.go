@@ -26,42 +26,42 @@ func circleRoute() MessageRoute {
 		OriginAddress:      circleZkMinterBurner.Hex(),
 		DestinationNetwork: 0,
 		DestinationAddress: circleL1Escrow.Hex(),
-		MetadataLayout:     MetadataLayoutAddressUint256,
+		Decoder:            MessageDecoderBeneficiaryAmount,
 		DisplayToken:       DisplayToken{Address: circleL1USDC.Hex(), Symbol: "USDC", Decimals: 6},
 	}
 }
 
 // encodeAddressUint256 is abi.encode(address, uint256).
 func encodeAddressUint256(addr common.Address, amount *big.Int) []byte {
-	out := make([]byte, 0, addressUint256Bytes)
+	out := make([]byte, 0, beneficiaryAmountBytes)
 	out = append(out, common.LeftPadBytes(addr.Bytes(), abiWordSize)...)
 	return append(out, common.LeftPadBytes(amount.Bytes(), abiWordSize)...)
 }
 
-func TestDecodeAddressUint256(t *testing.T) {
+func TestDecodeBeneficiaryAmount(t *testing.T) {
 	t.Parallel()
 	holder := common.HexToAddress("0x3Dc400000000000000000000000000000000ca17")
 	amount := big.NewInt(3_000_000_000)
 	valid := encodeAddressUint256(holder, amount)
 
-	gotHolder, gotAmount, err := decodeAddressUint256(valid)
+	got, err := decodeBeneficiaryAmount(valid)
 	require.NoError(t, err)
-	require.Equal(t, holder, gotHolder)
-	require.Equal(t, amount, gotAmount)
+	require.Equal(t, holder, got.beneficiary)
+	require.Equal(t, amount, got.amount)
 
 	// The amount takes the whole word.
 	maxAmount := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 256), big.NewInt(1))
-	_, gotAmount, err = decodeAddressUint256(encodeAddressUint256(holder, maxAmount))
+	got, err = decodeBeneficiaryAmount(encodeAddressUint256(holder, maxAmount))
 	require.NoError(t, err)
-	require.Equal(t, maxAmount, gotAmount)
+	require.Equal(t, maxAmount, got.amount)
 
 	for name, metadata := range map[string][]byte{
 		"empty":     nil,
 		"one word":  valid[:abiWordSize],
-		"too short": valid[:addressUint256Bytes-1],
+		"too short": valid[:beneficiaryAmountBytes-1],
 		"too long":  append(append([]byte(nil), valid...), 0x00),
 	} {
-		_, _, err := decodeAddressUint256(metadata)
+		_, err := decodeBeneficiaryAmount(metadata)
 		require.ErrorContains(t, err, "bytes, want 64", name)
 	}
 
@@ -69,8 +69,22 @@ func TestDecodeAddressUint256(t *testing.T) {
 	for _, dirty := range []int{0, abiAddressPadding - 1} {
 		bad := append([]byte(nil), valid...)
 		bad[dirty] = 0x01
-		_, _, err := decodeAddressUint256(bad)
+		_, err := decodeBeneficiaryAmount(bad)
 		require.ErrorContains(t, err, "non-zero padding")
+	}
+}
+
+func TestLookupMessageDecoder(t *testing.T) {
+	t.Parallel()
+	d, err := lookupMessageDecoder(MessageDecoderBeneficiaryAmount)
+	require.NoError(t, err)
+	require.NotNil(t, d)
+	require.Equal(t, []string{MessageDecoderBeneficiaryAmount}, supportedMessageDecoders())
+
+	for _, name := range []string{"", "address,uint256", "Beneficiary-Amount"} {
+		_, err := lookupMessageDecoder(name)
+		require.ErrorContains(t, err, "unknown decoder", name)
+		require.ErrorContains(t, err, "beneficiary-amount", name)
 	}
 }
 
@@ -84,6 +98,7 @@ func TestMessageRoutesDecode(t *testing.T) {
 
 	decoded, ok := routes.decode(leafTypeMessage, circleNetworkID, circleZkMinterBurner, 0, circleL1Escrow, metadata)
 	require.True(t, ok)
+	require.Equal(t, MessageDecoderBeneficiaryAmount, decoded.decoder)
 	require.Equal(t, holder, decoded.beneficiary)
 	require.Equal(t, big.NewInt(42), decoded.amount)
 	require.Equal(t, DisplayToken{Address: circleL1USDC.Hex(), Symbol: "USDC", Decimals: 6}, decoded.token)
@@ -130,8 +145,8 @@ func TestValidateMessageRoutes(t *testing.T) {
 		"origin address empty":    {func(r *MessageRoute) { r.OriginAddress = "" }, "originAddress: invalid address"},
 		"origin address zero":     {func(r *MessageRoute) { r.OriginAddress = common.Address{}.Hex() }, "originAddress: the zero address"},
 		"destination address bad": {func(r *MessageRoute) { r.DestinationAddress = "0x1234" }, "destinationAddress: invalid address"},
-		"layout missing":          {func(r *MessageRoute) { r.MetadataLayout = "" }, `unsupported metadataLayout ""`},
-		"layout unknown":          {func(r *MessageRoute) { r.MetadataLayout = "uint256,address" }, "unsupported metadataLayout"},
+		"decoder missing":         {func(r *MessageRoute) { r.Decoder = "" }, `unknown decoder ""`},
+		"decoder unknown":         {func(r *MessageRoute) { r.Decoder = "address,uint256" }, "unknown decoder"},
 		"token address bad":       {func(r *MessageRoute) { r.DisplayToken.Address = "0xzz" }, "displayToken.address: invalid address"},
 		"token missing":           {func(r *MessageRoute) { r.DisplayToken = DisplayToken{} }, "displayToken.address"},
 		"token symbol empty":      {func(r *MessageRoute) { r.DisplayToken.Symbol = " " }, "displayToken.symbol is required"},
@@ -157,7 +172,7 @@ originNetwork = 1
 originAddress = "0xBDa0B27f93B2FD3f076725b89cf02e48609bC189"
 destinationNetwork = 0
 destinationAddress = "0x70E70e58ed7B1Cec0D8ef7464072ED8A52d755eB"
-metadataLayout = "address,uint256"
+decoder = "beneficiary-amount"
 displayToken = { address = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", symbol = "USDC", decimals = 6 }
 `
 
@@ -166,7 +181,7 @@ const circleRoutesJSON = `{"messageRoutes": [{
   "originAddress": "0xBDa0B27f93B2FD3f076725b89cf02e48609bC189",
   "destinationNetwork": 0,
   "destinationAddress": "0x70E70e58ed7B1Cec0D8ef7464072ED8A52d755eB",
-  "metadataLayout": "address,uint256",
+  "decoder": "beneficiary-amount",
   "displayToken": {"address": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", "symbol": "USDC", "decimals": 6}
 }]}`
 

@@ -150,18 +150,19 @@ An exit matches `address` when:
 
 A `Message` exit is addressed to the contract that receives the message, not to the holder it pays.
 A message route (claimer config `messageRoutes`, see the [README](README.md#message-routes)) names the
-origin `(network, address)` and the destination `(network, address)` of a kind of message and the layout
-of its metadata — for now only `address,uint256`, i.e. `abi.encode(address beneficiary, uint256 amount)`
-— plus the token the destination contract pays with. For such an exit the response adds `beneficiary`,
-`decoded_amount` and `display_token`, so a client needs no knowledge of the contracts involved.
+origin `(network, address)` and the destination `(network, address)` of a kind of message (when it is
+decoded) and the **decoder** that reads its metadata (how) — for now only `beneficiary-amount`, the format
+of Circle's USDC.e payouts, `abi.encode(address beneficiary, uint256 amount)` — plus the token the
+destination contract pays with. For such an exit the response adds the object `decoded`, so a client needs
+no knowledge of the contracts involved.
 
-A message whose route is not configured, or whose metadata is not exactly that layout, is matched by
-rule 1 only and carries none of those three fields.
+A message whose route is not configured, or whose metadata does not follow its decoder's format, is matched
+by rule 1 only and carries no `decoded`.
 
 Example (Circle USDC recovery on zkEVM): `ZkMinterBurner` (network 1) sends a message to `L1Escrow`
 (network 0) with `metadata = abi.encode(holder, amount)`. `GET /claimer/v2/bridges?address=<holder>`
-returns it with `claim_method: "claimMessage"`, `beneficiary: <holder>`, `decoded_amount` in USDC base
-units and `display_token` = L1 USDC. Calling `claimMessage` with the parameters of `/claim-params`
+returns it with `claim_method: "claimMessage"` and `decoded` = `{decoder: "beneficiary-amount",
+beneficiary: <holder>, amount: <USDC base units>, display_token: <L1 USDC>}`. Calling `claimMessage` with the parameters of `/claim-params`
 makes `L1Escrow` pay the holder. Anyone can send that transaction.
 
 ### `GET /claimer/v2/health`
@@ -307,12 +308,15 @@ after the switch are anchored to the new run's settlement.
       "deposit_count": 43,
       "metadata_hash": "0x…",
       "claim_method": "claimMessage",
-      "beneficiary": "0xAbC0000000000000000000000000000000000001",
-      "decoded_amount": "1234560000",
-      "display_token": {
-        "address": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
-        "symbol": "USDC",
-        "decimals": 6
+      "decoded": {
+        "decoder": "beneficiary-amount",
+        "beneficiary": "0xAbC0000000000000000000000000000000000001",
+        "amount": "1234560000",
+        "display_token": {
+          "address": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+          "symbol": "USDC",
+          "decimals": 6
+        }
       }
     }
   ]
@@ -328,16 +332,16 @@ after the switch are anchored to the new run's settlement.
 | `bridges[].leaf_type` | number | `0` = asset (`Transfer`), `1` = message (`Message`). |
 | `bridges[].origin_network`, `bridges[].origin_token_address` | number, hex address | For an asset, the token's origin network and address. For a message, the network and address of the contract that sent it. |
 | `bridges[].destination_network`, `bridges[].destination_address` | number, hex address | Destination of the exit. For a message it is the contract that receives it, **not** the beneficiary. |
-| `bridges[].amount` | decimal string | The leaf's amount: the tokens transferred for an asset; the ETH value attached to a message (usually `"0"`). For what a decoded message pays, see `decoded_amount`. |
+| `bridges[].amount` | decimal string | The leaf's amount: the tokens transferred for an asset; the ETH value attached to a message (usually `"0"`). For what a decoded message pays, see `decoded.amount`. |
 | `bridges[].metadata` | hex string | The **raw** bridge metadata of the leaf (`"0x"` when empty), for certificate exits and pending bridges alike. For an ERC-20 asset it is `abi.encode(name, symbol, decimals)`; for a message, its payload. |
 | `bridges[].metadata_hash` | hex hash | keccak256 of `metadata`: the metadata slot of the exit-tree leaf, and what the certificate carries as the exit's metadata. Always present (the hash of the empty string for empty metadata). |
 | `bridges[].deposit_count` | number | Exit-tree leaf index of this exit. Unique per exit: use it to select the exit in `/claim-params`. |
 | `bridges[].claim_method` | string | `claimAsset` or `claimMessage`: the `AgglayerBridge` function that claims this exit. |
-| `bridges[].beneficiary` | hex address | Only for a decoded message: the address the destination contract pays. |
-| `bridges[].decoded_amount` | decimal string | Only for a decoded message: the amount paid to the beneficiary, in base units of `display_token`. |
-| `bridges[].display_token` | object | Only for a decoded message: `address`, `symbol` and `decimals` of the token the beneficiary is paid in, as configured in the message route (not read on-chain). |
-
-`beneficiary`, `decoded_amount` and `display_token` are present together or not at all.
+| `bridges[].decoded` | object | Only for a decoded message (absent otherwise). Everything the claimer **derives** from the exit through its message route, grouped so it is not mistaken for exit data; every other field is the exit itself. |
+| `bridges[].decoded.decoder` | string | The decoder that read the metadata (e.g. `beneficiary-amount`, Circle's USDC.e payouts). |
+| `bridges[].decoded.beneficiary` | hex address | The address the destination contract pays. |
+| `bridges[].decoded.amount` | decimal string | The amount paid to the beneficiary, in base units of `display_token`. |
+| `bridges[].decoded.display_token` | object | `address`, `symbol` and `decimals` of the token the beneficiary is paid in, as configured in the message route (not read on-chain). |
 
 ### `GET /claimer/v2/claim-params`
 

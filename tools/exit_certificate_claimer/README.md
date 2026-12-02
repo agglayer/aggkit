@@ -40,8 +40,8 @@ deposit count and global index.
 > `ZkMinterBurner` on the L2 → `L1Escrow` on L1, `metadata = abi.encode(holder, amount)`, claimed with
 > `claimMessage`, after which `L1Escrow` pays the holder in L1 USDC). With a
 > [message route](#message-routes) configured for that pair of contracts, `/claimer/v2/bridges` and
-> `/claimer/v2/claim-params` find the exit by the holder's address and return `claim_method`,
-> `beneficiary`, `decoded_amount` and `display_token`.
+> `/claimer/v2/claim-params` find the exit by the holder's address, and `/claimer/v2/bridges` returns what
+> it decoded grouped in `decoded` (`decoder`, `beneficiary`, `amount`, `display_token`).
 
 > **Pending pre-certificate bridges.** The certificate only lists the exits made at the target block.
 > L2→L1 bridges (assets and, when that step ran with `pendingClaimMessages`, messages) emitted earlier and never claimed on L1 are not in it, but their leaves are in
@@ -102,8 +102,8 @@ Relative paths resolve against the directory containing the config file.
 
 ### Message routes
 
-A message route describes the `Message` exits one contract sends to another, so API v2 can find them
-by the holder they pay:
+A message route says **when** a `Message` exit is decoded (it is sent by one contract to another) and
+names the **decoder** that says **how**, so API v2 can find the exit by the holder it pays:
 
 ```toml
 [[messageRoutes]]
@@ -111,25 +111,32 @@ originNetwork = 1
 originAddress = "0xBDa0B27f93B2FD3f076725b89cf02e48609bC189"        # ZkMinterBurner (zkEVM)
 destinationNetwork = 0
 destinationAddress = "0x70E70e58ed7B1Cec0D8ef7464072ED8A52d755eB"   # L1Escrow
-metadataLayout = "address,uint256"
+decoder = "beneficiary-amount"                                     # Circle's USDC.e payouts
 displayToken = { address = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", symbol = "USDC", decimals = 6 }
 ```
 
 | Field | Description |
 | ----- | ----------- |
-| `originNetwork`, `originAddress` | the contract that called `bridgeMessage` (the leaf's origin network and address) |
+| `originNetwork`, `originAddress` | the contract that called `bridgeMessage` (the leaf's origin network and address). For Circle's USDC.e: `ZkMinterBurner` on the L2, not the zero address |
 | `destinationNetwork`, `destinationAddress` | the contract that receives the message (the leaf's destination) |
-| `metadataLayout` | ABI layout of the metadata. Only `"address,uint256"` is supported: `abi.encode(address beneficiary, uint256 amount)` |
-| `displayToken` | `address`, `symbol` and `decimals` (0–77) of the token the destination contract pays the beneficiary with. Only returned to the API client (`display_token`) to render `decoded_amount`; the claimer does not read the token on-chain |
+| `decoder` | the format of the metadata, by name. The formats are fixed in the code (`service/messagedecoder.go`); a new format is a new decoder, not a config option. See the table below |
+| `displayToken` | `address`, `symbol` and `decimals` (0–77) of the token the destination contract pays the beneficiary with. Only returned to the API client (`decoded.display_token`) to render `decoded.amount`; the claimer does not read the token on-chain |
+
+Decoders:
+
+| `decoder` | Used by | Metadata |
+| --------- | ------- | -------- |
+| `beneficiary-amount` | **Circle's USDC.e** ([BuildOnPolygon/usdc-lxly](https://github.com/BuildOnPolygon/usdc-lxly)): the payouts of the zkEVM sunset's USDC.e recovery, `ZkMinterBurner` (L2) → `L1Escrow` (L1), which pays `amount` of L1 USDC to `beneficiary` in `onMessageReceived` | `abi.encode(address beneficiary, uint256 amount)`: exactly two 32-byte words, the address word with zero padding (what Solidity's `abi.decode` accepts) |
 
 Rules:
 
-- Routes are validated on startup: `0x` non-zero addresses, a supported layout, a complete
+- Routes are validated on startup: `0x` non-zero addresses, a known `decoder`, a complete
   `displayToken`, and no two routes with the same origin and destination.
-- A message is decoded only when the four route fields match its leaf **and** its metadata is exactly
-  two 32-byte words whose address word has zero padding (what Solidity's `abi.decode` accepts).
-  Otherwise — unknown route, or metadata of another shape — it is served undecoded and found by its
-  destination address only.
+- A message is decoded only when the four route fields match its leaf **and** its metadata follows the
+  format of the route's decoder. Otherwise — unknown route, or metadata of another shape — it is served
+  undecoded (no `decoded`) and found by its destination address only.
+- A decoded message is found by its beneficiary as well as by its destination address, in `/bridges` and
+  in `/claim-params`.
 - Where to put them: `messageRoutes` in the native config (in TOML, after every top-level key), or a
   separate JSON/TOML file with the same `messageRoutes` list passed with `--message-routes <file>`
   (env `CLAIMER_MESSAGE_ROUTES`). The flag works with `--config` (it **replaces** the routes of the

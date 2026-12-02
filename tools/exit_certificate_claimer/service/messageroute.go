@@ -12,23 +12,14 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 )
 
-const (
-	// MetadataLayoutAddressUint256 is the metadata layout abi.encode(address beneficiary, uint256 amount):
-	// two 32-byte words, the first one an address left-padded with zeros. It is the only layout supported.
-	MetadataLayoutAddressUint256 = "address,uint256"
+// maxDisplayTokenDecimals bounds displayToken.decimals: a uint256 amount has at most 78 digits.
+const maxDisplayTokenDecimals = 77
 
-	// maxDisplayTokenDecimals bounds displayToken.decimals: a uint256 amount has at most 78 digits.
-	maxDisplayTokenDecimals = 77
-
-	abiWordSize         = 32
-	abiAddressPadding   = abiWordSize - common.AddressLength
-	addressUint256Bytes = 2 * abiWordSize
-)
-
-// MessageRoute tells the claimer how to read the metadata of the Message exits (bridgeMessage) sent
-// by one contract to another: who the beneficiary is, which amount it is paid, and in which token the
-// destination contract pays it. With it, API v2 finds a Message exit by its beneficiary (the
-// destination address of a message is the contract that receives it, not the holder).
+// MessageRoute says WHEN the claimer decodes a Message exit (bridgeMessage): when it is sent by the
+// origin contract to the destination contract. The decoder it names (messagedecoder.go) says HOW: who the
+// beneficiary is and which amount it is paid; DisplayToken says in which token the destination contract
+// pays it. With it, API v2 finds a Message exit by its beneficiary (the destination address of a message is
+// the contract that receives it, not the holder) and returns the decoded fields grouped in "decoded".
 type MessageRoute struct {
 	// OriginNetwork and OriginAddress identify the contract that called bridgeMessage.
 	OriginNetwork uint32 `json:"originNetwork"`
@@ -36,8 +27,9 @@ type MessageRoute struct {
 	// DestinationNetwork and DestinationAddress identify the contract that receives the message.
 	DestinationNetwork uint32 `json:"destinationNetwork"`
 	DestinationAddress string `json:"destinationAddress"`
-	// MetadataLayout is the ABI layout of the message metadata. Only "address,uint256" is supported.
-	MetadataLayout string `json:"metadataLayout"`
+	// Decoder names the format of the message metadata (messageDecoders), e.g. "beneficiary-amount",
+	// the format of Circle's USDC.e payouts.
+	Decoder string `json:"decoder"`
 	// DisplayToken is the token the destination contract pays the beneficiary with. It is only
 	// returned to the API client, to render the decoded amount.
 	DisplayToken DisplayToken `json:"displayToken"`
@@ -59,17 +51,25 @@ type messageRouteKey struct {
 	destinationAddress common.Address
 }
 
+// indexedRoute is what a message route resolves to: its decoder and the token it pays.
+type indexedRoute struct {
+	decoderName string
+	decoder     messageDecoder
+	token       DisplayToken
+}
+
 // messageRoutes is the validated, indexed form of the configured message routes.
-type messageRoutes map[messageRouteKey]DisplayToken
+type messageRoutes map[messageRouteKey]indexedRoute
 
 // decodedMessage is the content of a Message exit decoded through its route.
 type decodedMessage struct {
+	decoder     string
 	beneficiary common.Address
 	amount      *big.Int
 	token       DisplayToken
 }
 
-// validateMessageRoutes checks every route (addresses, layout, display token) and rejects two routes
+// validateMessageRoutes checks every route (addresses, decoder, display token) and rejects two routes
 // with the same ends.
 func validateMessageRoutes(routes []MessageRoute) error {
 	_, err := indexMessageRoutes(routes)
@@ -90,9 +90,9 @@ func indexMessageRoutes(routes []MessageRoute) (messageRoutes, error) {
 		if err != nil {
 			return nil, fmt.Errorf("messageRoutes[%d]: destinationAddress: %w", i, err)
 		}
-		if r.MetadataLayout != MetadataLayoutAddressUint256 {
-			return nil, fmt.Errorf("messageRoutes[%d]: unsupported metadataLayout %q (supported: %q)",
-				i, r.MetadataLayout, MetadataLayoutAddressUint256)
+		decoder, err := lookupMessageDecoder(r.Decoder)
+		if err != nil {
+			return nil, fmt.Errorf("messageRoutes[%d]: %w", i, err)
 		}
 		tokenAddress, err := parseRouteAddress(r.DisplayToken.Address)
 		if err != nil {
@@ -116,10 +116,14 @@ func indexMessageRoutes(routes []MessageRoute) (messageRoutes, error) {
 			return nil, fmt.Errorf("messageRoutes[%d]: duplicate route (%d, %s) -> (%d, %s)", i,
 				r.OriginNetwork, originAddress.Hex(), r.DestinationNetwork, destinationAddress.Hex())
 		}
-		indexed[key] = DisplayToken{
-			Address:  tokenAddress.Hex(),
-			Symbol:   r.DisplayToken.Symbol,
-			Decimals: r.DisplayToken.Decimals,
+		indexed[key] = indexedRoute{
+			decoderName: r.Decoder,
+			decoder:     decoder,
+			token: DisplayToken{
+				Address:  tokenAddress.Hex(),
+				Symbol:   r.DisplayToken.Symbol,
+				Decimals: r.DisplayToken.Decimals,
+			},
 		}
 	}
 	return indexed, nil
@@ -138,7 +142,7 @@ func parseRouteAddress(s string) (common.Address, error) {
 }
 
 // decode returns the beneficiary and amount of a Message exit when its route is configured and its
-// metadata follows the route's layout. ok is false for an exit that is not a message, an unknown
+// metadata follows the format of the route's decoder. ok is false for an exit that is not a message, an unknown
 // route, or metadata that does not decode: such an exit is then only matched by destination address.
 func (m messageRoutes) decode(
 	leafType uint8, originNetwork uint32, originAddress common.Address,
@@ -147,7 +151,7 @@ func (m messageRoutes) decode(
 	if leafType != leafTypeMessage || len(m) == 0 {
 		return nil, false
 	}
-	token, known := m[messageRouteKey{
+	route, known := m[messageRouteKey{
 		originNetwork:      originNetwork,
 		originAddress:      originAddress,
 		destinationNetwork: destinationNetwork,
@@ -156,27 +160,12 @@ func (m messageRoutes) decode(
 	if !known {
 		return nil, false
 	}
-	beneficiary, amount, err := decodeAddressUint256(metadata)
+	d, err := route.decoder(metadata)
 	if err != nil {
 		return nil, false
 	}
-	return &decodedMessage{beneficiary: beneficiary, amount: amount, token: token}, true
-}
-
-// decodeAddressUint256 decodes abi.encode(address, uint256). It is strict: exactly two words, and the
-// 12 bytes that pad the address must be zero (as Solidity's abi.decode requires).
-func decodeAddressUint256(metadata []byte) (common.Address, *big.Int, error) {
-	if len(metadata) != addressUint256Bytes {
-		return common.Address{}, nil, fmt.Errorf("metadata is %d bytes, want %d", len(metadata), addressUint256Bytes)
-	}
-	for _, b := range metadata[:abiAddressPadding] {
-		if b != 0 {
-			return common.Address{}, nil, errors.New("the address word has non-zero padding")
-		}
-	}
-	beneficiary := common.BytesToAddress(metadata[abiAddressPadding:abiWordSize])
-	amount := new(big.Int).SetBytes(metadata[abiWordSize:])
-	return beneficiary, amount, nil
+	return &decodedMessage{decoder: route.decoderName, beneficiary: d.beneficiary, amount: d.amount,
+		token: route.token}, true
 }
 
 // messageRoutesFile is the content of a --message-routes file.

@@ -254,10 +254,12 @@ func (e *selectedExit) viewV2() BridgeExitViewV2 {
 		ClaimMethod:  claimMethod(e.leafType),
 	}
 	if e.decoded != nil {
-		token := e.decoded.token
-		v.Beneficiary = addrHex(e.decoded.beneficiary)
-		v.DecodedAmount = bigToString(e.decoded.amount)
-		v.DisplayToken = &token
+		v.Decoded = &DecodedMessageView{
+			Decoder:      e.decoded.decoder,
+			Beneficiary:  addrHex(e.decoded.beneficiary),
+			Amount:       bigToString(e.decoded.amount),
+			DisplayToken: e.decoded.token,
+		}
 	}
 	return v
 }

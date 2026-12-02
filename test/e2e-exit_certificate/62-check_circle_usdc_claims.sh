@@ -81,13 +81,14 @@ listed)
         holder="${HOLDERS[$i]}"
         amount="${AMOUNTS[$i]}"
         bridges="$(api v2/bridges "address=${holder}")"
-        check "holder ${holder}: one exit, claim_method claimMessage, beneficiary = the holder, decoded_amount ${amount}, display_token USDC (6 decimals) = L1 USDC" \
+        check "holder ${holder}: one exit, claim_method claimMessage, decoded (beneficiary-amount): beneficiary = the holder, amount ${amount}, display_token USDC (6 decimals) = L1 USDC" \
             bash -c 'jq -e --arg h "${2,,}" --arg a "$3" --arg t "${4,,}" --arg e "${5,,}" --arg o "${6,,}" --argjson n "$7" "
                 (.bridges | length == 1) and (.bridges[0] |
                     .claim_method == \"claimMessage\" and .leaf_type == 1 and .amount == \"0\"
-                    and (.beneficiary | ascii_downcase) == \$h and .decoded_amount == \$a
-                    and (.display_token.address | ascii_downcase) == \$t and .display_token.symbol == \"USDC\"
-                    and .display_token.decimals == 6
+                    and .decoded.decoder == \"beneficiary-amount\"
+                    and (.decoded.beneficiary | ascii_downcase) == \$h and .decoded.amount == \$a
+                    and (.decoded.display_token.address | ascii_downcase) == \$t
+                    and .decoded.display_token.symbol == \"USDC\" and .decoded.display_token.decimals == 6
                     and (.destination_address | ascii_downcase) == \$e and .destination_network == 0
                     and (.origin_token_address | ascii_downcase) == \$o and .origin_network == \$n)" <<<"$1" >/dev/null' \
                 _ "$bridges" "$holder" "$amount" "$CIRCLE_L1_USDC" "$CIRCLE_L1_ESCROW" "$CIRCLE_ZK_MINTER_BURNER" "$CIRCLE_L2_NETWORK_ID"
