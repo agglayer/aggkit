@@ -165,6 +165,10 @@ type Options struct {
 	// it (only <dir>/recovery-verify.json is read, no recursion). Optional; only the recoveries step needs it.
 	// Relative paths resolve from the config file directory.
 	RecoveriesPath string `json:"recoveriesPath"`
+	// AllowDeltaExitsWithoutLedger lets the delta-mode Step G2 run when no recoveries-applied.json (the ledger
+	// --step recoveries writes) is found next to DeltaExitsFile or in <OutputDir>/recoveries: the delta exits
+	// are then not cross-checked against a ledger. Only for a delta exits file written by hand. Default false.
+	AllowDeltaExitsWithoutLedger bool `json:"allowDeltaExitsWithoutLedger"`
 }
 
 // Cap modes for Options.CapMode (how Step F trims exits when capping a certificate).
@@ -355,9 +359,10 @@ func validateDeltaOptions(raw *rawOpts, deltaMode bool) error {
 		return nil
 	}
 	if !deltaMode {
-		if raw.PreviousRun != "" || raw.DeltaExitsFile != "" || raw.RecoveriesPath != "" {
-			return fmt.Errorf("options.previousRun / options.deltaExitsFile / options.recoveriesPath are only valid " +
-				"with options.deltaMode=true")
+		if raw.PreviousRun != "" || raw.DeltaExitsFile != "" || raw.RecoveriesPath != "" ||
+			raw.AllowDeltaExitsWithoutLedger != nil {
+			return fmt.Errorf("options.previousRun / options.deltaExitsFile / options.recoveriesPath / " +
+				"options.allowDeltaExitsWithoutLedger are only valid with options.deltaMode=true")
 		}
 		return nil
 	}
@@ -636,6 +641,9 @@ func mergeFlagOptions(opts *Options, raw *rawOpts) {
 	if raw.IgnoreLERMismatch != nil {
 		opts.IgnoreLERMismatch = *raw.IgnoreLERMismatch
 	}
+	if raw.AllowDeltaExitsWithoutLedger != nil {
+		opts.AllowDeltaExitsWithoutLedger = *raw.AllowDeltaExitsWithoutLedger
+	}
 	if raw.VerifyNewLocalExitRootUsingShadowFork != nil {
 		opts.VerifyNewLocalExitRootUsingShadowFork = *raw.VerifyNewLocalExitRootUsingShadowFork
 	}
@@ -718,6 +726,7 @@ type rawOpts struct {
 	PreviousRun                           string                 `json:"previousRun"`
 	DeltaExitsFile                        string                 `json:"deltaExitsFile"`
 	RecoveriesPath                        string                 `json:"recoveriesPath"`
+	AllowDeltaExitsWithoutLedger          *bool                  `json:"allowDeltaExitsWithoutLedger"`
 	ArchiveURI                            string                 `json:"archiveURI"`
 	ArchiveCacheDir                       string                 `json:"archiveCacheDir"`
 	ArchiveMetaFiles                      []string               `json:"archiveMetaFiles"`

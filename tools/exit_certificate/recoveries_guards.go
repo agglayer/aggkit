@@ -14,6 +14,7 @@ import (
 
 	"github.com/agglayer/aggkit/log"
 	"github.com/agglayer/aggkit/tools/exit_certificate/bridgesyncerlite"
+	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 )
@@ -313,14 +314,31 @@ func normalizeHexQuantity(s string) string {
 // --- Step G2 (delta) re-check ---
 
 // verifyRecoveryDepositCounts checks, when this delta's exits come from --step recoveries, that the leaves
-// Step G2 appends are, at the deposit counts the recoveries step recorded for its exits, exactly
-// those exits — so a delta exits file reordered or edited after --step recoveries cannot drift from the
-// ledger. The ledger is the one next to options.deltaExitsFile, else <outputDir>/recoveries; its entries of
-// this delta are those whose case is not in the previous run's ledger. Without a ledger there is nothing to
-// check (a delta exits file written by hand).
+// Step G2 appends are exactly the exits the recoveries step recorded, at the deposit counts it recorded — so a
+// delta exits file reordered, edited or extended after --step recoveries cannot drift from the ledger. The
+// ledger is the one next to options.deltaExitsFile, else <outputDir>/recoveries; its entries of this delta are
+// those whose case is not in the previous run's ledger, and there must be one per appended leaf.
+//
+// A options.deltaExitsFile inside options.previousRun is refused: that is the previous delta's exits file,
+// whose ledger entries are all "old", so nothing would be checked and its exits would be issued again.
+// Without a ledger the step fails unless options.allowDeltaExitsWithoutLedger is set (a delta exits file
+// written by hand, not by --step recoveries).
 func verifyRecoveryDepositCounts(
 	cfg *Config, prev *previousRun, first uint32, leaves []bridgesyncerlite.BridgeLeaf,
 ) error {
+	if prev != nil {
+		for _, d := range []string{prev.Dir, cfg.Options.PreviousRun} {
+			if d == "" || cfg.Options.DeltaExitsFile == "" || runarchive.IsURI(d) {
+				continue
+			}
+			if isUnderDir(cfg.Options.DeltaExitsFile, d) {
+				return fmt.Errorf("options.deltaExitsFile %s is inside options.previousRun (%s): that is an "+
+					"earlier delta's exits file, already issued. Point it at this delta's file "+
+					"(<outputDir>/%s/%s, written by --step recoveries)", cfg.Options.DeltaExitsFile, d,
+					dirRecoveries, fileRecoveriesDelta)
+			}
+		}
+	}
 	var ledgerDir string
 	for _, d := range []string{filepath.Dir(cfg.Options.DeltaExitsFile),
 		filepath.Join(cfg.Options.OutputDir, dirRecoveries)} {
@@ -330,9 +348,16 @@ func verifyRecoveryDepositCounts(
 		}
 	}
 	if ledgerDir == "" {
-		log.Infof("No %s next to the delta exits file or in %s: deposit counts of recoveries not cross-checked",
-			fileRecoveriesLedger, filepath.Join(cfg.Options.OutputDir, dirRecoveries))
-		return nil
+		if cfg.Options.AllowDeltaExitsWithoutLedger {
+			log.Warnf("No %s next to the delta exits file or in %s: deposit counts of the delta exits not "+
+				"cross-checked (options.allowDeltaExitsWithoutLedger)",
+				fileRecoveriesLedger, filepath.Join(cfg.Options.OutputDir, dirRecoveries))
+			return nil
+		}
+		return fmt.Errorf("no %s next to options.deltaExitsFile (%s) or in %s: the delta exits cannot be "+
+			"cross-checked against the recoveries ledger. Use the delta exits file written by --step recoveries, "+
+			"or set options.allowDeltaExitsWithoutLedger for a delta exits file written by hand",
+			fileRecoveriesLedger, cfg.Options.DeltaExitsFile, filepath.Join(cfg.Options.OutputDir, dirRecoveries))
 	}
 	var ledger, previous []RecoveryLedgerEntry
 	if err := loadJSON(ledgerDir, fileRecoveriesLedger, &ledger); err != nil {
@@ -348,15 +373,22 @@ func verifyRecoveryDepositCounts(
 		old[l.CaseHash] = true
 	}
 	var errs []error
+	entries := 0
 	for _, l := range ledger {
-		if l.DepositCount == nil || old[l.CaseHash] {
+		if old[l.CaseHash] {
+			continue
+		}
+		entries++
+		if l.DepositCount == nil {
+			errs = append(errs, fmt.Errorf("%s: the recoveries ledger (%s) has an entry of this delta without a "+
+				"deposit count", l.Source, ledgerDir))
 			continue
 		}
 		dc := *l.DepositCount
 		if dc < first || uint64(dc-first) >= uint64(len(leaves)) {
 			errs = append(errs, fmt.Errorf("%s: the recoveries ledger (%s) records deposit count %d for an exit of "+
 				"this delta, but the delta appends deposit counts %d..%d", l.Source, ledgerDir, dc, first,
-				uint64(first)+uint64(len(leaves))-1))
+				int64(first)+int64(len(leaves))-1))
 			continue
 		}
 		if err := ledgerEntryMatchesLeaf(l, leaves[dc-first]); err != nil {
@@ -364,7 +396,32 @@ func verifyRecoveryDepositCounts(
 				"recoveries ledger in %s)", l.Source, dc, err, ledgerDir))
 		}
 	}
+	if entries != len(leaves) {
+		errs = append(errs, fmt.Errorf("the delta appends %d exits but the recoveries ledger (%s) records %d for "+
+			"this delta: the delta exits file has exits the recoveries step did not write (or lacks some)",
+			len(leaves), ledgerDir, entries))
+	}
 	return errors.Join(errs...)
+}
+
+// isUnderDir reports whether path is dir or inside it (after making both absolute and resolving symlinks
+// where possible).
+func isUnderDir(path, dir string) bool {
+	abs := func(p string) string {
+		a, err := filepath.Abs(p)
+		if err != nil {
+			a = filepath.Clean(p)
+		}
+		if r, err := filepath.EvalSymlinks(a); err == nil {
+			return r
+		}
+		return a
+	}
+	rel, err := filepath.Rel(abs(dir), abs(path))
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
 
 // ledgerEntryMatchesLeaf compares a ledger entry with the leaf appended at its deposit count.

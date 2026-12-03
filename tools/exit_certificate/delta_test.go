@@ -509,7 +509,8 @@ func TestRunStepG2DeltaContinuesTree(t *testing.T) {
 	}
 
 	// First delta.
-	cfg1 := &Config{L2RPCURL: l2RPC, Options: Options{OutputDir: t.TempDir()}}
+	cfg1 := &Config{L2RPCURL: l2RPC,
+		Options: Options{OutputDir: t.TempDir(), AllowDeltaExitsWithoutLedger: true}}
 	cert1 := &agglayertypes.Certificate{BridgeExits: newExits()}
 	res1, err := RunStepG2Delta(ctx, cfg1, prev, cert1)
 	require.NoError(t, err)
@@ -545,7 +546,8 @@ func TestRunStepG2DeltaContinuesTree(t *testing.T) {
 	require.Equal(t, uint32(3), manifest.FirstDepositCount)
 	require.Equal(t, uint32(4), manifest.LastDepositCount)
 
-	cfg2 := &Config{L2RPCURL: l2RPC, Options: Options{OutputDir: t.TempDir()}}
+	cfg2 := &Config{L2RPCURL: l2RPC,
+		Options: Options{OutputDir: t.TempDir(), AllowDeltaExitsWithoutLedger: true}}
 	cert2 := &agglayertypes.Certificate{
 		BridgeExits: []*agglayertypes.BridgeExit{deltaExit(13, deltaToken, deltaRawMD1)},
 	}
@@ -587,7 +589,8 @@ func TestRunStepG2DeltaErrors(t *testing.T) {
 		require.NoError(t, err)
 		prev.Certificate.NewLocalExitRoot = common.HexToHash("0xbad")
 
-		cfg := &Config{L2RPCURL: l2RPC, Options: Options{OutputDir: t.TempDir()}}
+		cfg := &Config{L2RPCURL: l2RPC,
+			Options: Options{OutputDir: t.TempDir(), AllowDeltaExitsWithoutLedger: true}}
 		cert := &agglayertypes.Certificate{
 			BridgeExits: []*agglayertypes.BridgeExit{deltaExit(1, deltaToken, deltaRawMD1)},
 		}
@@ -602,7 +605,10 @@ func TestRunStepG2DeltaErrors(t *testing.T) {
 func TestRunStepG2DeltaDuplicateExits(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	cfg := func() *Config { return &Config{L2RPCURL: gasTokenStubURL(t), Options: Options{OutputDir: t.TempDir()}} }
+	cfg := func() *Config {
+		return &Config{L2RPCURL: gasTokenStubURL(t),
+			Options: Options{OutputDir: t.TempDir(), AllowDeltaExitsWithoutLedger: true}}
+	}
 
 	// The previous tree holds, at deposit count 2, a leaf identical to what deltaExit(7, ...) produces (an
 	// older L2 bridge: the previous certificate does not list it).
@@ -780,6 +786,12 @@ func TestDeltaConfigValidation(t *testing.T) {
 	// Without deltaMode the delta options would be silently ignored → rejected; exitAddress stays required.
 	_, err = load(t, `,"previousRun":"prev"`)
 	require.ErrorContains(t, err, "only valid with options.deltaMode=true")
+	_, err = load(t, `,"allowDeltaExitsWithoutLedger":true`)
+	require.ErrorContains(t, err, "only valid with options.deltaMode=true")
+	cfg, err = load(t, `,"deltaMode":true,"previousRun":"prev","deltaExitsFile":"exits.json",`+
+		`"allowDeltaExitsWithoutLedger":true`)
+	require.NoError(t, err)
+	require.True(t, cfg.Options.AllowDeltaExitsWithoutLedger)
 	_, err = load(t, ``)
 	require.ErrorContains(t, err, "exitAddress")
 }

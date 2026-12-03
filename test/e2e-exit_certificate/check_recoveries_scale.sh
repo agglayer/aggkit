@@ -606,12 +606,13 @@ run_delta_pipeline_live() {
     live_cfg="${base_dir}/$(basename "${DELTA_CONFIG%.json}")-scale-check.json"
     live_out="${WORK_DIR}/live-out"
     # The exits alone, without the ledger next to them: its deposit counts are the synthetic ones (0..n-1), not
-    # those of the live exit tree, so Step G2 must not cross-check them (it does not without a ledger).
+    # those of the live exit tree, so Step G2 must not cross-check them (options.allowDeltaExitsWithoutLedger).
     mkdir -p "${WORK_DIR}/live-exits"
     cp "${OUT1}/delta-exits.json" "${WORK_DIR}/live-exits/delta-exits.json"
     jq --arg prev "$prev_abs" --arg exits "${WORK_DIR}/live-exits/delta-exits.json" --arg out "$live_out" '
         .options.deltaMode = true | .options.previousRun = $prev | .options.deltaExitsFile = $exits
-        | .options.outputDir = $out | del(.options.recoveriesPath) | del(.options.archiveURI)' "$DELTA_CONFIG" > "$live_cfg"
+        | .options.outputDir = $out | .options.allowDeltaExitsWithoutLedger = true
+        | del(.options.recoveriesPath) | del(.options.archiveURI)' "$DELTA_CONFIG" > "$live_cfg"
 
     log_info "🌐 Live mode: the delta pipeline (CHECK → F → G2 → H → I → SIGN) with the ${OUTPUTS} exits, chained on ${prev_abs}"
     log="${WORK_DIR}/live-pipeline.log"

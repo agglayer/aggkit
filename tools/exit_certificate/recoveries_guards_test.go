@@ -306,13 +306,33 @@ func TestVerifyRecoveryDepositCounts(t *testing.T) {
 	err = verifyRecoveryDepositCounts(cfg, &previousRun{Dir: t.TempDir()}, 3, leavesOf(out.Exits[:1]))
 	require.ErrorContains(t, err, "records deposit count 4")
 
-	// entries of earlier deltas (in the previous run's ledger) are not this delta's.
+	// an exit appended to the delta exits file after --step recoveries: one leaf more than the ledger entries.
+	extra := *out.Exits[1]
+	extra.Amount = big.NewInt(7)
+	err = verifyRecoveryDepositCounts(cfg, &previousRun{Dir: t.TempDir()}, 3,
+		leavesOf([]*agglayertypes.BridgeExit{out.Exits[0], out.Exits[1], &extra}))
+	require.ErrorContains(t, err, "the delta appends 3 exits but the recoveries ledger")
+
+	// entries of earlier deltas (in the previous run's ledger) are not this delta's: a ledger whose cases are
+	// all in the previous run's ledger has no entry for the delta's leaves.
 	prevDir := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(prevDir, dirRecoveries), 0o755))
 	require.NoError(t, saveJSON(filepath.Join(prevDir, dirRecoveries), fileRecoveriesLedger, st.Ledger))
-	require.NoError(t, verifyRecoveryDepositCounts(cfg, &previousRun{Dir: prevDir}, 9, leavesOf(out.Exits[:1])))
+	err = verifyRecoveryDepositCounts(cfg, &previousRun{Dir: prevDir}, 9, leavesOf(out.Exits[:1]))
+	require.ErrorContains(t, err, "the delta appends 1 exits but the recoveries ledger")
+	require.ErrorContains(t, err, "records 0 for this delta")
 
-	// no ledger (a delta exits file written by hand): nothing to check.
-	require.NoError(t, verifyRecoveryDepositCounts(&Config{Options: Options{
-		DeltaExitsFile: filepath.Join(t.TempDir(), "x.json"), OutputDir: t.TempDir()}}, nil, 0, leavesOf(swapped)))
+	// options.deltaExitsFile inside options.previousRun (the previous delta's exits file) is refused.
+	require.NoError(t, writeRecoveriesOutput(filepath.Join(prevDir, dirRecoveries), st, out))
+	err = verifyRecoveryDepositCounts(&Config{Options: Options{
+		DeltaExitsFile: filepath.Join(prevDir, dirRecoveries, fileRecoveriesDelta), OutputDir: t.TempDir()}},
+		&previousRun{Dir: prevDir}, 9, leavesOf(out.Exits))
+	require.ErrorContains(t, err, "is inside options.previousRun")
+
+	// no ledger (a delta exits file written by hand): refused unless options.allowDeltaExitsWithoutLedger.
+	noLedger := &Config{Options: Options{DeltaExitsFile: filepath.Join(t.TempDir(), "x.json"), OutputDir: t.TempDir()}}
+	require.ErrorContains(t, verifyRecoveryDepositCounts(noLedger, nil, 0, leavesOf(swapped)),
+		"set options.allowDeltaExitsWithoutLedger")
+	noLedger.Options.AllowDeltaExitsWithoutLedger = true
+	require.NoError(t, verifyRecoveryDepositCounts(noLedger, nil, 0, leavesOf(swapped)))
 }
