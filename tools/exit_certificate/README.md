@@ -719,9 +719,12 @@ step:
   (`exit-certificate-signed.json`, or `exit-certificate-full.json` in delta mode);
 - takes the run prefix from that certificate's header (`network_id`, `height`), checked against `l2NetworkId`
   and against the height Step H wrote (`step-h-previous-local-exit-root.json`);
-- when `agglayerClient.grpc.url` is set, checks with the agglayer that the certificate of
-  `step-wait-result.json` is settled at that height and with that `new_local_exit_root` (a certificate file
-  rebuilt after the settlement is refused before anything is uploaded); without it, it only warns;
+- checks, offline, that the run is the one Step WAIT saw settle: the submitted certificate
+  (`exit-certificate-signed.json`, in both modes) must hash to the `certificateHash` of `step-wait-result.json`
+  (and of `step-submit-result.json` when present), and in delta mode `exit-certificate-full.json` must have the
+  same network, height and `new_local_exit_root`. Step WAIT is the step that checks the settlement with the
+  agglayer and on L1; Step UPLOAD only ties the files it archives to that result, so a certificate rebuilt
+  after the settlement is refused before anything is uploaded, with or without an agglayer configured;
 - uploads every file of `outputDir` except the claimer's L1 Info Tree DBs (`L1InfoTreeSync.sqlite`,
   `l1infotree_multidownloader.sqlite`), SQLite side files (`-wal`/`-shm`/`-journal`) and `archiveCacheDir` if
   it is inside `outputDir`. Each SQLite DB is checkpointed first, so its main file is complete (it fails if a

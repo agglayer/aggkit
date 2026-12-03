@@ -760,7 +760,7 @@ func runSingleStep(ctx context.Context, step string, cfg *Config) error {
 	case "pending_claims":
 		return runSinglePending(ctx, cfg, dir)
 	case stepUpload:
-		return runUpload(ctx, cfg, runarchive.Open, newAgglayerClient)
+		return runUpload(ctx, cfg, runarchive.Open)
 	default:
 		return fmt.Errorf(
 			"unknown step: %s (use check, 0, a, b, b1, b2, b3, c, d, e, f, g, g1, g2, h, i, sign, submit, wait, "+

@@ -82,8 +82,12 @@ func writePreviousRunLeaves(
 		NetworkID: deltaTestNetworkID, Height: 3, NewLocalExitRoot: root, BridgeExits: exits,
 	}
 	require.NoError(t, saveJSON(dir, certFile, cert))
+	if certFile != fileSignedCertificate {
+		// The submitted certificate of the run (--step upload ties it to the wait result).
+		require.NoError(t, saveJSON(dir, fileSignedCertificate, cert))
+	}
 	require.NoError(t, saveJSON(dir, fileStepWaitResult, &StepWaitResult{
-		CertificateHash: common.HexToHash("0x99"), FinalStatus: agglayertypes.Settled,
+		CertificateHash: cert.CertificateID(), FinalStatus: agglayertypes.Settled,
 	}))
 	return dir, root
 }

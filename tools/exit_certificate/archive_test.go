@@ -113,7 +113,7 @@ func TestArchiveRoundTrip(t *testing.T) {
 	upCfg := &Config{L2NetworkID: deltaTestNetworkID, Options: Options{
 		OutputDir: dir, ArchiveURI: testArchiveURI, ArchiveCacheDir: t.TempDir(),
 	}}
-	require.NoError(t, runUpload(context.Background(), upCfg, open, nil))
+	require.NoError(t, runUpload(context.Background(), upCfg, open))
 
 	// The run goes to <base>/<network>/<height>: the certificate's network 7 and height 3.
 	loc, err := runarchive.ParseURI(testRunURI)
@@ -134,11 +134,13 @@ func TestArchiveRoundTrip(t *testing.T) {
 	require.Equal(t, runarchive.CompressionZstd, m.Compression)
 	_, ok = objs.Get(loc.ObjectName(fileStepGLiteDB + ".zst"))
 	require.True(t, ok, "files are stored compressed")
-	require.Equal(t, "0x0000000000000000000000000000000000000000000000000000000000000099", m.Info["certificateHash"])
+	var cert agglayertypes.Certificate
+	require.NoError(t, loadJSON(dir, fileSignedCertificate, &cert))
+	require.Equal(t, cert.CertificateID().Hex(), m.Info["certificateHash"], "the settled certificate's id")
 	require.FileExists(t, filepath.Join(dir, runarchive.ManifestFile), "local copy of the archived manifest")
 
 	// Uploading the same output dir again is a no-op (the local manifest copy is not part of the run).
-	require.NoError(t, runUpload(context.Background(), upCfg, open, nil))
+	require.NoError(t, runUpload(context.Background(), upCfg, open))
 
 	cache := t.TempDir()
 	deltaCfg := &Config{Options: Options{
@@ -166,24 +168,24 @@ func TestRunUploadRequiresSettledRun(t *testing.T) {
 	t.Parallel()
 	open := archivetest.Opener(t, &archivetest.Objects{})
 
-	err := runUpload(context.Background(), &Config{Options: Options{OutputDir: t.TempDir()}}, open, nil)
+	err := runUpload(context.Background(), &Config{Options: Options{OutputDir: t.TempDir()}}, open)
 	require.ErrorContains(t, err, "requires options.archiveURI")
 
 	dir := t.TempDir()
 	cfg := &Config{L2NetworkID: deltaTestNetworkID, Options: Options{OutputDir: dir, ArchiveURI: testArchiveURI}}
-	err = runUpload(context.Background(), cfg, open, nil)
+	err = runUpload(context.Background(), cfg, open)
 	require.ErrorContains(t, err, "archives a settled run only")
 
 	require.NoError(t, saveJSON(dir, fileStepWaitResult, &StepWaitResult{FinalStatus: agglayertypes.InError}))
-	err = runUpload(context.Background(), cfg, open, nil)
+	err = runUpload(context.Background(), cfg, open)
 	require.ErrorContains(t, err, "archives a settled run only")
 
 	require.NoError(t, saveJSON(dir, fileStepWaitResult, &StepWaitResult{FinalStatus: agglayertypes.Settled}))
-	err = runUpload(context.Background(), cfg, open, nil)
+	err = runUpload(context.Background(), cfg, open)
 	require.ErrorContains(t, err, fileSignedCertificate+" not found")
 
 	cfg.Options.DeltaMode = true
-	err = runUpload(context.Background(), cfg, open, nil)
+	err = runUpload(context.Background(), cfg, open)
 	require.ErrorContains(t, err, fileFullCertificate+" not found")
 }
 
@@ -195,13 +197,13 @@ func TestRunUploadRefusesAnotherRunAtTheSameHeight(t *testing.T) {
 	require.NoError(t, runUpload(context.Background(),
 		&Config{L2NetworkID: deltaTestNetworkID, Options: Options{
 			OutputDir: first, ArchiveURI: testArchiveURI, ArchiveCacheDir: t.TempDir(),
-		}}, open, nil))
+		}}, open))
 
 	second, _ := writePreviousRun(t, fileSignedCertificate, 5, nil)
 	// Same network and height (3): the write-once bucket holds one run per certificate height.
 	err := runUpload(context.Background(), &Config{L2NetworkID: deltaTestNetworkID, Options: Options{
 		OutputDir: second, ArchiveURI: testArchiveURI, ArchiveCacheDir: t.TempDir(),
-	}}, open, nil)
+	}}, open)
 	require.ErrorIs(t, err, runarchive.ErrRunExists)
 }
 

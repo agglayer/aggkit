@@ -10,7 +10,6 @@ import (
 	"github.com/agglayer/aggkit/agglayer"
 	"github.com/agglayer/aggkit/agglayer/mocks"
 	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
-	aggkitgrpc "github.com/agglayer/aggkit/grpc"
 	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive"
 	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive/archivetest"
 	"github.com/ethereum/go-ethereum/common"
@@ -28,10 +27,13 @@ func archivePreviousRun(t *testing.T, objs *archivetest.Objects, height uint64) 
 	require.NoError(t, loadJSON(dir, fileSignedCertificate, &cert))
 	cert.Height = height
 	require.NoError(t, saveJSON(dir, fileSignedCertificate, &cert))
+	require.NoError(t, saveJSON(dir, fileStepWaitResult, &StepWaitResult{
+		CertificateHash: cert.CertificateID(), FinalStatus: agglayertypes.Settled,
+	}))
 	cfg := &Config{L2NetworkID: deltaTestNetworkID, Options: Options{
 		OutputDir: dir, ArchiveURI: testArchiveURI, ArchiveCacheDir: t.TempDir(),
 	}}
-	require.NoError(t, runUpload(context.Background(), cfg, archivetest.Opener(t, objs), nil))
+	require.NoError(t, runUpload(context.Background(), cfg, archivetest.Opener(t, objs)))
 	base, err := runarchive.ParseURI(testArchiveURI)
 	require.NoError(t, err)
 	return base.Run(deltaTestNetworkID, height), root
@@ -280,42 +282,71 @@ func TestLastSettledHeight(t *testing.T) {
 	require.ErrorContains(t, err, "unavailable")
 }
 
-// TestRunUploadChecksTheAgglayerHeader: with an agglayer configured, --step upload archives the run only when
-// the agglayer's header of step-wait-result.json's certificate is settled at the certificate file's height
-// and new_local_exit_root (a certificate rebuilt after the settlement is refused before anything is written).
-func TestRunUploadChecksTheAgglayerHeader(t *testing.T) {
+// TestRunUploadChecksTheWaitResult: --step upload archives the run only when the submitted certificate is the
+// one step WAIT saw settle (its CertificateID is step-wait-result.json's certificate hash, and
+// step-submit-result.json's when present) and, in delta mode, the archived full certificate is the same run.
+// Offline: no agglayer. A certificate rebuilt after the settlement is refused before anything is written.
+func TestRunUploadChecksTheWaitResult(t *testing.T) {
 	t.Parallel()
-	dir, root := writePreviousRun(t, fileSignedCertificate, 3, nil)
-	var cert agglayertypes.Certificate
-	require.NoError(t, loadJSON(dir, fileSignedCertificate, &cert))
-	certHash := common.HexToHash("0x99") // writePreviousRun's step-wait-result.json
-	opener := func(h *agglayertypes.CertificateHeader) agglayerClientOpener {
-		return func(*Config) (agglayer.AgglayerClientInterface, error) {
-			client := mocks.NewAgglayerClientMock(t)
-			client.EXPECT().GetCertificateHeader(mock.Anything, certHash).Return(h, nil)
-			return client, nil
+	newRun := func(t *testing.T, delta bool) (*Config, *agglayertypes.Certificate) {
+		t.Helper()
+		certFile := fileSignedCertificate
+		if delta {
+			certFile = fileFullCertificate
 		}
+		dir, _ := writePreviousRun(t, certFile, 3, nil)
+		var cert agglayertypes.Certificate
+		require.NoError(t, loadJSON(dir, fileSignedCertificate, &cert))
+		return &Config{L2NetworkID: deltaTestNetworkID, Options: Options{
+			OutputDir: dir, ArchiveURI: testArchiveURI, ArchiveCacheDir: t.TempDir(), DeltaMode: delta,
+		}}, &cert
 	}
-	settled := func(height uint64, ler common.Hash) *agglayertypes.CertificateHeader {
-		return &agglayertypes.CertificateHeader{NetworkID: deltaTestNetworkID, Height: height, CertificateID: certHash,
-			NewLocalExitRoot: ler, Status: agglayertypes.Settled}
+	upload := func(t *testing.T, cfg *Config) (*archivetest.Objects, error) {
+		t.Helper()
+		objs := &archivetest.Objects{}
+		return objs, runUpload(context.Background(), cfg, archivetest.Opener(t, objs))
 	}
-	objs := &archivetest.Objects{}
-	cfg := &Config{L2NetworkID: deltaTestNetworkID, Options: Options{
-		OutputDir: dir, ArchiveURI: testArchiveURI, ArchiveCacheDir: t.TempDir(),
-		AgglayerClient: agglayer.ClientConfig{GRPC: &aggkitgrpc.ClientConfig{URL: "agglayer:4443"}},
-	}}
 
-	err := runUpload(context.Background(), cfg, archivetest.Opener(t, objs), opener(settled(cert.Height+1, root)))
-	require.ErrorContains(t, err, "was it rebuilt after the settlement?")
-	err = runUpload(context.Background(), cfg, archivetest.Opener(t, objs), opener(settled(cert.Height, common.Hash{1})))
-	require.ErrorContains(t, err, "was it rebuilt after the settlement?")
-	pending := settled(cert.Height, root)
-	pending.Status = agglayertypes.Pending
-	err = runUpload(context.Background(), cfg, archivetest.Opener(t, objs), opener(pending))
-	require.ErrorContains(t, err, "status Pending")
-	require.Empty(t, objs.Creates, "nothing archived")
+	t.Run("the settled certificate is archived", func(t *testing.T) {
+		t.Parallel()
+		for _, delta := range []bool{false, true} {
+			cfg, cert := newRun(t, delta)
+			require.NoError(t, saveJSON(cfg.Options.OutputDir, fileStepSubmitResult,
+				&StepSubmitResult{CertificateHash: cert.CertificateID()}))
+			objs, err := upload(t, cfg)
+			require.NoError(t, err, "delta=%v", delta)
+			require.NotEmpty(t, objs.Creates)
+		}
+	})
 
-	require.NoError(t, runUpload(context.Background(), cfg, archivetest.Opener(t, objs), opener(settled(cert.Height, root))))
-	require.NotEmpty(t, objs.Creates)
+	t.Run("a certificate rebuilt after the settlement is refused", func(t *testing.T) {
+		t.Parallel()
+		cfg, cert := newRun(t, false)
+		cert.Height++ // h/i/sign re-run: another certificate in the same output dir
+		require.NoError(t, saveJSON(cfg.Options.OutputDir, fileSignedCertificate, cert))
+		objs, err := upload(t, cfg)
+		require.ErrorContains(t, err, "was it rebuilt after the settlement?")
+		require.Empty(t, objs.Creates, "nothing archived")
+	})
+
+	t.Run("the submit result must name the settled certificate", func(t *testing.T) {
+		t.Parallel()
+		cfg, _ := newRun(t, false)
+		require.NoError(t, saveJSON(cfg.Options.OutputDir, fileStepSubmitResult,
+			&StepSubmitResult{CertificateHash: common.HexToHash("0x99")}))
+		objs, err := upload(t, cfg)
+		require.ErrorContains(t, err, "submitted certificate")
+		require.Empty(t, objs.Creates)
+	})
+
+	t.Run("delta: the full certificate must be the run of the signed one", func(t *testing.T) {
+		t.Parallel()
+		cfg, cert := newRun(t, true)
+		full := *cert
+		full.NewLocalExitRoot = common.Hash{1}
+		require.NoError(t, saveJSON(cfg.Options.OutputDir, fileFullCertificate, &full))
+		objs, err := upload(t, cfg)
+		require.ErrorContains(t, err, "is not the run of the settled")
+		require.Empty(t, objs.Creates)
+	})
 }

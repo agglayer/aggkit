@@ -95,7 +95,7 @@ func TestUploadArchivesMetaFiles(t *testing.T) {
 		OutputDir: dir, ArchiveURI: testArchiveURI, ArchiveCacheDir: t.TempDir(),
 		ArchiveMetaFiles: []string{notes, kit},
 	}}
-	require.NoError(t, runUpload(context.Background(), upCfg, open, nil))
+	require.NoError(t, runUpload(context.Background(), upCfg, open))
 	require.FileExists(t, filepath.Join(dir, dirMetaFiles, "notes.md"), "copied, uncompressed, by the upload")
 
 	loc, err := runarchive.ParseURI(testRunURI)
@@ -112,7 +112,7 @@ func TestUploadArchivesMetaFiles(t *testing.T) {
 
 	// Once archived, a changed meta file is not copied again: the re-run stays a no-op.
 	require.NoError(t, os.WriteFile(notes, []byte("# changed after upload"), 0o600))
-	require.NoError(t, runUpload(context.Background(), upCfg, open, nil))
+	require.NoError(t, runUpload(context.Background(), upCfg, open))
 	data, err := os.ReadFile(filepath.Join(dir, dirMetaFiles, "notes.md"))
 	require.NoError(t, err)
 	require.Equal(t, "# run notes", string(data))
