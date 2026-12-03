@@ -283,12 +283,18 @@ func fetchVerified(ctx context.Context, store ObjectStore, name, tmp string, ent
 	}
 	defer dec.Close()
 	sha := sha256.New()
-	size, err := io.Copy(io.MultiWriter(f, sha), dec)
+	// Never write more than the manifest's size (+1 to detect a longer file): a corrupt or tampered object
+	// cannot fill the disk before the checks below.
+	size, err := io.Copy(io.MultiWriter(f, sha), io.LimitReader(dec, entry.Size+1))
 	if err != nil {
 		return fmt.Errorf("decompress %s: %w: %w", name, ErrChecksumMismatch, err)
 	}
-	// Count any bytes the decoder did not need, so the object checksum covers the whole object.
-	if _, err := io.Copy(io.Discard, compressed); err != nil {
+	if size > entry.Size {
+		return fmt.Errorf("%s: decompresses to more than the %d bytes the manifest says: %w", name, entry.Size,
+			ErrChecksumMismatch)
+	}
+	// Count any bytes the decoder did not need, so the object checksum covers the whole object (bounded too).
+	if _, err := io.Copy(io.Discard, io.LimitReader(compressed, entry.ObjectSize+1)); err != nil {
 		return fmt.Errorf("download %s: %w", name, err)
 	}
 	if objSize.n != entry.ObjectSize || objCRC.Sum32() != entry.ObjectCRC32C {

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive/archivetest"
 	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive/mocks"
 	"github.com/klauspost/compress/zstd"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -170,6 +172,51 @@ func TestUploadConflict(t *testing.T) {
 	require.NotContains(t, objs.Data, testLoc.ObjectName(runarchive.ManifestFile))
 }
 
+// A file that changes between hashing it for the manifest and compressing it is not uploaded: its object
+// would carry a source-sha256 that does not match its content.
+func TestUploadFileChangedWhileArchiving(t *testing.T) {
+	dir := runDir(t)
+	changing := testLoc.ObjectName("exit-certificate-signed.json.zst")
+	store := mocks.NewObjectStore(t)
+	store.EXPECT().NewReader(mock.Anything, mock.Anything).Return(nil, runarchive.ErrObjectNotExist).Maybe()
+	store.EXPECT().Attrs(mock.Anything, mock.Anything).RunAndReturn(
+		func(_ context.Context, name string) (runarchive.ObjectAttrs, error) {
+			if name == changing { // after hashFile, right before compressToTemp
+				writeFile(t, dir, "exit-certificate-signed.json", `{"height":2}`)
+			}
+			return runarchive.ObjectAttrs{}, runarchive.ErrObjectNotExist
+		})
+	var created []string
+	store.EXPECT().Create(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).RunAndReturn(
+		func(_ context.Context, name string, _ io.Reader, _ uint32, _ map[string]string) error {
+			created = append(created, name)
+			return nil
+		}).Maybe()
+	_, err := upload(t, store, dir)
+	require.ErrorIs(t, err, runarchive.ErrFileChanged)
+	require.NotContains(t, created, changing)
+	require.NotContains(t, created, testLoc.ObjectName(runarchive.ManifestFile))
+}
+
+// The manifest's Create reports the object exists but it cannot be read back: an error, never a nil result.
+func TestUploadManifestExistsButUnreadable(t *testing.T) {
+	dir := runDir(t)
+	manifest := testLoc.ObjectName(runarchive.ManifestFile)
+	store := mocks.NewObjectStore(t)
+	store.EXPECT().NewReader(mock.Anything, mock.Anything).Return(nil, runarchive.ErrObjectNotExist)
+	store.EXPECT().Attrs(mock.Anything, mock.Anything).Return(runarchive.ObjectAttrs{}, runarchive.ErrObjectNotExist)
+	store.EXPECT().Create(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).RunAndReturn(
+		func(_ context.Context, name string, _ io.Reader, _ uint32, _ map[string]string) error {
+			if name == manifest {
+				return runarchive.ErrObjectExists
+			}
+			return nil
+		})
+	res, err := upload(t, store, dir)
+	require.Nil(t, res)
+	require.ErrorContains(t, err, "cannot be read back")
+}
+
 func TestUploadRejectsUnsafePath(t *testing.T) {
 	_, err := runarchive.Upload(context.Background(), mocks.NewObjectStore(t), testLoc, t.TempDir(),
 		[]string{"../escape"}, 1, nil, t.TempDir())
@@ -250,6 +297,19 @@ func TestDownloadChecksumMismatch(t *testing.T) {
 	dest := t.TempDir()
 	_, err := runarchive.Download(context.Background(), newStore(t, objs), testLoc, dest, nil)
 	require.ErrorIs(t, err, runarchive.ErrChecksumMismatch)
+	require.NoFileExists(t, filepath.Join(dest, "step-g-l2bridgesyncerlite.sqlite"))
+	require.NoFileExists(t, filepath.Join(dest, "step-g-l2bridgesyncerlite.sqlite.partial"))
+}
+
+// An object that decompresses to more than the manifest's size is refused without writing past that size.
+func TestDownloadOversizedObject(t *testing.T) {
+	objs := archived(t)
+	big := strings.Repeat("x", 1<<20)
+	objs.Data[testLoc.ObjectName("step-g-l2bridgesyncerlite.sqlite.zst")] = zstdBytes(t, []byte(big))
+	dest := t.TempDir()
+	_, err := runarchive.Download(context.Background(), newStore(t, objs), testLoc, dest, nil)
+	require.ErrorIs(t, err, runarchive.ErrChecksumMismatch)
+	require.ErrorContains(t, err, "decompresses to more than the 14 bytes")
 	require.NoFileExists(t, filepath.Join(dest, "step-g-l2bridgesyncerlite.sqlite"))
 	require.NoFileExists(t, filepath.Join(dest, "step-g-l2bridgesyncerlite.sqlite.partial"))
 }

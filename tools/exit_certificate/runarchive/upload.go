@@ -3,6 +3,8 @@ package runarchive
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"hash/crc32"
@@ -22,6 +24,9 @@ var (
 	ErrRunExists = errors.New("the archive prefix already holds a different run")
 	// ErrObjectConflict is returned by Upload when an object of the run already exists with other content.
 	ErrObjectConflict = errors.New("an archived object differs from the local file")
+	// ErrFileChanged is returned by Upload when a file changed between hashing it for the manifest and
+	// compressing it for upload: nothing is created for it.
+	ErrFileChanged = errors.New("a file of the run changed while it was being archived")
 )
 
 // partialSuffix is the suffix of a file being downloaded.
@@ -158,7 +163,11 @@ func Upload(
 	err = store.Create(ctx, loc.ObjectName(ManifestFile), bytes.NewReader(data), checksum(data), nil)
 	if err != nil {
 		if errors.Is(err, ErrObjectExists) { // another upload completed meanwhile: accept it only if identical
-			return checkExistingRun(ctx, store, loc, manifest)
+			done, cErr := checkExistingRun(ctx, store, loc, manifest)
+			if done == nil && cErr == nil {
+				return nil, fmt.Errorf("upload %s: the store reports it exists but it cannot be read back", ManifestFile)
+			}
+			return done, cErr
 		}
 		return nil, fmt.Errorf("upload %s: %w", ManifestFile, err)
 	}
@@ -195,11 +204,17 @@ func uploadFile(
 	}
 
 	log.Infof("archive: compressing %s (%d bytes)", entry.Path, entry.Size)
-	tmp, size, crc, err := compressToTemp(filepath.Join(dir, filepath.FromSlash(entry.Path)), tmpDir)
+	tmp, size, crc, src, err := compressToTemp(filepath.Join(dir, filepath.FromSlash(entry.Path)), tmpDir)
 	if err != nil {
 		return false, fmt.Errorf("compress %s: %w", entry.Path, err)
 	}
 	defer os.Remove(tmp)
+	// The object is labelled with the sha256 hashed for the manifest: what was compressed must be that file.
+	if src.sha256 != entry.SHA256 || src.size != entry.Size {
+		return false, fmt.Errorf("%s: compressed %d bytes with sha256 %s, but the manifest has %d bytes with "+
+			"sha256 %s (is something still writing it?): %w", entry.Path, src.size, src.sha256, entry.Size,
+			entry.SHA256, ErrFileChanged)
+	}
 	f, err := os.Open(tmp)
 	if err != nil {
 		return false, fmt.Errorf("open %s: %w", tmp, err)
@@ -244,22 +259,29 @@ func matchExisting(ctx context.Context, store ObjectStore, name string, entry *F
 	return true, nil
 }
 
+// sourceDigest is the SHA-256 (hex) and size of the bytes compressToTemp read from the source file.
+type sourceDigest struct {
+	sha256 string
+	size   int64
+}
+
 // compressToTemp compresses the file at src with zstd into a new temp file in tmpDir and returns its path,
-// size and CRC32C. The checksum must be known before the upload starts: the store checks it.
-func compressToTemp(src, tmpDir string) (string, int64, uint32, error) {
+// size and CRC32C, and the digest of the source bytes it compressed (to check them against the manifest). The
+// checksum must be known before the upload starts: the store checks it.
+func compressToTemp(src, tmpDir string) (string, int64, uint32, sourceDigest, error) {
 	in, err := os.Open(src)
 	if err != nil {
-		return "", 0, 0, err
+		return "", 0, 0, sourceDigest{}, err
 	}
 	defer in.Close()
 	out, err := os.CreateTemp(tmpDir, "archive-*"+objectSuffix)
 	if err != nil {
-		return "", 0, 0, err
+		return "", 0, 0, sourceDigest{}, err
 	}
-	fail := func(err error) (string, int64, uint32, error) {
+	fail := func(err error) (string, int64, uint32, sourceDigest, error) {
 		_ = out.Close()
 		_ = os.Remove(out.Name())
-		return "", 0, 0, err
+		return "", 0, 0, sourceDigest{}, err
 	}
 	crc := crc32.New(crc32cTable)
 	counter := &countingWriter{}
@@ -267,7 +289,9 @@ func compressToTemp(src, tmpDir string) (string, int64, uint32, error) {
 	if err != nil {
 		return fail(err)
 	}
-	if _, err := io.Copy(enc, in); err != nil {
+	srcSHA := sha256.New()
+	read, err := io.Copy(enc, io.TeeReader(in, srcSHA))
+	if err != nil {
 		_ = enc.Close()
 		return fail(err)
 	}
@@ -277,7 +301,7 @@ func compressToTemp(src, tmpDir string) (string, int64, uint32, error) {
 	if err := out.Close(); err != nil {
 		return fail(err)
 	}
-	return out.Name(), counter.n, crc.Sum32(), nil
+	return out.Name(), counter.n, crc.Sum32(), sourceDigest{hex.EncodeToString(srcSHA.Sum(nil)), read}, nil
 }
 
 // readManifest reads and validates the manifest of loc, returning it with its raw bytes.
