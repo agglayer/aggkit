@@ -110,12 +110,13 @@ jobs:
       # The delta recoveries are real zkevm-proof-of-ownership-kit submissions (prepare-submission.sh, then
       # verify.sh on the latest state, which certificate-to-move.sh builds for the first certificate). Pinned to
       # a commit (bump it deliberately when the kit changes): the head of kit PR #7 (feat/certificate-to-move,
-      # stacked on #8 verify.sh and #6 recovery.json version 1) until they reach the kit's main.
+      # stacked on #8 verify.sh and #6 recovery.json version 1) until they reach the kit's main: re-pin to the
+      # kit's main once #6, #8 and #7 are merged (pre-merge step of this PR).
       - name: Checkout zkevm-proof-of-ownership-kit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           repository: agglayer/zkevm-proof-of-ownership-kit
-          ref: e18a7c45003bccb72223a24e679ef55a5c88da5f
+          ref: 7b1af79cb6b1a7a47fb5e0983c19bdf45766c1a3
           path: zkevm-proof-of-ownership-kit
           persist-credentials: false
 
