@@ -85,6 +85,10 @@ type followEnv struct {
 	l1   *followL1
 	// gers holds the settlement GER of each archived run, by the height in its certificate.
 	gers map[uint64]common.Hash
+	// pending is the number of leading leaves of each run that are not in its certificate (pre-certificate
+	// bridges); writePending makes the next archived run carry them in step-pending-l2-bridges.json.
+	pending      int
+	writePending bool
 }
 
 func newFollowEnv(t *testing.T) *followEnv {
@@ -132,8 +136,19 @@ func (e *followEnv) archiveAt(prefixHeight, certHeight uint64) runarchive.Locati
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), raw, 0o600))
 	}
 	writeJSON(fullCertificateFile, &agglayertypes.Certificate{
-		NetworkID: followNetworkID, Height: certHeight, NewLocalExitRoot: root, BridgeExits: exits,
+		NetworkID: followNetworkID, Height: certHeight, NewLocalExitRoot: root, BridgeExits: exits[e.pending:],
 	})
+	if e.writePending {
+		pending := make([]exitcertificate.PendingBridge, 0, e.pending)
+		for _, l := range leaves[:e.pending] {
+			pending = append(pending, exitcertificate.PendingBridge{
+				DepositCount: l.DepositCount, BlockNumber: l.BlockNum, LeafType: l.LeafType,
+				OriginNetwork: l.OriginNetwork, OriginAddress: l.OriginAddress, DestinationNetwork: l.DestinationNetwork,
+				DestinationAddress: l.DestinationAddress, Amount: l.Amount, Metadata: l.Metadata,
+			})
+		}
+		writeJSON(exitcertificate.FileStepPendingBridges, pending)
+	}
 	update := &exitcertificate.L1InfoTreeUpdate{
 		MainnetExitRoot: common.HexToHash("0x1111"), RollupExitRoot: common.BigToHash(big.NewInt(int64(1000 + certHeight))),
 	}
@@ -342,6 +357,27 @@ func TestFollowSwitchesToNextRun(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A run archived without step-pending-l2-bridges.json (a delta run never has one) keeps serving the pending
+// pre-certificate bridges of the run it replaces, and /health says where they come from.
+func TestFollowCarriesPendingBridges(t *testing.T) {
+	t.Parallel()
+	e := newFollowEnv(t)
+	e.pending, e.writePending = 2, true
+	e.archive(4)
+	c := e.start(4, nil)
+	c.requireServing(t, 4) // 3 certificate exits + 2 pending bridges
+	require.Nil(t, c.health(t).Run.PendingBridgesFromHeight)
+
+	e.writePending = false
+	e.archive(5)
+	e.archive(6)
+	require.Equal(t, 2, c.follow.CheckPending(context.Background()))
+	c.requireServing(t, 6) // still the 2 pending bridges, verified against the run of height 6
+	from := c.health(t).Run.PendingBridgesFromHeight
+	require.NotNil(t, from)
+	require.Equal(t, uint64(4), *from)
 }
 
 func TestFollowAppliesPendingRunsInOrder(t *testing.T) {
@@ -625,6 +661,20 @@ func TestRunSlotRetiresOnlyWhenUnused(t *testing.T) {
 	old.retire() // idempotent
 	slot.close()
 	require.True(t, next.retired)
+
+	// After close a late request gets the retired run at once (no busy wait for a replacement).
+	acquired := make(chan *servedRun)
+	go func() {
+		run, release := slot.acquire()
+		release()
+		acquired <- run
+	}()
+	select {
+	case run := <-acquired:
+		require.Same(t, next, run)
+	case <-time.After(5 * time.Second):
+		t.Fatal("acquire after close did not return")
+	}
 }
 
 func TestStartupUnsupportedRunFailsFast(t *testing.T) {

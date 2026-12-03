@@ -172,3 +172,23 @@ func TestL1InfoTreeStartSyncFails(t *testing.T) {
 	_, err = tt.attempt(common.HexToHash("0x1"))
 	require.ErrorContains(t, err, "opening read-only L1 info tree")
 }
+
+// stopSync waits for the goroutines of the cancelled sync, so the next sync never runs next to the old one.
+func TestL1InfoTreeStopSyncWaitsForGoroutines(t *testing.T) {
+	t.Parallel()
+	tree := newL1InfoTree(context.Background(), L1SyncConfig{}, "l1.sqlite", log.GetDefaultLogger())
+	ctx, cancel := context.WithCancel(context.Background())
+	finished := make(chan struct{})
+	var stoppedAt time.Time
+	go func() {
+		<-ctx.Done()
+		time.Sleep(20 * time.Millisecond) // winding down
+		stoppedAt = time.Now()
+		close(finished)
+	}()
+	tree.sync = &l1SyncSession{cancel: cancel, done: make(chan struct{}), finished: finished}
+	tree.stopSync()
+	returnedAt := time.Now()
+	require.Nil(t, tree.sync)
+	require.False(t, returnedAt.Before(stoppedAt), "stopSync returned before the sync goroutines")
+}

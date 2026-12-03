@@ -89,7 +89,13 @@ type l1SyncSession struct {
 	cancel context.CancelFunc
 	// done is closed when the sync stopped, by cancel or on its own.
 	done chan struct{}
+	// finished, when set, is closed once every goroutine of the sync has returned; stopSync waits for it, so a
+	// new sync never starts on the same DBs while the old one is still winding down.
+	finished chan struct{}
 }
+
+// l1SyncStopTimeout bounds how long stopSync waits for the goroutines of a cancelled sync.
+const l1SyncStopTimeout = 30 * time.Second
 
 // stopped reports whether the sync is no longer running.
 func (s *l1SyncSession) stopped() bool {
@@ -180,6 +186,13 @@ func (t *l1InfoTree) stopSync() {
 		return
 	}
 	t.sync.cancel()
+	if t.sync.finished != nil {
+		select {
+		case <-t.sync.finished:
+		case <-time.After(l1SyncStopTimeout):
+			t.logger.Warnf("the L1 info tree sync did not stop within %s after being cancelled", l1SyncStopTimeout)
+		}
+	}
 	t.sync = nil
 }
 
@@ -248,14 +261,24 @@ func (t *l1InfoTree) startL1Sync(ctx context.Context) (*l1SyncSession, error) {
 	// Run the syncer under a child context: cancelling it stops the sync goroutines without closing
 	// the DB.
 	syncCtx, cancelSync := context.WithCancel(ctx)
-	session := &l1SyncSession{cancel: cancelSync, done: make(chan struct{})}
+	session := &l1SyncSession{cancel: cancelSync, done: make(chan struct{}), finished: make(chan struct{})}
+	var wg sync.WaitGroup
+	wg.Add(2) //nolint:mnd // the multidownloader and the syncer
 	go func() {
+		defer wg.Done()
 		defer close(session.done)
 		if startErr := l1MultiDownloader.Start(syncCtx); startErr != nil && syncCtx.Err() == nil {
 			logger.Errorf("L1 multidownloader stopped: %v", startErr)
 		}
 	}()
-	go syncer.Start(syncCtx)
+	go func() {
+		defer wg.Done()
+		syncer.Start(syncCtx)
+	}()
+	go func() {
+		wg.Wait()
+		close(session.finished)
+	}()
 	return session, nil
 }
 

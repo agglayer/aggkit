@@ -85,7 +85,17 @@ func run(c *cli.Context, logger *log.Logger) error {
 			return err
 		}
 		server.follow = follow
-		go follow.Run(ctx)
+		// The follower is stopped and joined before the run it may be swapping is closed (deferred above).
+		followCtx, stopFollow := context.WithCancel(ctx)
+		followDone := make(chan struct{})
+		go func() {
+			defer close(followDone)
+			follow.Run(followCtx)
+		}()
+		defer func() {
+			stopFollow()
+			<-followDone
+		}()
 	}
 
 	if err := server.Start(ctx); err != nil {

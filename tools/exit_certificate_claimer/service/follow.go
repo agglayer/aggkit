@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/agglayer/aggkit/log"
+	exitcertificate "github.com/agglayer/aggkit/tools/exit_certificate"
 	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive"
 )
 
@@ -42,6 +43,8 @@ func newRunSlot(run *servedRun) *runSlot {
 }
 
 // acquire returns the run being served and the function that releases it, to call when the request ends.
+// After close (shutdown) the retired run stays in the slot: a request still arriving then gets it as is (its
+// resources released, so it fails) instead of waiting for a replacement that never comes.
 func (s *runSlot) acquire() (*servedRun, func()) {
 	for {
 		run := s.cur.Load()
@@ -49,7 +52,11 @@ func (s *runSlot) acquire() (*servedRun, func()) {
 		if !run.retired {
 			return run, run.mu.RUnlock
 		}
-		run.mu.RUnlock() // replaced between Load and RLock: take the new one
+		run.mu.RUnlock()
+		if s.cur.Load() == run { // retired and not replaced: the slot is closed
+			return run, func() {}
+		}
+		// replaced between Load and RLock: take the new one
 	}
 }
 
@@ -268,6 +275,10 @@ func (f *follower) tryRun(ctx context.Context, loc runarchive.Location, height u
 		next.retire()
 		return FollowResultLoadFailed, err
 	}
+	if err := f.carryPendingBridges(next, height); err != nil {
+		next.retire()
+		return FollowResultLoadFailed, err
+	}
 
 	old := f.server.runs.swap(next)
 	f.setServedHeight(height)
@@ -290,6 +301,47 @@ func (f *follower) checkNextRun(next *servedRun, height uint64) error {
 	if cert.Height != height {
 		return fmt.Errorf("the certificate of the run has height %d, its prefix says %d", cert.Height, height)
 	}
+	return nil
+}
+
+// carryPendingBridges keeps serving the pending pre-certificate bridges when the next run was archived
+// without step-pending-l2-bridges.json (a delta run never has one; pending_claims is a standalone step of
+// the full pipeline that must run before upload):
+// the served run's list, filtered to the deposit counts before the next certificate's exits, goes to the
+// next run, and /health says where it comes from (RunInfo.PendingBridgesFromHeight). Each one is still
+// verified against the next run's local exit tree when a claim is built (verifyPending).
+func (f *follower) carryPendingBridges(next *servedRun, height uint64) error {
+	if next.files == nil || next.files.PendingBridges != "" {
+		return nil
+	}
+	cur := f.server.runs.current()
+	if len(cur.claimer.pending) == 0 {
+		return nil
+	}
+	first, err := next.claimer.certificateFirstDepositCount()
+	if err != nil {
+		return err
+	}
+	carried := make([]exitcertificate.PendingBridge, 0, len(cur.claimer.pending))
+	for _, p := range cur.claimer.pending {
+		if p.DepositCount < first {
+			carried = append(carried, p)
+		}
+	}
+	if len(carried) == 0 {
+		return nil
+	}
+	from := height - 1
+	if cur.info != nil && cur.info.PendingBridgesFromHeight != nil {
+		from = *cur.info.PendingBridgesFromHeight
+	}
+	next.claimer.WithPendingBridges(carried)
+	if next.info != nil {
+		next.info.PendingBridgesFromHeight = &from
+	}
+	f.logger.Infof("follow mode: the run of height %d has no %s (a delta run never has one; a full run has it "+
+		"only if pending_claims ran before upload): keeping the %d pending pre-certificate bridges of the run of "+
+		"height %d", height, exitcertificate.FileStepPendingBridges, len(carried), from)
 	return nil
 }
 

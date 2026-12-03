@@ -169,6 +169,10 @@ type RunInfo struct {
 	CertificateHash string `json:"certificate_hash"`
 	// DataVersion is the data version of the archived run; absent when the claimer serves local files.
 	DataVersion int `json:"data_version,omitempty"`
+	// PendingBridgesFromHeight is set when the run was archived without step-pending-l2-bridges.json and follow
+	// mode kept serving the pending pre-certificate bridges of an earlier run: the height of the run they come
+	// from. Absent when the run's own file (or none) is served.
+	PendingBridgesFromHeight *uint64 `json:"pending_bridges_from_height,omitempty"`
 }
 
 // Results of a follow mode check, as reported by /health (FollowStatus.LastCheckResult).
