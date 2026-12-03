@@ -78,9 +78,14 @@ type l1InfoTree struct {
 	openReader func(ctx context.Context) (L1InfoTreeQuerier, error)
 	startSync  func(ctx context.Context) (*l1SyncSession, error)
 
+	// stopTimeout bounds how long stopSync waits for the goroutines of a cancelled sync (l1SyncStopTimeout).
+	stopTimeout time.Duration
+
 	mu     sync.Mutex
 	reader L1InfoTreeQuerier
-	sync   *l1SyncSession
+	// sync is the L1 sync started by Open, until its goroutines have all returned: a sync cancelled whose
+	// goroutines are still winding down stays here (stopping), so no new sync starts on the same DBs.
+	sync *l1SyncSession
 }
 
 // l1SyncSession is a running L1 sync.
@@ -90,9 +95,16 @@ type l1SyncSession struct {
 	// done is closed when the sync stopped, by cancel or on its own.
 	done chan struct{}
 	// finished, when set, is closed once every goroutine of the sync has returned; stopSync waits for it, so a
-	// new sync never starts on the same DBs while the old one is still winding down.
+	// new sync never starts on the same DBs while the old one is still winding down. When nil, done stands
+	// for it.
 	finished chan struct{}
+	// stopping is set once the sync has been cancelled (guarded by l1InfoTree.mu).
+	stopping bool
 }
+
+// errL1SyncStillStopping is returned by Open when it needs a new L1 sync but the previous one, cancelled,
+// has not finished yet: starting one would run two syncers on the same DBs.
+var errL1SyncStillStopping = errors.New("the previous L1 info tree sync has not finished stopping")
 
 // l1SyncStopTimeout bounds how long stopSync waits for the goroutines of a cancelled sync.
 const l1SyncStopTimeout = 30 * time.Second
@@ -107,10 +119,38 @@ func (s *l1SyncSession) stopped() bool {
 	}
 }
 
+// waitFinished waits up to timeout (no wait when 0) for every goroutine of the sync to return, and reports
+// whether they all did.
+func (s *l1SyncSession) waitFinished(timeout time.Duration) bool {
+	finished := s.finished
+	if finished == nil {
+		finished = s.done
+	}
+	if timeout <= 0 {
+		select {
+		case <-finished:
+			return true
+		default:
+			return false
+		}
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-finished:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
 // newL1InfoTree prepares the L1 Info Tree at dbPath; nothing is opened until Open. syncCtx bounds the L1
 // syncs it starts.
 func newL1InfoTree(syncCtx context.Context, cfg L1SyncConfig, dbPath string, logger *log.Logger) *l1InfoTree {
-	t := &l1InfoTree{cfg: cfg, dbPath: dbPath, logger: logger, syncCtx: syncCtx, pollInterval: gerSyncPollInterval}
+	t := &l1InfoTree{
+		cfg: cfg, dbPath: dbPath, logger: logger, syncCtx: syncCtx,
+		pollInterval: gerSyncPollInterval, stopTimeout: l1SyncStopTimeout,
+	}
 	t.openReader = func(ctx context.Context) (L1InfoTreeQuerier, error) {
 		// NewReadOnly only attaches to the SQLite DB, so this is cheap and safe whether or not sync is
 		// enabled.
@@ -154,9 +194,14 @@ func (t *l1InfoTree) Open(ctx context.Context, settlementGER common.Hash) (L1Inf
 			settlementGER.Hex(), t.dbPath)
 	}
 
-	if t.sync != nil && t.sync.stopped() {
-		t.logger.Warnf("the L1 info tree sync stopped on its own; starting it again")
-		t.sync = nil
+	if t.sync != nil && (t.sync.stopping || t.sync.stopped()) {
+		if !t.sync.stopping {
+			t.logger.Warnf("the L1 info tree sync stopped on its own; starting it again once it has finished")
+		}
+		if !t.stopSync() {
+			return nil, fmt.Errorf("syncing settlement GER %s from L1: %w; not starting another sync on the "+
+				"same DBs, retry later", settlementGER.Hex(), errL1SyncStillStopping)
+		}
 	}
 	if t.sync == nil {
 		t.logger.Infof("settlement GER %s not yet indexed; starting L1 info tree sync from L1", settlementGER.Hex())
@@ -180,20 +225,30 @@ func (t *l1InfoTree) Open(ctx context.Context, settlementGER common.Hash) (L1Inf
 	return t.reader, nil
 }
 
-// stopSync stops the running L1 sync, if any.
-func (t *l1InfoTree) stopSync() {
-	if t.sync == nil {
-		return
+// stopSync stops the L1 sync, if any, and waits up to stopTimeout for its goroutines; it reports whether no
+// sync is left. A sync whose goroutines are still running after that stays in t.sync, marked stopping, so Open
+// never starts another one on the same DBs before it has finished: later calls only check (no wait) whether
+// it has.
+func (t *l1InfoTree) stopSync() bool {
+	s := t.sync
+	if s == nil {
+		return true
 	}
-	t.sync.cancel()
-	if t.sync.finished != nil {
-		select {
-		case <-t.sync.finished:
-		case <-time.After(l1SyncStopTimeout):
-			t.logger.Warnf("the L1 info tree sync did not stop within %s after being cancelled", l1SyncStopTimeout)
+	wait := t.stopTimeout
+	if s.stopping {
+		wait = 0
+	}
+	s.stopping = true
+	s.cancel()
+	if !s.waitFinished(wait) {
+		if wait > 0 {
+			t.logger.Warnf("the L1 info tree sync did not stop within %s after being cancelled; no new sync starts "+
+				"until it has", wait)
 		}
+		return false
 	}
 	t.sync = nil
+	return true
 }
 
 // startL1Sync dials L1 and starts a multidownloader-based L1 Info Tree syncer, which runs until its

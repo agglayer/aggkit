@@ -62,7 +62,11 @@ func newTestL1InfoTree(t *testing.T, enabled bool) *testL1InfoTree {
 		session := &l1SyncSession{done: done, cancel: func() {
 			once.Do(func() {
 				cancelled = true
-				close(done)
+				select {
+				case <-done: // it stopped on its own
+				default:
+					close(done)
+				}
 			})
 		}}
 		tt.sessions = append(tt.sessions, session)
@@ -187,8 +191,58 @@ func TestL1InfoTreeStopSyncWaitsForGoroutines(t *testing.T) {
 		close(finished)
 	}()
 	tree.sync = &l1SyncSession{cancel: cancel, done: make(chan struct{}), finished: finished}
-	tree.stopSync()
+	require.True(t, tree.stopSync())
 	returnedAt := time.Now()
 	require.Nil(t, tree.sync)
 	require.False(t, returnedAt.Before(stoppedAt), "stopSync returned before the sync goroutines")
+}
+
+// A cancelled sync whose goroutines outlive the stop timeout is kept: no new sync starts on the same DBs until
+// it has finished (Open fails with errL1SyncStillStopping meanwhile), then the next attempt starts one.
+func TestL1InfoTreeNoNewSyncWhileOldOneStopping(t *testing.T) {
+	t.Parallel()
+	tt := newTestL1InfoTree(t, true)
+	tt.stopTimeout = 10 * time.Millisecond
+	finished := make(chan struct{})
+	start := tt.startSync
+	tt.startSync = func(ctx context.Context) (*l1SyncSession, error) {
+		session, err := start(ctx)
+		if err == nil && len(tt.sessions) == 1 {
+			session.finished = finished // the first sync winds down slowly
+		}
+		return session, err
+	}
+
+	first := common.HexToHash("0x1")
+	tt.reader.index(first)
+	// Start the first sync (GER missing), then index it: stopping the sync times out.
+	second := common.HexToHash("0x2")
+	_, err := tt.attempt(second)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Len(t, tt.sessions, 1)
+	tt.reader.index(second)
+	_, err = tt.attempt(second)
+	require.NoError(t, err)
+	require.True(t, *tt.cancelled[0])
+	require.NotNil(t, tt.sync, "kept until its goroutines have returned")
+	require.True(t, tt.sync.stopping)
+
+	// A run whose GER is missing needs a sync: refused while the old one is still running.
+	third := common.HexToHash("0x3")
+	for range 2 {
+		_, err = tt.attempt(third)
+		require.ErrorIs(t, err, errL1SyncStillStopping)
+		require.Len(t, tt.sessions, 1, "no second sync next to the old one")
+	}
+	// A run whose GER is indexed is still served.
+	l1, err := tt.attempt(first)
+	require.NoError(t, err)
+	require.Same(t, tt.reader, l1)
+
+	// Once the old sync has finished, the next attempt starts a new one.
+	close(finished)
+	_, err = tt.attempt(third)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Len(t, tt.sessions, 2)
+	require.False(t, tt.sync.stopping)
 }
