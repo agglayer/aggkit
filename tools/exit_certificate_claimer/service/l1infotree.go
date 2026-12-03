@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"sync"
 	"time"
 
 	aggkitcommon "github.com/agglayer/aggkit/common"
@@ -46,45 +47,214 @@ type gerProber interface {
 	GetInfoByGlobalExitRoot(ger common.Hash) (*l1infotreesync.L1InfoTreeLeaf, error)
 }
 
-// OpenL1InfoTree opens the L1 Info Tree syncer, anchored on the certificate's settlement GER.
+// OpenL1InfoTree opens the L1 Info Tree, anchored on the certificate's settlement GER.
 //
 // It first checks, read-only, whether settlementGER is already indexed in the local DB. If it is,
-// the database is already caught up to settlement and no L1 sync is started — the read-only syncer
-// is returned regardless of cfg.Enabled. If the GER is not yet indexed it must be synced from L1,
-// which requires cfg.Enabled: when sync is disabled this is a hard error; when enabled it dials L1,
-// wires a multidownloader-based syncer, and syncs until the settlement GER is indexed — then stops
-// the sync (the DB now has everything the claimer needs) and returns the syncer for queries.
+// the database is already caught up to settlement and no L1 sync is started, regardless of
+// cfg.Enabled. If the GER is not yet indexed it must be synced from L1, which requires cfg.Enabled:
+// when sync is disabled this is a hard error; when enabled it dials L1, wires a multidownloader-based
+// syncer, and syncs until the settlement GER is indexed — then stops the sync (the DB now has
+// everything the claimer needs). The handle returned serves the queries.
 func OpenL1InfoTree(
 	ctx context.Context, cfg L1SyncConfig, dbPath string, settlementGER common.Hash, logger *log.Logger,
-) (*l1infotreesync.L1InfoTreeSync, error) {
-	// Read-only probe for the settlement GER. NewReadOnly only attaches to the SQLite DB, so this is
-	// cheap and safe whether or not sync is enabled.
-	readOnly, err := l1infotreesync.NewReadOnly(ctx, dbPath)
-	if err != nil {
-		return nil, fmt.Errorf("opening read-only L1 info tree at %q: %w", dbPath, err)
+) (L1InfoTreeQuerier, error) {
+	return newL1InfoTree(ctx, cfg, dbPath, logger).Open(ctx, settlementGER)
+}
+
+// l1InfoTree gives a claimer its L1 Info Tree for as many runs as it serves (follow mode asks for it
+// again for every new run, and again on every retry). l1infotreesync has no Close, so what is opened
+// stays open for the life of the process; l1InfoTree therefore opens as little as possible:
+//   - one read-only handle, opened once, answers every query of every run (the database is the same);
+//   - at most one L1 sync at a time, which is kept running when an attempt to wait for a GER gives up
+//     and reused by the next attempt, and only stopped once the GER it is needed for is indexed.
+type l1InfoTree struct {
+	cfg    L1SyncConfig
+	dbPath string
+	logger *log.Logger
+	// syncCtx is the context L1 syncs run under: the life of the process, not of one attempt.
+	syncCtx      context.Context
+	pollInterval time.Duration
+	// openReader and startSync are replaced in tests.
+	openReader func(ctx context.Context) (L1InfoTreeQuerier, error)
+	startSync  func(ctx context.Context) (*l1SyncSession, error)
+
+	// stopTimeout bounds how long stopSync waits for the goroutines of a cancelled sync (l1SyncStopTimeout).
+	stopTimeout time.Duration
+
+	mu     sync.Mutex
+	reader L1InfoTreeQuerier
+	// sync is the L1 sync started by Open, until its goroutines have all returned: a sync cancelled whose
+	// goroutines are still winding down stays here (stopping), so no new sync starts on the same DBs.
+	sync *l1SyncSession
+}
+
+// l1SyncSession is a running L1 sync.
+type l1SyncSession struct {
+	// cancel stops the sync.
+	cancel context.CancelFunc
+	// done is closed when the sync stopped, by cancel or on its own.
+	done chan struct{}
+	// finished, when set, is closed once every goroutine of the sync has returned; stopSync waits for it, so a
+	// new sync never starts on the same DBs while the old one is still winding down. When nil, done stands
+	// for it.
+	finished chan struct{}
+	// stopping is set once the sync has been cancelled (guarded by l1InfoTree.mu).
+	stopping bool
+}
+
+// errL1SyncStillStopping is returned by Open when it needs a new L1 sync but the previous one, cancelled,
+// has not finished yet: starting one would run two syncers on the same DBs.
+var errL1SyncStillStopping = errors.New("the previous L1 info tree sync has not finished stopping")
+
+// l1SyncStopTimeout bounds how long stopSync waits for the goroutines of a cancelled sync.
+const l1SyncStopTimeout = 30 * time.Second
+
+// stopped reports whether the sync is no longer running.
+func (s *l1SyncSession) stopped() bool {
+	select {
+	case <-s.done:
+		return true
+	default:
+		return false
 	}
-	indexed, err := gerIndexed(readOnly, settlementGER)
+}
+
+// waitFinished waits up to timeout (no wait when 0) for every goroutine of the sync to return, and reports
+// whether they all did.
+func (s *l1SyncSession) waitFinished(timeout time.Duration) bool {
+	finished := s.finished
+	if finished == nil {
+		finished = s.done
+	}
+	if timeout <= 0 {
+		select {
+		case <-finished:
+			return true
+		default:
+			return false
+		}
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-finished:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
+// newL1InfoTree prepares the L1 Info Tree at dbPath; nothing is opened until Open. syncCtx bounds the L1
+// syncs it starts.
+func newL1InfoTree(syncCtx context.Context, cfg L1SyncConfig, dbPath string, logger *log.Logger) *l1InfoTree {
+	t := &l1InfoTree{
+		cfg: cfg, dbPath: dbPath, logger: logger, syncCtx: syncCtx,
+		pollInterval: gerSyncPollInterval, stopTimeout: l1SyncStopTimeout,
+	}
+	t.openReader = func(ctx context.Context) (L1InfoTreeQuerier, error) {
+		// NewReadOnly only attaches to the SQLite DB, so this is cheap and safe whether or not sync is
+		// enabled.
+		return l1infotreesync.NewReadOnly(ctx, dbPath)
+	}
+	t.startSync = t.startL1Sync
+	return t
+}
+
+// Open returns the L1 Info Tree once settlementGER is indexed in it, syncing from L1 until then when
+// needed (see OpenL1InfoTree). ctx bounds the wait: when it ends first, Open fails and the sync keeps
+// running for the next call.
+func (t *l1InfoTree) Open(ctx context.Context, settlementGER common.Hash) (L1InfoTreeQuerier, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	if t.reader == nil {
+		reader, err := t.openReader(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("opening read-only L1 info tree at %q: %w", t.dbPath, err)
+		}
+		t.reader = reader
+	}
+	indexed, err := gerIndexed(t.reader, settlementGER)
 	if err != nil {
 		return nil, err
 	}
 	if indexed {
-		logger.Infof("settlement GER %s already indexed in the L1 info tree; L1 sync not needed",
+		t.logger.Infof("settlement GER %s already indexed in the L1 info tree; L1 sync not needed",
 			settlementGER.Hex())
-		return readOnly, nil
+		t.stopSync()
+		return t.reader, nil
 	}
 
 	// The settlement GER is not in the DB yet. It can only be obtained by syncing from L1, which
-	// requires sync to be enabled. (The read-only handle above stays open — L1InfoTreeSync exposes no
-	// Close — but it is just an idle WAL reader alongside the syncer opened below.)
-	if !cfg.Enabled {
+	// requires sync to be enabled.
+	if !t.cfg.Enabled {
 		return nil, fmt.Errorf(
 			"settlement GER %s is not in the L1 info tree DB %q and L1 sync is disabled: "+
 				"enable l1Sync (enabled=true with rpcUrl/contracts) so the claimer can sync it from L1",
-			settlementGER.Hex(), dbPath)
+			settlementGER.Hex(), t.dbPath)
 	}
 
-	logger.Infof("settlement GER %s not yet indexed; starting L1 info tree sync from L1", settlementGER.Hex())
+	if t.sync != nil && (t.sync.stopping || t.sync.stopped()) {
+		if !t.sync.stopping {
+			t.logger.Warnf("the L1 info tree sync stopped on its own; starting it again once it has finished")
+		}
+		if !t.stopSync() {
+			return nil, fmt.Errorf("syncing settlement GER %s from L1: %w; not starting another sync on the "+
+				"same DBs, retry later", settlementGER.Hex(), errL1SyncStillStopping)
+		}
+	}
+	if t.sync == nil {
+		t.logger.Infof("settlement GER %s not yet indexed; starting L1 info tree sync from L1", settlementGER.Hex())
+		session, err := t.startSync(t.syncCtx)
+		if err != nil {
+			return nil, err
+		}
+		t.sync = session
+	} else {
+		t.logger.Infof("settlement GER %s not yet indexed; the L1 info tree sync is still running", settlementGER.Hex())
+	}
 
+	// Sync only until the settlement GER is indexed: wait for it to land in the DB, then stop the sync.
+	// Stopping it does not close the DB, and the read-only handle keeps serving reads from the
+	// synced-up-to-settlement state.
+	if err := waitForGEREvery(ctx, t.reader, settlementGER, t.pollInterval, t.logger); err != nil {
+		return nil, fmt.Errorf("syncing settlement GER %s from L1: %w", settlementGER.Hex(), err)
+	}
+	t.stopSync()
+	t.logger.Infof("settlement GER %s indexed; stopped L1 sync", settlementGER.Hex())
+	return t.reader, nil
+}
+
+// stopSync stops the L1 sync, if any, and waits up to stopTimeout for its goroutines; it reports whether no
+// sync is left. A sync whose goroutines are still running after that stays in t.sync, marked stopping, so Open
+// never starts another one on the same DBs before it has finished: later calls only check (no wait) whether
+// it has.
+func (t *l1InfoTree) stopSync() bool {
+	s := t.sync
+	if s == nil {
+		return true
+	}
+	wait := t.stopTimeout
+	if s.stopping {
+		wait = 0
+	}
+	s.stopping = true
+	s.cancel()
+	if !s.waitFinished(wait) {
+		if wait > 0 {
+			t.logger.Warnf("the L1 info tree sync did not stop within %s after being cancelled; no new sync starts "+
+				"until it has", wait)
+		}
+		return false
+	}
+	t.sync = nil
+	return true
+}
+
+// startL1Sync dials L1 and starts a multidownloader-based L1 Info Tree syncer, which runs until its
+// context is cancelled.
+func (t *l1InfoTree) startL1Sync(ctx context.Context) (*l1SyncSession, error) {
+	cfg, dbPath, logger := t.cfg, t.dbPath, t.logger
 	finality, err := resolveBlockFinality(cfg.BlockFinality)
 	if err != nil {
 		return nil, err
@@ -143,25 +313,28 @@ func OpenL1InfoTree(
 		return nil, fmt.Errorf("initializing L1 multidownloader: %w", err)
 	}
 
-	// Sync only until the settlement GER is indexed: run the syncer under a child context, wait for
-	// the GER to land in the DB, then cancel it. Cancelling stops the sync goroutines without closing
-	// the DB, so the returned syncer keeps serving reads from the synced-up-to-settlement state.
+	// Run the syncer under a child context: cancelling it stops the sync goroutines without closing
+	// the DB.
 	syncCtx, cancelSync := context.WithCancel(ctx)
+	session := &l1SyncSession{cancel: cancelSync, done: make(chan struct{}), finished: make(chan struct{})}
+	var wg sync.WaitGroup
+	wg.Add(2) //nolint:mnd // the multidownloader and the syncer
 	go func() {
+		defer wg.Done()
+		defer close(session.done)
 		if startErr := l1MultiDownloader.Start(syncCtx); startErr != nil && syncCtx.Err() == nil {
 			logger.Errorf("L1 multidownloader stopped: %v", startErr)
 		}
 	}()
-	go syncer.Start(syncCtx)
-
-	err = waitForGER(syncCtx, syncer, settlementGER, logger)
-	cancelSync()
-	if err != nil {
-		return nil, fmt.Errorf("syncing settlement GER %s from L1: %w", settlementGER.Hex(), err)
-	}
-
-	logger.Infof("settlement GER %s indexed; stopped L1 sync", settlementGER.Hex())
-	return syncer, nil
+	go func() {
+		defer wg.Done()
+		syncer.Start(syncCtx)
+	}()
+	go func() {
+		wg.Wait()
+		close(session.finished)
+	}()
+	return session, nil
 }
 
 // resolveBlockFinality maps the configured l1Sync.blockFinality string to a BlockNumberFinality,
@@ -184,7 +357,14 @@ func resolveBlockFinality(blockFinality string) (aggkittypes.BlockNumberFinality
 func waitForGER(
 	ctx context.Context, syncer gerProber, ger common.Hash, logger *log.Logger,
 ) error {
-	ticker := time.NewTicker(gerSyncPollInterval)
+	return waitForGEREvery(ctx, syncer, ger, gerSyncPollInterval, logger)
+}
+
+// waitForGEREvery is waitForGER polling every interval.
+func waitForGEREvery(
+	ctx context.Context, syncer gerProber, ger common.Hash, interval time.Duration, logger *log.Logger,
+) error {
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
 		indexed, err := gerIndexed(syncer, ger)

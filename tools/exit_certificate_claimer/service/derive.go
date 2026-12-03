@@ -10,6 +10,7 @@ import (
 	aggkitcommon "github.com/agglayer/aggkit/common"
 	"github.com/agglayer/aggkit/log"
 	exitcertificate "github.com/agglayer/aggkit/tools/exit_certificate"
+	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/ethclient"
@@ -42,6 +43,15 @@ func loadOrDeriveConfig(ctx context.Context, c *cli.Context, logger *log.Logger)
 	if c.IsSet("port") {
 		cfg.Port = c.Int("port")
 	}
+	// --message-routes replaces the routes of the config file; it is the only way to set them on a
+	// config derived from an exit_certificate one.
+	if routesPath := c.String("message-routes"); routesPath != "" {
+		routes, err := LoadMessageRoutesFile(routesPath)
+		if err != nil {
+			return nil, fmt.Errorf("--message-routes: %w", err)
+		}
+		cfg.MessageRoutes = routes
+	}
 	return cfg, nil
 }
 
@@ -50,6 +60,18 @@ func loadOrDeriveConfig(ctx context.Context, c *cli.Context, logger *log.Logger)
 func selectConfig(ctx context.Context, c *cli.Context, logger *log.Logger) (*Config, error) {
 	ecConfigPath := c.String("exit-certificate-config")
 	if ecConfigPath == "" {
+		if c.String("run-source") != "" {
+			return nil, fmt.Errorf("--run-source needs --exit-certificate-config; with --config set runSource in the file")
+		}
+		if c.Bool("from-archive") {
+			return nil, fmt.Errorf("--from-archive needs --exit-certificate-config (it serves its options.archiveURI); " +
+				"with --config set runSource and runSourceHeight in the file")
+		}
+		for _, flag := range runSourceFlags {
+			if c.IsSet(flag) {
+				return nil, fmt.Errorf("--%s needs --exit-certificate-config; with --config set it in the file", flag)
+			}
+		}
 		return LoadConfig(c.String("config"))
 	}
 	if c.IsSet("config") {
@@ -61,7 +83,137 @@ func selectConfig(ctx context.Context, c *cli.Context, logger *log.Logger) (*Con
 	if err != nil {
 		return nil, fmt.Errorf("loading exit_certificate config %q: %w", ecConfigPath, err)
 	}
-	return DeriveFromExitCertificate(ctx, ecCfg)
+	cfg, err := DeriveFromExitCertificate(ctx, ecCfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := applyRunSourceFlags(ctx, c, cfg, ecCfg, exitcertificate.LastSettledHeight, logger); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+// runSourceFlags are the flags that only make sense when the run data comes from an archive.
+var runSourceFlags = []string{"run-source-height", "follow-interval-seconds", "follow-keep-old-runs"}
+
+// settledHeightFunc returns the height of the last settled certificate of the exit_certificate config's network
+// (ok false when it has none): exitcertificate.LastSettledHeight, tests pass a stub.
+type settledHeightFunc func(ctx context.Context, cfg *exitcertificate.Config) (height uint64, ok bool, err error)
+
+// applyRunSourceFlags applies --run-source / --from-archive and the flags that go with them (starting height,
+// follow mode) to a config derived from an exit_certificate one.
+//
+// Without --run-source the archive is options.archiveURI of the exit_certificate config (the base --step upload
+// archives the runs under): --from-archive asks for it, and so does any of runSourceFlags; with none of them it
+// is still used when the output dir has no certificate to serve (localRunExists). Without
+// --run-source-height the height served is the one of the last settled certificate, asked to the agglayer of the
+// exit_certificate config, whenever the source is an archive base: options.archiveURI, or a --run-source that is
+// not a run of the layout in follow mode (a run outside the layout cannot be followed). An explicit --run-source
+// that is not a run of the layout, without follow mode, keeps being served as a run outside the layout.
+func applyRunSourceFlags(
+	ctx context.Context, c *cli.Context, cfg *Config, ecCfg *exitcertificate.Config,
+	settledHeight settledHeightFunc, logger *log.Logger,
+) error {
+	runSource := c.String("run-source")
+	fromArchive := c.Bool("from-archive")
+	var isBase bool
+	switch {
+	case runSource != "" && fromArchive:
+		return fmt.Errorf("--from-archive serves options.archiveURI: do not pass --run-source with it")
+	case runSource != "":
+		isBase = c.Int("follow-interval-seconds") > 0 && !isArchiveRun(runSource)
+	default:
+		implied := fromArchive
+		for _, flag := range runSourceFlags {
+			implied = implied || c.IsSet(flag)
+		}
+		if !implied {
+			if ecCfg.Options.ArchiveURI == "" || localRunExists(cfg) {
+				return nil
+			}
+			logger.Infof("the output dir has no run to serve (%s not found): serving from options.archiveURI %s",
+				cfg.SignedCertificatePath, ecCfg.Options.ArchiveURI)
+		} else if ecCfg.Options.ArchiveURI == "" {
+			return fmt.Errorf("--from-archive, --run-source-height and follow mode without --run-source serve " +
+				"options.archiveURI of the exit_certificate config, which is not set: set it, or pass --run-source")
+		}
+		runSource = ecCfg.Options.ArchiveURI
+		isBase = true
+	}
+	switch {
+	case c.IsSet("run-source-height"):
+		height := c.Uint64("run-source-height")
+		cfg.RunSourceHeight = &height
+	case isBase:
+		height, err := lastSettledHeight(ctx, ecCfg, settledHeight, runSource)
+		if err != nil {
+			return err
+		}
+		logger.Infof("runSource: the last settled certificate of network %d has height %d (agglayer), serving "+
+			"it from %s", ecCfg.L2NetworkID, height, runSource)
+		cfg.RunSourceHeight = &height
+	}
+	cfg.FollowIntervalSeconds = c.Int("follow-interval-seconds")
+	if c.Bool("follow-keep-old-runs") {
+		cleanup := false
+		cfg.FollowCleanupOldRuns = &cleanup
+	}
+	return cfg.UseRunSource(runSource, ecCfg)
+}
+
+// localRunExists reports whether the exit_certificate output dir has the certificate a derived config serves.
+// Without it (a claimer started in a clean dir) the claimer serves options.archiveURI instead, when set.
+func localRunExists(cfg *Config) bool {
+	_, err := os.Stat(cfg.SignedCertificatePath)
+	return err == nil
+}
+
+// isArchiveRun reports whether uri names a run of the archive layout (<base>/<networkID>/<height, 10 digits>).
+// An invalid URI is reported as not a run: UseRunSource refuses it with the parse error.
+func isArchiveRun(uri string) bool {
+	loc, err := runarchive.ParseURI(uri)
+	if err != nil {
+		return false
+	}
+	if _, _, _, isRun := loc.RunParts(); isRun {
+		return true
+	}
+	return false
+}
+
+// lastSettledHeight asks the agglayer of the exit_certificate config for the height of the last settled
+// certificate, the run served from the archive base when --run-source-height is not given.
+func lastSettledHeight(
+	ctx context.Context, ecCfg *exitcertificate.Config, settledHeight settledHeightFunc, base string,
+) (uint64, error) {
+	height, ok, err := settledHeight(ctx, ecCfg)
+	if err != nil {
+		return 0, fmt.Errorf("serving the archive base %s without --run-source-height: ask the agglayer "+
+			"(options.agglayerClient) for the last settled certificate: %w", base, err)
+	}
+	if !ok {
+		return 0, fmt.Errorf("serving the archive base %s without --run-source-height: the agglayer has no "+
+			"settled certificate for network %d, so there is no run to serve yet", base, ecCfg.L2NetworkID)
+	}
+	return height, nil
+}
+
+// UseRunSource makes a derived config serve the run archived at runSource (a run, or the archive base when
+// RunSourceHeight is set) instead of the files of the
+// exit_certificate output directory: the run data is downloaded into the exit_certificate's archive cache
+// (options.archiveCacheDir, by default "archive-cache" next to options.outputDir), while the L1 Info Tree
+// DB stays in options.outputDir.
+func (c *Config) UseRunSource(runSource string, ec *exitcertificate.Config) error {
+	c.RunSource = runSource
+	c.RunDataDir = exitcertificate.ArchiveCacheDir(ec.Options)
+	c.SignedCertificatePath = ""
+	c.LocalExitTreeDBPath = ""
+	c.StepWaitResultPath = ""
+	c.PendingBridgesPath = ""
+	if err := c.validate(); err != nil {
+		return fmt.Errorf("--run-source: %w", err)
+	}
+	return nil
 }
 
 // DeriveFromExitCertificate builds a claimer Config from the exit_certificate tool's Config so both
@@ -91,9 +243,9 @@ func DeriveFromExitCertificate(ctx context.Context, ec *exitcertificate.Config) 
 		ReadTimeoutSeconds:    defaultReadTimeoutSeconds,
 		WriteTimeoutSeconds:   defaultWriteTimeoutSeconds,
 		SignedCertificatePath: filepath.Join(outputDir, certificateFile),
-		LocalExitTreeDBPath:   filepath.Join(outputDir, "step-g-l2bridgesyncerlite.sqlite"),
-		L1InfoTreeDBPath:      filepath.Join(outputDir, "L1InfoTreeSync.sqlite"),
-		StepWaitResultPath:    filepath.Join(outputDir, "step-wait-result.json"),
+		LocalExitTreeDBPath:   filepath.Join(outputDir, localExitTreeDBFile),
+		L1InfoTreeDBPath:      filepath.Join(outputDir, exitcertificate.FileClaimerL1InfoTreeDB),
+		StepWaitResultPath:    filepath.Join(outputDir, stepWaitResultFile),
 		NetworkID:             ec.L2NetworkID,
 		L1Sync: L1SyncConfig{
 			Enabled:            true,

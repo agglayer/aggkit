@@ -13,6 +13,7 @@ import (
 	aggkit "github.com/agglayer/aggkit"
 	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
 	"github.com/agglayer/aggkit/log"
+	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/urfave/cli/v2"
 )
@@ -72,6 +73,17 @@ func isShellSafeRune(r rune) bool {
 		(r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')
 }
 
+// FlagPendingClaimMessages is the CLI flag that overrides options.pendingClaimMessages (Step
+// PENDING_CLAIMS also lists the unclaimed pre-certificate L2→L1 messages).
+const FlagPendingClaimMessages = "pending-claim-messages"
+
+// applyCLIOverrides applies the CLI flags that override config options, only when they are given.
+func applyCLIOverrides(c *cli.Context, cfg *Config) {
+	if c.IsSet(FlagPendingClaimMessages) {
+		cfg.Options.PendingClaimMessages = c.Bool(FlagPendingClaimMessages)
+	}
+}
+
 // Run is the CLI entry point.
 func Run(c *cli.Context) error {
 	ctx := context.Background()
@@ -90,6 +102,7 @@ func Run(c *cli.Context) error {
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
+	applyCLIOverrides(c, cfg)
 
 	printStartupBanner(cfg)
 
@@ -109,12 +122,107 @@ func Run(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	for _, s := range steps {
+	return runStepList(ctx, cfg, step, steps)
+}
+
+// runStepList runs the steps parsed from the --step value raw in order, stopping at the first failure.
+// When the failed step is resumable (upload: everything before it already happened, e.g. the certificate
+// was submitted and settled, so re-running those steps is wrong), it logs the command line that resumes
+// the run from that step.
+func runStepList(ctx context.Context, cfg *Config, raw string, steps []string) error {
+	for i, s := range steps {
 		if err := runSingleStep(ctx, s, cfg); err != nil {
+			if s == stepUpload {
+				logResumeHint(raw, i, s)
+			}
 			return err
 		}
 	}
 	return nil
+}
+
+// logResumeHint logs the remaining steps and the command line to relaunch from the step at index failedIdx
+// of the expansion of raw.
+func logResumeHint(raw string, failedIdx int, failed string) {
+	resume, err := resumeStepArg(raw, failedIdx)
+	if err != nil {
+		log.Warnf("Step %s failed; could not compute the resume command: %v", failed, err)
+		return
+	}
+	remaining, err := parseStepList(resume)
+	if err != nil {
+		log.Warnf("Step %s failed; could not compute the resume command: %v", failed, err)
+		return
+	}
+	log.Warnf("Step %s failed. The previous steps completed; do not re-run them. Remaining steps: %s",
+		failed, strings.Join(remaining, ", "))
+	log.Warnf("Fix the cause and resume from %s with: %s", failed,
+		shellQuoteArgs(withStepArg(os.Args, resume)))
+}
+
+// resumeStepArg rewrites the --step value raw so that it starts at the step at index failedIdx of its
+// expansion (parseStepList), keeping everything after it as written: the tokens before the one that
+// produced that step are dropped, and that token is cut there. A range keeps its end, so an open range
+// stays open and still reaches whatever steps follow in the pipeline:
+//
+//	"submit-"             (failed upload) → "upload-"
+//	"upload-"                             → "upload-"
+//	"submit,wait,upload"                  → "upload"
+//	"sign-upload"                         → "upload"
+//	"submit-upload,x"                     → "upload,x"
+func resumeStepArg(raw string, failedIdx int) (string, error) {
+	var tokens []string
+	for _, token := range strings.Split(raw, ",") {
+		if token = strings.TrimSpace(token); token != "" {
+			tokens = append(tokens, token)
+		}
+	}
+	pos := 0
+	for t, token := range tokens {
+		expanded, err := parseStepList(token)
+		if err != nil {
+			return "", err
+		}
+		if failedIdx >= pos+len(expanded) {
+			pos += len(expanded)
+			continue
+		}
+		failed := expanded[failedIdx-pos]
+		head := failed
+		if strings.Contains(token, "-") {
+			to := strings.TrimSpace(strings.SplitN(token, "-", splitInTwo)[1])
+			switch {
+			case to == "":
+				head = failed + "-"
+			case aliasRangeEnd(to) != failed:
+				head = failed + "-" + to
+			}
+		}
+		return strings.Join(append([]string{head}, tokens[t+1:]...), ","), nil
+	}
+	return "", fmt.Errorf("step index %d out of range for --step %q", failedIdx, raw)
+}
+
+// withStepArg returns a copy of args with the --step value replaced by step (appended when absent).
+// It accepts the forms urfave/cli does: --step v, --step=v, -step v, -step=v.
+func withStepArg(args []string, step string) []string {
+	out := append([]string(nil), args...)
+	for i, a := range out {
+		switch a {
+		case "--step", "-step":
+			if i+1 < len(out) {
+				out[i+1] = step
+				return out
+			}
+		}
+		for _, prefix := range []string{"--step=", "-step="} {
+			if strings.HasPrefix(a, prefix) {
+				out[i] = prefix + step
+				return out
+			}
+		}
+	}
+	return append(out, "--step", step)
 }
 
 // orderedSteps is the canonical pipeline order used for range expansion.
@@ -123,10 +231,12 @@ func Run(c *cli.Context) error {
 // depends on it), so it cannot be part of a range and `--step pending_claims` runs it alone.
 var orderedSteps = []string{
 	"check", "0", "a", "b1", "b2", "b3", "c", "d", "e", "f", "g1", "g2", "h", "i", "sign", stepSubmit, stepWait,
+	stepUpload,
 }
 
-// lastAutoStep is the implicit end for open ranges (X-).
-// "submit" and "wait" must always be specified explicitly.
+// lastAutoStep is the implicit end of an open range (X-) that starts at or before it, so `f-` never submits
+// by surprise. An open range that starts at a post-submission step (submit, wait, upload) runs to the end of
+// orderedSteps instead: `submit-` = submit, wait, upload.
 const lastAutoStep = "sign"
 
 // stepSubmit is the explicit-only step that sends the certificate to the agglayer.
@@ -136,8 +246,10 @@ const stepSubmit = "submit"
 const stepWait = "wait"
 
 // parseStepList splits a comma-separated step list, expanding range notation.
-// "f-i"  → ["f", "g", "h", "i"]
-// "f-"   → ["f", "g", "h", "i", "sign", "submit", "wait"]
+// "f-i"  → ["f", "g1", "g2", "h", "i"]
+// "f-"   → ["f", "g1", "g2", "h", "i", "sign"] (an open range starting before submit stops at sign)
+// "submit-" → ["submit", "wait", "upload"] (one starting at submit, wait or upload runs to the end)
+// "submit-upload", "sign-upload" → explicit ends may include the post-submission steps
 // "h, i, sign" → ["h", "i", "sign"]
 // "b"    → ["b1", "b2", "b3"] (alias for all three sub-steps)
 // "g"    → ["g1", "g2"] (alias for both sub-steps)
@@ -206,7 +318,7 @@ func expandStepRange(token string) ([]string, error) {
 		return nil, fmt.Errorf("unknown step in range %q: %q", token, from)
 	}
 
-	// Open range: stop at lastAutoStep (submit/wait require explicit opt-in).
+	// Open range: stop at lastAutoStep (the post-submission steps require explicit opt-in).
 	toIdx := -1
 	for i, s := range orderedSteps {
 		if s == lastAutoStep {
@@ -214,8 +326,8 @@ func expandStepRange(token string) ([]string, error) {
 			break
 		}
 	}
-	// When the range starts at or after submit/wait (i.e. past lastAutoStep), the user has
-	// explicitly opted into those steps, so an open range extends to the last step instead.
+	// When the range starts at a post-submission step (past lastAutoStep: submit, wait, upload), the user has
+	// explicitly opted into them, so an open range extends to the last step (upload) instead.
 	if fromIdx > toIdx {
 		toIdx = len(orderedSteps) - 1
 	}
@@ -647,10 +759,12 @@ func runSingleStep(ctx context.Context, step string, cfg *Config) error {
 		return runSingleWait(ctx, cfg, dir)
 	case "pending_claims":
 		return runSinglePending(ctx, cfg, dir)
+	case stepUpload:
+		return runUpload(ctx, cfg, runarchive.Open)
 	default:
 		return fmt.Errorf(
 			"unknown step: %s (use check, 0, a, b, b1, b2, b3, c, d, e, f, g, g1, g2, h, i, sign, submit, wait, "+
-				"pending_claims, or all)",
+				"pending_claims, upload, or all)",
 			step,
 		)
 	}
@@ -940,6 +1054,11 @@ func runSinglePending(ctx context.Context, cfg *Config, dir string) error {
 	pending, err := RunStepPending(ctx, cfg, pendingDBPath(dir), &gResult)
 	if err != nil {
 		return err
+	}
+	if fileExists(filepath.Join(dir, runarchive.ManifestFile)) {
+		log.Warnf("⚠️  %s was already archived (--step %s): %s is NOT in that archive, which cannot be changed "+
+			"(the run's prefix is fixed by its certificate height); run pending_claims before uploading",
+			dir, stepUpload, FileStepPendingBridges)
 	}
 	return saveJSON(dir, FileStepPendingBridges, pending)
 }

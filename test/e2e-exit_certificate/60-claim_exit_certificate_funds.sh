@@ -6,7 +6,7 @@
 #      the exit_certificate config produced earlier
 #      (tmp/exit_certificate-kurtosis.json). The service only binds its port once
 #      its L1 Info Tree is synced up to the certificate's settlement GER, so we
-#      poll /claimer/v1/health until it is ready.
+#      poll /claimer/v2/health until it is ready.
 #   2. Run tools/exit_certificate_claimer/scripts/claim-all.sh against it, which
 #      claims every pending bridge exit for all tracked addresses (the EOAs plus
 #      the config's exitAddress).
@@ -21,6 +21,9 @@
 #     resolving because the copy lives next to the original, mounted at /data.
 #
 # The service (background process or compose stack) is always stopped on exit.
+#
+# With CLAIMER_ALREADY_RUNNING=1 the script neither starts nor stops a claimer: it claims through the one
+# already serving at CLAIMER_HOST:CLAIMER_PORT (the follow-mode claimer of 61-claimer_follow.sh).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -47,6 +50,8 @@ CLAIMER_URL="http://${CLAIMER_HOST}:${CLAIMER_PORT}"
 # How long to wait for the claimer to finish its initial L1 sync and bind.
 CLAIMER_READY_TIMEOUT="${CLAIMER_READY_TIMEOUT:-300}"
 
+CLAIMER_ALREADY_RUNNING="${CLAIMER_ALREADY_RUNNING:-0}"
+
 CLAIMER_PID=""
 CLAIMER_LOG="$(mktemp -t exit_certificate_claimer.XXXXXX.log)"
 DOCKER_CONFIG_COPY=""
@@ -66,7 +71,9 @@ compose() {
 }
 
 claimer_alive() {
-    if [[ "$CLAIMER_MODE" == "docker" ]]; then
+    if [[ "$CLAIMER_ALREADY_RUNNING" == "1" ]]; then
+        return 0
+    elif [[ "$CLAIMER_MODE" == "docker" ]]; then
         [[ -n "$(compose ps --status running --quiet 2>/dev/null)" ]]
     else
         kill -0 "$CLAIMER_PID" 2>/dev/null
@@ -82,7 +89,9 @@ claimer_logs() {
 }
 
 cleanup() {
-    if [[ "$CLAIMER_MODE" == "docker" ]]; then
+    if [[ "$CLAIMER_ALREADY_RUNNING" == "1" ]]; then
+        :
+    elif [[ "$CLAIMER_MODE" == "docker" ]]; then
         if [[ -n "$DOCKER_CONFIG_COPY" ]]; then
             log_info "🛑 Stopping exit_certificate_claimer compose stack"
             compose down --remove-orphans >/dev/null 2>&1 || true
@@ -108,7 +117,9 @@ if [[ ! -f "$EXIT_CERT_CONFIG" ]]; then
     exit 1
 fi
 
-if [[ "$CLAIMER_MODE" == "docker" ]]; then
+if [[ "$CLAIMER_ALREADY_RUNNING" == "1" ]]; then
+    log_info "♻️  Use the claimer already running on ${CLAIMER_URL}"
+elif [[ "$CLAIMER_MODE" == "docker" ]]; then
     # The container reaches host-published services through host.docker.internal
     # (wired to host-gateway by the compose file), not 127.0.0.1. Rewrite the RPC
     # URLs in a sibling copy of the config so relative paths still resolve at /data.
@@ -144,7 +155,7 @@ else
 fi
 
 log_info "⏳ Wait for the claimer to sync L1 and become ready (timeout ${CLAIMER_READY_TIMEOUT}s)"
-health_url="${CLAIMER_URL}/claimer/v1/health"
+health_url="${CLAIMER_URL}/claimer/v2/health"
 ready=0
 for (( i=0; i<CLAIMER_READY_TIMEOUT; i++ )); do
     if ! claimer_alive; then
@@ -176,7 +187,7 @@ if [[ -f "$PENDING_FILE" ]]; then
     PENDING_DEPOSIT_COUNT="$(jq -r '.[0].depositCount // empty' "$PENDING_FILE")"
     PENDING_DEST="$(jq -r '.[0].destinationAddress' "$PENDING_FILE")"
     log_info "🔎 Check the claimer lists pending bridge deposit_count=${PENDING_DEPOSIT_COUNT} for ${PENDING_DEST}"
-    if ! curl -sf --get "${CLAIMER_URL}/claimer/v1/bridges" --data-urlencode "dest_address=${PENDING_DEST}" \
+    if ! curl -sf --get "${CLAIMER_URL}/claimer/v2/bridges" --data-urlencode "address=${PENDING_DEST}" \
         | jq -e --argjson dc "$PENDING_DEPOSIT_COUNT" '.bridges | any(.deposit_count == $dc)' >/dev/null; then
         log_error "claimer /bridges does not list the pending bridge deposit_count=${PENDING_DEPOSIT_COUNT}"
         exit 1
