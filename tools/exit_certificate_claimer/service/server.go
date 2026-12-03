@@ -206,8 +206,13 @@ func (s *Server) handleClaimParamsV2(c *gin.Context) {
 	claims, err := run.claimer.BuildClaimParamsV2(c.Request.Context(), address, depositCount)
 	if err != nil {
 		status := http.StatusInternalServerError
-		if errors.Is(err, ErrLocalExitRootNotSettled) {
+		switch {
+		case errors.Is(err, ErrLocalExitRootNotSettled):
 			status = http.StatusConflict
+		case errors.Is(err, ErrTooManyClaims):
+			status = http.StatusBadRequest
+		case c.Request.Context().Err() != nil: // the client went away
+			return
 		}
 		respondErrorV2(c, status, err.Error())
 		return

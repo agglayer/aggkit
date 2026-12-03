@@ -156,3 +156,38 @@ func TestBuildClaimParamsNotSettled(t *testing.T) {
 	_, err := claimer.BuildClaimParamsV2(context.Background(), destAddr, nil)
 	require.ErrorIs(t, err, ErrLocalExitRootNotSettled)
 }
+
+// TestBuildClaimParamsBounded: without deposit_count, claim-params builds at most MaxClaimsWithoutDepositCount
+// claims (more is ErrTooManyClaims, before any proof is built); with deposit_count any one of them is served.
+// A cancelled request stops building proofs.
+func TestBuildClaimParamsBounded(t *testing.T) {
+	t.Parallel()
+
+	cert, err := LoadCertificate(writeSampleCert(t))
+	require.NoError(t, err)
+	claimer, destAddr := buildTestClaimer(t, cert.NewLocalExitRoot)
+	base := claimer.cert.Leaves[0]
+	leaves := make([]CertificateLeaf, 0, MaxClaimsWithoutDepositCount+1)
+	for i := range MaxClaimsWithoutDepositCount + 1 {
+		l := base
+		l.Amount = big.NewInt(int64(i + 1))
+		leaves = append(leaves, l)
+	}
+	claimer.cert.Leaves = leaves
+	claimer.localTree = fakeTreeForCert(claimer.cert)
+
+	_, err = claimer.BuildClaimParamsV2(context.Background(), destAddr, nil)
+	require.ErrorIs(t, err, ErrTooManyClaims)
+	require.ErrorContains(t, err, "has 21 exits (at most 20 without deposit_count)")
+
+	dc := uint32(testHistoricalLeaves + MaxClaimsWithoutDepositCount)
+	claims, err := claimer.BuildClaimParamsV2(context.Background(), destAddr, &dc)
+	require.NoError(t, err)
+	require.Len(t, claims, 1)
+	require.Equal(t, dc, claims[0].DepositCount)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = claimer.BuildClaimParamsV2(ctx, destAddr, &dc)
+	require.ErrorIs(t, err, context.Canceled)
+}

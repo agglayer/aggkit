@@ -6,6 +6,7 @@ import (
 
 	dbtypes "github.com/agglayer/aggkit/db/types"
 	"github.com/agglayer/aggkit/tools/exit_certificate/bridgesyncerlite"
+	"github.com/agglayer/aggkit/tree"
 	treetypes "github.com/agglayer/aggkit/tree/types"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
@@ -83,11 +84,20 @@ func TestLocalExitTreeProof(t *testing.T) {
 
 	var want treetypes.Proof
 	want[0] = common.HexToHash("0x99")
-	lt := &LocalExitTree{tree: stubReadTreer{proof: want}}
+	leaf := common.HexToHash("0x01")
+	lt := &LocalExitTree{tree: stubReadTreer{proof: want}, leaves: []localLeaf{{hash: leaf}}}
+	root := tree.CalculateRoot(leaf, want, 0)
 
-	got, err := lt.Proof(context.Background(), 0, common.Hash{})
+	got, err := lt.Proof(context.Background(), 0, root)
 	require.NoError(t, err)
 	require.Equal(t, want, got)
+
+	// A proof that does not lead to the root (e.g. zero siblings for a node the tree is missing) is refused.
+	_, err = lt.Proof(context.Background(), 0, common.HexToHash("0x1234"))
+	require.ErrorContains(t, err, "proof of deposit count 0 against local exit root")
+	// A deposit count beyond the tree.
+	_, err = lt.Proof(context.Background(), 1, root)
+	require.ErrorContains(t, err, "is not in the local exit tree")
 }
 
 func TestLocalExitTreeCloseNilDB(t *testing.T) {

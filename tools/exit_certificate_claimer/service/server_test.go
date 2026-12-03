@@ -2,6 +2,7 @@ package claimer
 
 import (
 	"encoding/json"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -115,6 +116,31 @@ func TestServerClaimParamsNotSettledConflict(t *testing.T) {
 
 	rec := doRequest(t, srv, apiBasePathV2+"/claim-params?address="+destAddr.Hex())
 	require.Equal(t, http.StatusConflict, rec.Code)
+}
+
+// An address with more than MaxClaimsWithoutDepositCount exits gets a 400 asking for deposit_count.
+func TestServerClaimParamsTooManyWithoutDepositCount(t *testing.T) {
+	t.Parallel()
+
+	cert, err := LoadCertificate(writeSampleCert(t))
+	require.NoError(t, err)
+	claimer, destAddr := buildTestClaimer(t, cert.NewLocalExitRoot)
+	leaves := make([]CertificateLeaf, 0, MaxClaimsWithoutDepositCount+1)
+	for i := range MaxClaimsWithoutDepositCount + 1 {
+		l := claimer.cert.Leaves[0]
+		l.Amount = big.NewInt(int64(i + 1))
+		leaves = append(leaves, l)
+	}
+	claimer.cert.Leaves = leaves
+	claimer.localTree = fakeTreeForCert(claimer.cert)
+	cfg := &Config{Address: "127.0.0.1", Port: 7080, ReadTimeoutSeconds: 1, WriteTimeoutSeconds: 1}
+	srv := NewServer(cfg, claimer, claimer.logger)
+
+	rec := doRequest(t, srv, apiBasePathV2+"/claim-params?address="+destAddr.Hex())
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.Contains(t, rec.Body.String(), "deposit_count")
+	rec = doRequest(t, srv, apiBasePathV2+"/claim-params?address="+destAddr.Hex()+"&deposit_count=6")
+	require.Equal(t, http.StatusOK, rec.Code)
 }
 
 // API v1 is removed: /claimer/v1/health keeps answering (only v2 is listed), any other v1 path is 410 Gone

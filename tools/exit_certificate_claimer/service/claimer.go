@@ -34,6 +34,15 @@ type LocalExitTreeReader interface {
 // settled on L1 yet (or the chosen leaf predates settlement).
 var ErrLocalExitRootNotSettled = errors.New("certificate new local exit root not settled in L1 info tree")
 
+// MaxClaimsWithoutDepositCount is the most exits /claimer/v2/claim-params builds claims (proofs) for in one
+// request without deposit_count. An address with more (e.g. the L1 escrow every Circle payout is destined to)
+// must ask for them one by one, with the deposit_count /bridges lists.
+const MaxClaimsWithoutDepositCount = 20
+
+// ErrTooManyClaims is returned when a claim-params request without deposit_count matches more than
+// MaxClaimsWithoutDepositCount exits.
+var ErrTooManyClaims = errors.New("too many exits for one claim-params request without deposit_count")
+
 // Claimer assembles claimAsset / claimMessage parameters for the bridge exits of a settled exit
 // certificate, combining the signed certificate, the L2 local exit tree, and the L1 Info Tree.
 type Claimer struct {
@@ -321,9 +330,17 @@ func (c *Claimer) buildClaims(ctx context.Context, sel exitSelection) ([]ClaimPa
 	if err != nil {
 		return nil, err
 	}
+	if sel.depositCount == nil && len(exits) > MaxClaimsWithoutDepositCount {
+		return nil, fmt.Errorf("%w: address %s has %d exits (at most %d without deposit_count): list them with "+
+			"/bridges and ask for each one with deposit_count", ErrTooManyClaims, sel.address.Hex(), len(exits),
+			MaxClaimsWithoutDepositCount)
+	}
 
 	claims := make([]ClaimParamsV2, 0, len(exits))
 	for i := range exits {
+		if err := ctx.Err(); err != nil { // the client is gone: stop building proofs
+			return nil, err
+		}
 		e := &exits[i]
 		localProof, err := c.localTree.Proof(ctx, e.depositCount, c.cert.NewLocalExitRoot)
 		if err != nil {

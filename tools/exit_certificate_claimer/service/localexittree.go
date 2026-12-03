@@ -114,11 +114,26 @@ func (l *LocalExitTree) Metadata(depositCount uint32) ([]byte, bool) {
 	return l.leaves[depositCount].metadata, true
 }
 
-// Proof returns the merkle proof of the leaf at depositCount against the given local exit root.
+// Proof returns the merkle proof of the leaf at depositCount against the given local exit root. The proof is
+// verified before it is returned: the tree returns zero siblings (with only a warning) for a node it is
+// missing, and such a proof must never be served.
 func (l *LocalExitTree) Proof(
 	ctx context.Context, depositCount uint32, localExitRoot common.Hash,
 ) (treetypes.Proof, error) {
-	return l.tree.GetProof(ctx, depositCount, localExitRoot)
+	leafHash, ok := l.LeafHash(depositCount)
+	if !ok {
+		return treetypes.Proof{}, fmt.Errorf("deposit count %d is not in the local exit tree (%d leaves)",
+			depositCount, len(l.leaves))
+	}
+	proof, err := l.tree.GetProof(ctx, depositCount, localExitRoot)
+	if err != nil {
+		return treetypes.Proof{}, err
+	}
+	if err := tree.VerifyProof(leafHash, proof, depositCount, localExitRoot); err != nil {
+		return treetypes.Proof{}, fmt.Errorf("proof of deposit count %d against local exit root %s: %w",
+			depositCount, localExitRoot.Hex(), err)
+	}
+	return proof, nil
 }
 
 // Close releases the underlying database connection.
