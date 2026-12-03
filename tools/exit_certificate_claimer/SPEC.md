@@ -229,6 +229,7 @@ ignore fields they do not know, and must not require these).
 | `height` | number | Height of the run's certificate. |
 | `certificate_hash` | string | Agglayer hash of the run's certificate (from `step-wait-result.json`). |
 | `data_version` | number | Data version of the archived run (its manifest's `dataVersion`). Absent when the claimer serves local files. |
+| `pending_bridges_from_height` | number | Set when the run has no `step-pending-l2-bridges.json` (a delta run never has one) and follow mode keeps serving the pending pre-certificate bridges of an earlier run: the height of the run they come from. Absent otherwise. |
 
 `follow` — follow mode (the claimer looks for the run of the next height and switches to it on its own).
 
@@ -267,7 +268,10 @@ break an older claimer, so an old claimer never serves data it does not understa
 **What changes for a client when the claimer switches run.** The exits of the previous run are all in the new
 one, with the same `deposit_count` and `global_index`; the new run adds exits. Claim parameters already
 returned stay valid on L1 (they are anchored to the settlement of the run they came from); the ones returned
-after the switch are anchored to the new run's settlement.
+after the switch are anchored to the new run's settlement. The pending pre-certificate bridges stay served
+too: when the new run was archived without `step-pending-l2-bridges.json` (a delta run never has one), the
+claimer keeps the list of the run it replaces (the deposit counts before the new certificate's exits, each
+still verified against the new run's tree) and `/health` shows `run.pending_bridges_from_height`.
 
 ### `GET /claimer/v2/bridges`
 
@@ -350,7 +354,7 @@ after the switch are anchored to the new run's settlement.
 | Name | Required | Type | Description |
 | ---- | -------- | ---- | ----------- |
 | `address` | yes | hex address | Same selection as `/bridges`. |
-| `deposit_count` | no | number (uint32) | Select a single exit by its exit-tree leaf index. When omitted, all the exits of the address are returned. An exit that does not belong to `address` is not returned (empty `claims`). |
+| `deposit_count` | no | number (uint32) | Select a single exit by its exit-tree leaf index. When omitted, all the exits of the address are returned, up to 20 (`MaxClaimsWithoutDepositCount`): an address with more gets a `400` and must ask for each exit with the `deposit_count` that `/bridges` lists. An exit that does not belong to `address` is not returned (empty `claims`). |
 
 **Response — `200 OK`**
 
@@ -427,11 +431,15 @@ contract, and `metadata` is the raw message payload. The proofs of a `Message` e
 checked exactly as for an asset (against the certificate's `new_local_exit_root`, anchored to the
 settlement L1 Info Tree leaf), and the `409` behaviour is the same.
 
+Every local exit tree proof is verified against the certificate's `new_local_exit_root` before it is
+returned (a proof that does not verify is a `500`, never a `200` with a bad proof), and the proofs of a
+request stop being built when its client disconnects.
+
 ### Error responses
 
 | Status | When |
 | ------ | ---- |
-| `400 Bad Request` | Missing or malformed `address`, or malformed `deposit_count`. |
+| `400 Bad Request` | Missing or malformed `address`, malformed `deposit_count`, or (`/claim-params`) more than 20 exits for `address` without `deposit_count`. |
 | `409 Conflict` | The certificate's local exit root is not yet settled in the L1 Info Tree leaf of its settlement. |
 | `500 Internal Server Error` | Unexpected failure assembling the response (DB read, proof generation, etc.). |
 

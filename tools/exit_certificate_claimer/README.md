@@ -38,7 +38,9 @@ deposit count and global index.
 > **Message exits and message routes (API v2).** A `Message` exit (`bridgeMessage`) is addressed to a
 > contract, and the holder it pays is only inside its `metadata` (e.g. the Circle USDC recovery:
 > `ZkMinterBurner` on the L2 → `L1Escrow` on L1, `metadata = abi.encode(holder, amount)`, claimed with
-> `claimMessage`, after which `L1Escrow` pays the holder in L1 USDC). With a
+> `claimMessage`, after which `L1Escrow` pays the holder in L1 USDC). Without `deposit_count`,
+> `/claimer/v2/claim-params` builds at most 20 claims: an address with more exits (such as `L1Escrow`, the
+> destination of every Circle payout) gets a `400` and must ask for each exit with its `deposit_count`. With a
 > [message route](#message-routes) configured for that pair of contracts, `/claimer/v2/bridges` and
 > `/claimer/v2/claim-params` find the exit by the holder's address, and `/claimer/v2/bridges` returns what
 > it decoded grouped in `decoded` (`decoder`, `beneficiary`, `amount`, `display_token`).
@@ -281,6 +283,10 @@ How it works, serving the run of height `h`:
    the old run's database is closed once none uses it.
 4. It checks `h+2` right away, so several runs archived while it was down or busy are applied one after
    another, in height order.
+
+A delta run never has `step-pending-l2-bridges.json`: when the new run has none, the claimer keeps serving
+the pending pre-certificate bridges of the run it replaces (each still verified against the new run's exit
+tree), and `/claimer/v2/health` shows where they come from in `run.pending_bridges_from_height`.
 
 **If anything fails** (the archive cannot be read, a file does not match the manifest, L1 is unreachable, the
 run's certificate is not the one expected at that height, …) the claimer **keeps serving the run it has**,
