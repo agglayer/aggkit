@@ -357,7 +357,7 @@ after it; with no such run before a height that is not archived, it serves none.
 | Name | Required | Type | Description |
 | ---- | -------- | ---- | ----------- |
 | `address` | yes | hex address | Same selection as `/bridges`. |
-| `deposit_count` | no | number (uint32) | Select a single exit by its exit-tree leaf index. When omitted, all the exits of the address are returned, up to 20 (`MaxClaimsWithoutDepositCount`): an address with more gets a `400` and must ask for each exit with the `deposit_count` that `/bridges` lists. An exit that does not belong to `address` is not returned (empty `claims`). |
+| `deposit_count` | no | number (uint32) | Select a single exit by its exit-tree leaf index. When omitted, all the exits of the address are returned, up to 20 (`MaxClaimsWithoutDepositCount`): an address with more gets a `400` and must ask for each exit with the `deposit_count` that `/bridges` lists. The limit is checked after the settlement checks (settled local exit root, rollup exit tree proof shared by every claim) and before any per-exit local exit tree proof. An exit that does not belong to `address` is not returned (empty `claims`). |
 
 **Response — `200 OK`**
 

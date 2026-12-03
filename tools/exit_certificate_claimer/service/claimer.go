@@ -36,7 +36,9 @@ var ErrLocalExitRootNotSettled = errors.New("certificate new local exit root not
 
 // MaxClaimsWithoutDepositCount is the most exits /claimer/v2/claim-params builds claims (proofs) for in one
 // request without deposit_count. An address with more (e.g. the L1 escrow every Circle payout is destined to)
-// must ask for them one by one, with the deposit_count /bridges lists.
+// must ask for them one by one, with the deposit_count /bridges lists. The limit is checked once the
+// settlement is verified (the settled local exit root read and the rollup exit tree proof every claim shares),
+// before any per-exit local exit tree proof is built.
 const MaxClaimsWithoutDepositCount = 20
 
 // ErrTooManyClaims is returned when a claim-params request without deposit_count matches more than

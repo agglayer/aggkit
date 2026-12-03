@@ -40,7 +40,9 @@ deposit count and global index.
 > `ZkMinterBurner` on the L2 → `L1Escrow` on L1, `metadata = abi.encode(holder, amount)`, claimed with
 > `claimMessage`, after which `L1Escrow` pays the holder in L1 USDC). Without `deposit_count`,
 > `/claimer/v2/claim-params` builds at most 20 claims: an address with more exits (such as `L1Escrow`, the
-> destination of every Circle payout) gets a `400` and must ask for each exit with its `deposit_count`. With a
+> destination of every Circle payout) gets a `400` and must ask for each exit with its `deposit_count` (the
+> `400` comes after the settlement checks and the rollup exit tree proof shared by every claim, before any
+> per-exit proof is built). With a
 > [message route](#message-routes) configured for that pair of contracts, `/claimer/v2/bridges` and
 > `/claimer/v2/claim-params` find the exit by the holder's address, and `/claimer/v2/bridges` returns what
 > it decoded grouped in `decoded` (`decoder`, `beneficiary`, `amount`, `display_token`).

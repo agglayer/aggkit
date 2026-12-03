@@ -158,7 +158,8 @@ func TestBuildClaimParamsNotSettled(t *testing.T) {
 }
 
 // TestBuildClaimParamsBounded: without deposit_count, claim-params builds at most MaxClaimsWithoutDepositCount
-// claims (more is ErrTooManyClaims, before any proof is built); with deposit_count any one of them is served.
+// claims (more is ErrTooManyClaims, after the settlement checks and the rollup exit tree proof every claim
+// shares, before any per-exit local exit tree proof); with deposit_count any one of them is served.
 // A cancelled request stops building proofs.
 func TestBuildClaimParamsBounded(t *testing.T) {
 	t.Parallel()
