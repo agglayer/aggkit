@@ -719,6 +719,9 @@ step:
   (`exit-certificate-signed.json`, or `exit-certificate-full.json` in delta mode);
 - takes the run prefix from that certificate's header (`network_id`, `height`), checked against `l2NetworkId`
   and against the height Step H wrote (`step-h-previous-local-exit-root.json`);
+- when `agglayerClient.grpc.url` is set, checks with the agglayer that the certificate of
+  `step-wait-result.json` is settled at that height and with that `new_local_exit_root` (a certificate file
+  rebuilt after the settlement is refused before anything is uploaded); without it, it only warns;
 - uploads every file of `outputDir` except the claimer's L1 Info Tree DBs (`L1InfoTreeSync.sqlite`,
   `l1infotree_multidownloader.sqlite`), SQLite side files (`-wal`/`-shm`/`-journal`) and `archiveCacheDir` if
   it is inside `outputDir`. Each SQLite DB is checkpointed first, so its main file is complete (it fails if a
@@ -727,7 +730,8 @@ step:
   compressed CRC32C, which must be known up front), so that directory needs room for the largest compressed
   file. As a reference, the Cardona exit-tree DB goes from 734 MB to 229 MB;
 - never overwrites: each object is created with a "does not exist" precondition and carries the original
-  file's SHA-256 as metadata (`source-sha256`). An object already there for the same original file is kept,
+  file's SHA-256 as metadata (`source-sha256`); a file that changed between hashing and compressing it (e.g. a
+  DB still being written) is refused before its object is created. An object already there for the same original file is kept,
   so **re-running after a failed upload resumes it**; one made from another file is an error. If the prefix
   already has a manifest, the step succeeds without uploading when it lists the same files, and fails
   otherwise (another run already settled that height);

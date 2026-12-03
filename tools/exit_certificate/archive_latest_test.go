@@ -10,6 +10,7 @@ import (
 	"github.com/agglayer/aggkit/agglayer"
 	"github.com/agglayer/aggkit/agglayer/mocks"
 	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
+	aggkitgrpc "github.com/agglayer/aggkit/grpc"
 	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive"
 	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive/archivetest"
 	"github.com/ethereum/go-ethereum/common"
@@ -30,7 +31,7 @@ func archivePreviousRun(t *testing.T, objs *archivetest.Objects, height uint64) 
 	cfg := &Config{L2NetworkID: deltaTestNetworkID, Options: Options{
 		OutputDir: dir, ArchiveURI: testArchiveURI, ArchiveCacheDir: t.TempDir(),
 	}}
-	require.NoError(t, runUpload(context.Background(), cfg, archivetest.Opener(t, objs)))
+	require.NoError(t, runUpload(context.Background(), cfg, archivetest.Opener(t, objs), nil))
 	base, err := runarchive.ParseURI(testArchiveURI)
 	require.NoError(t, err)
 	return base.Run(deltaTestNetworkID, height), root
@@ -277,4 +278,44 @@ func TestLastSettledHeight(t *testing.T) {
 	}
 	_, _, err = lastSettledHeight(context.Background(), cfg, broken)
 	require.ErrorContains(t, err, "unavailable")
+}
+
+// TestRunUploadChecksTheAgglayerHeader: with an agglayer configured, --step upload archives the run only when
+// the agglayer's header of step-wait-result.json's certificate is settled at the certificate file's height
+// and new_local_exit_root (a certificate rebuilt after the settlement is refused before anything is written).
+func TestRunUploadChecksTheAgglayerHeader(t *testing.T) {
+	t.Parallel()
+	dir, root := writePreviousRun(t, fileSignedCertificate, 3, nil)
+	var cert agglayertypes.Certificate
+	require.NoError(t, loadJSON(dir, fileSignedCertificate, &cert))
+	certHash := common.HexToHash("0x99") // writePreviousRun's step-wait-result.json
+	opener := func(h *agglayertypes.CertificateHeader) agglayerClientOpener {
+		return func(*Config) (agglayer.AgglayerClientInterface, error) {
+			client := mocks.NewAgglayerClientMock(t)
+			client.EXPECT().GetCertificateHeader(mock.Anything, certHash).Return(h, nil)
+			return client, nil
+		}
+	}
+	settled := func(height uint64, ler common.Hash) *agglayertypes.CertificateHeader {
+		return &agglayertypes.CertificateHeader{NetworkID: deltaTestNetworkID, Height: height, CertificateID: certHash,
+			NewLocalExitRoot: ler, Status: agglayertypes.Settled}
+	}
+	objs := &archivetest.Objects{}
+	cfg := &Config{L2NetworkID: deltaTestNetworkID, Options: Options{
+		OutputDir: dir, ArchiveURI: testArchiveURI, ArchiveCacheDir: t.TempDir(),
+		AgglayerClient: agglayer.ClientConfig{GRPC: &aggkitgrpc.ClientConfig{URL: "agglayer:4443"}},
+	}}
+
+	err := runUpload(context.Background(), cfg, archivetest.Opener(t, objs), opener(settled(cert.Height+1, root)))
+	require.ErrorContains(t, err, "was it rebuilt after the settlement?")
+	err = runUpload(context.Background(), cfg, archivetest.Opener(t, objs), opener(settled(cert.Height, common.Hash{1})))
+	require.ErrorContains(t, err, "was it rebuilt after the settlement?")
+	pending := settled(cert.Height, root)
+	pending.Status = agglayertypes.Pending
+	err = runUpload(context.Background(), cfg, archivetest.Opener(t, objs), opener(pending))
+	require.ErrorContains(t, err, "status Pending")
+	require.Empty(t, objs.Creates, "nothing archived")
+
+	require.NoError(t, runUpload(context.Background(), cfg, archivetest.Opener(t, objs), opener(settled(cert.Height, root))))
+	require.NotEmpty(t, objs.Creates)
 }

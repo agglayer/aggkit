@@ -261,7 +261,7 @@ func selectPreviousRunFiles(m *runarchive.Manifest) ([]string, error) {
 // Info Tree databases are left out. Run every other step on this output dir (pending_claims included)
 // before: the archive is write-once and the prefix is fixed by the certificate height, so files added
 // afterwards are never archived.
-func runUpload(ctx context.Context, cfg *Config, open archiveOpener) error {
+func runUpload(ctx context.Context, cfg *Config, open archiveOpener, openAgglayer agglayerClientOpener) error {
 	log.Info("═══════════════════════════════════════════")
 	log.Info(" STEP UPLOAD — Archive the settled run")
 	log.Info("═══════════════════════════════════════════")
@@ -293,6 +293,9 @@ func runUpload(ctx context.Context, cfg *Config, open archiveOpener) error {
 	}
 	header, err := runCertificateHeader(cfg, dir, certFile)
 	if err != nil {
+		return err
+	}
+	if err := checkUploadSettled(ctx, cfg, openAgglayer, wait.CertificateHash, certFile, header); err != nil {
 		return err
 	}
 	loc := base.Run(header.NetworkID, header.Height)
@@ -362,6 +365,42 @@ func runUpload(ctx context.Context, cfg *Config, open archiveOpener) error {
 	log.Infof("Archived run: %s (manifest sha256 %s). Use it as options.previousRun of the next delta.",
 		loc, res.ManifestSHA256)
 	log.Info("STEP UPLOAD complete")
+	return nil
+}
+
+// checkUploadSettled ties the run about to be archived to the certificate the agglayer settled: the header
+// the agglayer has for step-wait-result.json's certificate hash must be settled, for this network, at the
+// certificate file's height and with its new_local_exit_root. It catches a certificate file rebuilt after the
+// settlement (h/i/sign re-run in a settled dir), which would otherwise take the write-once prefix of a height
+// it was never settled at. Without options.agglayerClient.grpc.url it only warns.
+func checkUploadSettled(
+	ctx context.Context, cfg *Config, openAgglayer agglayerClientOpener, certHash common.Hash, certFile string,
+	header *certificateHeader,
+) error {
+	if cfg.Options.AgglayerClient.GRPC == nil || cfg.Options.AgglayerClient.GRPC.URL == "" {
+		log.Warnf("⚠️  options.agglayerClient.grpc.url not set: the run's height %d is not cross-checked with the "+
+			"agglayer's header of certificate %s", header.Height, certHash.Hex())
+		return nil
+	}
+	client, err := openAgglayer(cfg)
+	if err != nil {
+		return fmt.Errorf("step %s: %w", stepUpload, err)
+	}
+	got, err := client.GetCertificateHeader(ctx, certHash)
+	if err != nil {
+		return fmt.Errorf("step %s: get the agglayer's header of certificate %s: %w", stepUpload, certHash.Hex(), err)
+	}
+	if got == nil {
+		return fmt.Errorf("step %s: the agglayer has no certificate %s (step-wait-result.json)", stepUpload,
+			certHash.Hex())
+	}
+	if !got.Status.IsSettled() || got.NetworkID != header.NetworkID || got.Height != header.Height ||
+		got.NewLocalExitRoot != header.NewLocalExitRoot {
+		return fmt.Errorf("step %s: %s (network %d, height %d, new_local_exit_root %s) is not the certificate the "+
+			"agglayer has for %s (status %s, network %d, height %d, new_local_exit_root %s): was it rebuilt after "+
+			"the settlement?", stepUpload, certFile, header.NetworkID, header.Height, header.NewLocalExitRoot.Hex(),
+			certHash.Hex(), got.Status, got.NetworkID, got.Height, got.NewLocalExitRoot.Hex())
+	}
 	return nil
 }
 
