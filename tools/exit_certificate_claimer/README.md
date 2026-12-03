@@ -288,6 +288,13 @@ A delta run never has `step-pending-l2-bridges.json`: when the new run has none,
 the pending pre-certificate bridges of the run it replaces (each still verified against the new run's exit
 tree), and `/claimer/v2/health` shows where they come from in `run.pending_bridges_from_height`.
 
+The same holds when the claimer **starts** (or restarts) on a run of the archive layout without that file,
+follow mode or not: it reads the manifests of `h-1`, `h-2`, … back to the last run that has
+`step-pending-l2-bridges.json`, downloads that file and, for each run in between, the certificate and local
+exit tree, and drops the bridges a later certificate covers, exactly as follow mode would have done from that
+run (the temporary copies are removed). If the walk reaches a height that is not archived (or height 0)
+first, no pending bridges are served and the log says so.
+
 **If anything fails** (the archive cannot be read, a file does not match the manifest, L1 is unreachable, the
 run's certificate is not the one expected at that height, …) the claimer **keeps serving the run it has**,
 logs a warning and tries again at the next check. What was already downloaded or synced is kept. One attempt

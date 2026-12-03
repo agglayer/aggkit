@@ -76,6 +76,11 @@ func run(c *cli.Context, logger *log.Logger) error {
 	if err != nil {
 		return err
 	}
+	// A delta run is archived without pending bridges: take them from the earlier runs, as follow mode would.
+	if err := inheritPendingBridges(ctx, cfg, initial, runarchive.Open, logger); err != nil {
+		initial.retire()
+		return fmt.Errorf("pending pre-certificate bridges of earlier runs: %w", err)
+	}
 	server := newServer(cfg, initial, logger)
 	defer server.runs.close()
 

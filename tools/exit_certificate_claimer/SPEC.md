@@ -229,7 +229,7 @@ ignore fields they do not know, and must not require these).
 | `height` | number | Height of the run's certificate. |
 | `certificate_hash` | string | Agglayer hash of the run's certificate (from `step-wait-result.json`). |
 | `data_version` | number | Data version of the archived run (its manifest's `dataVersion`). Absent when the claimer serves local files. |
-| `pending_bridges_from_height` | number | Set when the run has no `step-pending-l2-bridges.json` (a delta run never has one) and follow mode keeps serving the pending pre-certificate bridges of an earlier run: the height of the run they come from. Absent otherwise. |
+| `pending_bridges_from_height` | number | Set when the run has no `step-pending-l2-bridges.json` (a delta run never has one) and the claimer serves the pending pre-certificate bridges of an earlier run (kept by follow mode, or found walking back the archive at startup): the height of the run they come from. Absent otherwise. |
 
 `follow` — follow mode (the claimer looks for the run of the next height and switches to it on its own).
 
@@ -271,7 +271,10 @@ returned stay valid on L1 (they are anchored to the settlement of the run they c
 after the switch are anchored to the new run's settlement. The pending pre-certificate bridges stay served
 too: when the new run was archived without `step-pending-l2-bridges.json` (a delta run never has one), the
 claimer keeps the list of the run it replaces (the deposit counts before the new certificate's exits, each
-still verified against the new run's tree) and `/health` shows `run.pending_bridges_from_height`.
+still verified against the new run's tree) and `/health` shows `run.pending_bridges_from_height`. A claimer
+started on such a run (a delta, at a restart or with `runSourceHeight`) gets the same list: it walks back the
+archive to the last run with `step-pending-l2-bridges.json` and applies the same filter through every run
+after it; with no such run before a height that is not archived, it serves none.
 
 ### `GET /claimer/v2/bridges`
 

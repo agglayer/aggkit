@@ -220,6 +220,7 @@ func (e *followEnv) start(height uint64, tweak func(*Config)) *followClaimer {
 	require.NoError(t, fetchRunSource(context.Background(), cfg, logger, open))
 	initial, err := loadRun(context.Background(), cfg, cfg.servedRun, e.l1.open, logger)
 	require.NoError(t, err)
+	require.NoError(t, inheritPendingBridges(context.Background(), cfg, initial, open, logger))
 	server := newServer(cfg, initial, logger)
 	t.Cleanup(server.runs.close)
 	follow, err := newFollower(cfg, server, e.l1.open, open, logger)

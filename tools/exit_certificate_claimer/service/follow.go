@@ -307,9 +307,10 @@ func (f *follower) checkNextRun(next *servedRun, height uint64) error {
 // carryPendingBridges keeps serving the pending pre-certificate bridges when the next run was archived
 // without step-pending-l2-bridges.json (a delta run never has one; pending_claims is a standalone step of
 // the full pipeline that must run before upload):
-// the served run's list, filtered to the deposit counts before the next certificate's exits, goes to the
-// next run, and /health says where it comes from (RunInfo.PendingBridgesFromHeight). Each one is still
-// verified against the next run's local exit tree when a claim is built (verifyPending).
+// the served run's list, filtered by carryPending to the next run, goes to the next run, and /health says
+// where it comes from (RunInfo.PendingBridgesFromHeight). Each one is still verified against the next run's
+// local exit tree when a claim is built (verifyPending). A claimer started on such a run gets the same list
+// from the earlier runs of the archive (inheritPendingBridges).
 func (f *follower) carryPendingBridges(next *servedRun, height uint64) error {
 	if next.files == nil || next.files.PendingBridges != "" {
 		return nil
@@ -318,18 +319,9 @@ func (f *follower) carryPendingBridges(next *servedRun, height uint64) error {
 	if len(cur.claimer.pending) == 0 {
 		return nil
 	}
-	first, err := next.claimer.certificateFirstDepositCount()
-	if err != nil {
+	carried, err := carryPending(cur.claimer.pending, next.claimer)
+	if err != nil || len(carried) == 0 {
 		return err
-	}
-	carried := make([]exitcertificate.PendingBridge, 0, len(cur.claimer.pending))
-	for _, p := range cur.claimer.pending {
-		if p.DepositCount < first {
-			carried = append(carried, p)
-		}
-	}
-	if len(carried) == 0 {
-		return nil
 	}
 	from := height - 1
 	if cur.info != nil && cur.info.PendingBridgesFromHeight != nil {
@@ -343,6 +335,25 @@ func (f *follower) carryPendingBridges(next *servedRun, height uint64) error {
 		"only if pending_claims ran before upload): keeping the %d pending pre-certificate bridges of the run of "+
 		"height %d", height, exitcertificate.FileStepPendingBridges, len(carried), from)
 	return nil
+}
+
+// carryPending returns the pending bridges of a run that the next run, archived without
+// step-pending-l2-bridges.json, keeps serving: those before the first exit of its certificate (a bridge the
+// next certificate covers is one of its exits, no longer pending).
+func carryPending(
+	pending []exitcertificate.PendingBridge, next *Claimer,
+) ([]exitcertificate.PendingBridge, error) {
+	first, err := next.certificateFirstDepositCount()
+	if err != nil {
+		return nil, err
+	}
+	carried := make([]exitcertificate.PendingBridge, 0, len(pending))
+	for _, p := range pending {
+		if p.DepositCount < first {
+			carried = append(carried, p)
+		}
+	}
+	return carried, nil
 }
 
 // cleanup removes the local copy of the run that was replaced, when configured to and when it is a
