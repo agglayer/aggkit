@@ -118,6 +118,9 @@ info leaf has none of its own). A skipped step never becomes `inProgress`, so `s
 `WaitingGERInjection` and `WaitingL1InfoLeafAvailable` (one bridge-service request each); the
 certificate and settlement steps of routes leaving an L2 stay `"skipped"`. A failed backfill is
 silent: no `error`, no retry count, no change to `tracking_status`; it is tried again next tick.
+Each attempt has its own 5 s deadline (`DefaultEngineBackfillTimeout`) outside the bridge's
+resolution budget, so a bridge service that hangs on a skipped step never leaves the claim's own
+checks (re-check, finality) without time.
 The backfill runs before anything can decide the claim is final, so the tick in which the claim
 becomes final gets one last attempt (on a destination whose bridge service follows finalized
 blocks, the GER injection and the claim's finality show up at about the same time). Once the claim

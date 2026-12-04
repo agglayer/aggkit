@@ -39,6 +39,11 @@ const (
 	// domain.ResolveSteps). Short on purpose: it only shortcuts a step the tracker would otherwise
 	// reach anyway, and a destination whose RPC hangs must not hold the resolution round
 	DefaultEnginePendingClaimCheckTimeout = 5 * time.Second
+	// DefaultEngineBackfillTimeout is the default EngineConfig.BackfillTimeout: how long one
+	// attempt to backfill a bridge's skipped steps may take (see domain.BackfillSkippedSteps).
+	// Short on purpose: the backfill is optional, it is tried again on every tick, and a hanging
+	// source must not hold the resolution round
+	DefaultEngineBackfillTimeout = 5 * time.Second
 	// DefaultEngineMaxConcurrentResolutions is the default EngineConfig.MaxConcurrentResolutions:
 	// how many active bridges tick resolves at once
 	DefaultEngineMaxConcurrentResolutions = 50
@@ -72,6 +77,10 @@ type EngineConfig struct {
 	// "try again next tick". Not configurable from TOML. A value <= 0 falls back to
 	// DefaultEnginePendingClaimCheckTimeout
 	PendingClaimCheckTimeout time.Duration
+	// BackfillTimeout bounds one attempt to backfill the steps the claimed-bridge fallback skipped
+	// (see Engine.backfill); it runs outside, and does not consume, ResolveTimeout. Not
+	// configurable from TOML. A value <= 0 falls back to DefaultEngineBackfillTimeout
+	BackfillTimeout time.Duration
 }
 
 // withDefaults returns cfg with every zero-value tunable replaced by its default
@@ -96,6 +105,9 @@ func (cfg EngineConfig) withDefaults() EngineConfig {
 	}
 	if cfg.PendingClaimCheckTimeout <= 0 {
 		cfg.PendingClaimCheckTimeout = DefaultEnginePendingClaimCheckTimeout
+	}
+	if cfg.BackfillTimeout <= 0 {
+		cfg.BackfillTimeout = DefaultEngineBackfillTimeout
 	}
 	return cfg
 }
@@ -377,9 +389,10 @@ func (e *Engine) tick(ctx context.Context) {
 // (domain.FinalizeClaim). The steps the claimed-bridge fallback skipped are backfilled
 // (domain.BackfillSkippedSteps) before each point where the claim can be found final. A backward
 // move is persisted and published like any other change
-func (e *Engine) resolveBridgeStep(ctx context.Context, tracking *domain.TrackingData) error {
-	ctx, cancel := context.WithTimeout(ctx, e.cfg.ResolveTimeout)
-	defer cancel()
+func (e *Engine) resolveBridgeStep(parent context.Context, tracking *domain.TrackingData) error {
+	budget := newResolveBudget(parent, e.cfg.ResolveTimeout)
+	defer func() { budget.cancel() }()
+	ctx := budget.ctx
 
 	id := tracking.ID()
 	originalTx := tracking.BridgeTx()
@@ -404,7 +417,8 @@ func (e *Engine) resolveBridgeStep(ctx context.Context, tracking *domain.Trackin
 	// the steps the claimed-bridge fallback skipped are filled in as the sources catch up, before
 	// anything can decide the claim is final (ReverifySteps re-checks a Done claim's finality):
 	// once final, whatever is still skipped stays so
-	resolved = domain.BackfillSkippedSteps(ctx, e.logger, e.resolvers, resolved)
+	resolved = e.backfill(parent, budget, resolved)
+	ctx = budget.ctx
 	checked := domain.ReverifySteps(ctx, e.logger, e.checkers, resolved, e.now())
 	claimedBefore := checked.ClaimDone()
 
@@ -416,8 +430,8 @@ func (e *Engine) resolveBridgeStep(ctx context.Context, tracking *domain.Trackin
 	if !claimedBefore && stepped.ClaimDone() {
 		// the claim was found this tick, possibly right after skipping steps: one more backfill
 		// attempt before FinalizeClaim, which may close the tracking for good
-		stepped = domain.BackfillSkippedSteps(ctx, e.logger, e.resolvers, stepped)
-		stepped = domain.FinalizeClaim(ctx, e.logger, e.checkers, stepped)
+		stepped = e.backfill(parent, budget, stepped)
+		stepped = domain.FinalizeClaim(budget.ctx, e.logger, e.checkers, stepped)
 	}
 
 	txChanged := originalTx.String() != stepped.BridgeTx().String()
@@ -425,6 +439,47 @@ func (e *Engine) resolveBridgeStep(ctx context.Context, tracking *domain.Trackin
 		return e.persist(id, stepped.BridgeTx(), stepped.AllSteps())
 	}
 	return nil
+}
+
+// backfill runs domain.BackfillSkippedSteps for tracking under its own deadline
+// (EngineConfig.BackfillTimeout, from parent), never under the resolution budget: it is optional,
+// and a skipped step's source that hangs must not starve the mandatory claim work after it
+// (ReverifySteps, FinalizeClaim). The time it took is given back to budget, so that work keeps the
+// whole ResolveTimeout it would have without backfilling
+func (e *Engine) backfill(
+	parent context.Context, budget *resolveBudget, tracking *domain.TrackingData,
+) *domain.TrackingData {
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(parent, e.cfg.BackfillTimeout)
+	defer cancel()
+	backfilled := domain.BackfillSkippedSteps(ctx, e.logger, e.resolvers, tracking)
+	budget.extend(time.Since(start))
+	return backfilled
+}
+
+// resolveBudget is the deadline of one bridge's resolution (EngineConfig.ResolveTimeout), which
+// can be pushed back by the time spent on optional work run outside it (see Engine.backfill)
+type resolveBudget struct {
+	parent   context.Context
+	deadline time.Time
+	ctx      context.Context
+	cancel   context.CancelFunc
+}
+
+func newResolveBudget(parent context.Context, timeout time.Duration) *resolveBudget {
+	b := &resolveBudget{parent: parent, deadline: time.Now().Add(timeout)}
+	b.ctx, b.cancel = context.WithDeadline(parent, b.deadline)
+	return b
+}
+
+// extend pushes the deadline back by d; ctx is replaced by a context with the new deadline
+func (b *resolveBudget) extend(d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	b.cancel()
+	b.deadline = b.deadline.Add(d)
+	b.ctx, b.cancel = context.WithDeadline(b.parent, b.deadline)
 }
 
 // resolveBridgeTx returns the bridge's resolved facts and its current expected path. Unlike a

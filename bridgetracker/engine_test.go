@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math/big"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1573,4 +1574,93 @@ func TestEngineNoBackfillAfterFinal(t *testing.T) {
 	tracking = mustGet(t, store, id)
 	require.Equal(t, types.StepStatusSkipped, stepStatus(tracking, types.StepWaitingGERInjection))
 	require.Equal(t, types.StepStatusSkipped, stepStatus(tracking, types.StepWaitingL1InfoLeafAvailable))
+}
+
+// hangingInjectionGERs is fakeSources as GERSource, whose InjectedGERAtIndex hangs until the
+// caller's context ends while hang is set (a destination bridge service that stopped answering)
+type hangingInjectionGERs struct {
+	*fakeSources
+	hang *atomic.Bool
+}
+
+func (h hangingInjectionGERs) InjectedGERAtIndex(
+	ctx context.Context, bridge *BridgeInfo, leafIndex uint32,
+) (*types.GERData, error) {
+	if h.hang.Load() {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return h.fakeSources.InjectedGERAtIndex(ctx, bridge, leafIndex)
+}
+
+// ctxClaims is fakeSources as ClaimChecker/ClaimSource failing, like a real client, once the
+// caller's context has ended
+type ctxClaims struct{ *fakeSources }
+
+func (c ctxClaims) IsClaimed(ctx context.Context, bridge *BridgeInfo) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	return c.fakeSources.IsClaimed(ctx, bridge)
+}
+
+func (c ctxClaims) ClaimFor(ctx context.Context, bridge *BridgeInfo) (*types.ClaimResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return c.fakeSources.ClaimFor(ctx, bridge)
+}
+
+// TestEngineHangingBackfillDoesNotStarveTheClaim pins that the backfill of skipped steps runs
+// under its own deadline (EngineConfig.BackfillTimeout) and does not consume the resolution
+// budget: with the skipped injection's source hanging, the mandatory claim work of the same tick
+// still runs on a live context, so a final claim closes the tracking and a removed claim rewinds it
+func TestEngineHangingBackfillDoesNotStarveTheClaim(t *testing.T) {
+	setup := func(t *testing.T) (*Engine, *memoryRegistry, *fakeSources, *atomic.Bool, TrackingID) {
+		t.Helper()
+		id := TrackingID{NetworkID: 0, TxHash: testHash}
+		f := &fakeSources{bridge: &BridgeInfo{
+			NetworkID: 0, LeafType: types.BridgeLeafTypeAsset, DestinationNetwork: 1, BlockNumber: 500, LogIndex: 1,
+		}}
+		ger := common.HexToHash("0x0a")
+		blockNumber := uint64(10)
+		f.originGER = &types.GERData{NetworkID: 0, GER: &ger, BlockNumber: &blockNumber, LERType: types.LERTypeMainnet}
+		hang := &atomic.Bool{}
+		sources := f.engineSources()
+		sources.GERs = hangingInjectionGERs{fakeSources: f, hang: hang}
+		sources.ClaimChecker = ctxClaims{f}
+		sources.Claims = ctxClaims{f}
+		store := newMemoryRegistry(0)
+		engine, err := NewEngine(EngineConfig{
+			UnresolvedTimeout: time.Minute, ResolveTimeout: 300 * time.Millisecond, BackfillTimeout: 30 * time.Millisecond,
+		}, log.WithFields("module", "engine_test"), store, sources)
+		require.NoError(t, err)
+		mustRegister(t, store, id)
+
+		f.claimed = true // seen while the injection is pending: skipped
+		engine.tick(t.Context())
+		tracking := mustGet(t, store, id)
+		require.Equal(t, types.StepStatusSkipped, stepStatus(tracking, types.StepWaitingGERInjection))
+		hang.Store(true)
+		return engine, store, f, hang, id
+	}
+
+	t.Run("a final claim still closes the tracking", func(t *testing.T) {
+		engine, store, f, _, id := setup(t)
+		f.claim = &types.ClaimResult{ClaimTx: common.HexToHash("0x0c"), BlockNumber: 700} // final (finalReorgPorts)
+		engine.tick(t.Context())
+		tracking := mustGet(t, store, id)
+		require.Equal(t, types.TrackingStatusFinished, tracking.TrackingStatus())
+		require.Equal(t, types.TrackerClaimStatusClaimedFinalized, tracking.ClaimStatus())
+		require.Equal(t, types.StepStatusSkipped, stepStatus(tracking, types.StepWaitingGERInjection))
+	})
+
+	t.Run("a removed claim still rewinds the tracking", func(t *testing.T) {
+		engine, store, f, _, id := setup(t)
+		f.claimed = false
+		engine.tick(t.Context())
+		tracking := mustGet(t, store, id)
+		require.Equal(t, types.TrackerClaimStatusPending, tracking.ClaimStatus())
+		require.Equal(t, types.StepWaitingGERInjection, tracking.AllSteps()[*tracking.StepIndex()].Step)
+	})
 }
