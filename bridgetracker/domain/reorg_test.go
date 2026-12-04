@@ -834,7 +834,7 @@ func TestReverifyStepsClaimGoneReopensStepsSkippedWhilePending(t *testing.T) {
 			resolve := func(tracking *domain.TrackingData, now time.Time) *domain.TrackingData {
 				t.Helper()
 				resolved, err := domain.ResolveSteps(
-					t.Context(), reorgLogger, resolvers, checkers.claimed, true, tracking, now)
+					t.Context(), reorgLogger, resolvers, checkers.claimed, time.Minute, tracking, now)
 				require.NoError(t, err)
 				return resolved
 			}

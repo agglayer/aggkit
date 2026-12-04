@@ -134,10 +134,14 @@ func blockTimePtr(ts *uint64) *time.Time {
 // indexes finalized blocks reports a GER injection, and the claim itself, long after a claimer
 // working on the latest block has used them), and the tracking would otherwise stay pending
 // while the activity endpoint, which asks isClaimed() directly, already reports the bridge
-// claimed. It runs on every call while checkClaimWhilePending is true (false disables it): the
-// tracker's ClaimChecker reads through a cache shared with the activity endpoint (see
+// claimed. It runs on every call while pendingClaimCheckTimeout is positive (<= 0 disables it):
+// the tracker's ClaimChecker reads through a cache shared with the activity endpoint (see
 // bridgetracker.ClaimStateCache), so asking on every tick costs an on-chain call only once the
-// cached value is older than its TTL. It never runs for StepClaimed (never
+// cached value is older than its TTL. Being only opportunistic, this check is bounded by
+// pendingClaimCheckTimeout, independently of ctx: a destination whose RPC hangs must not hold the
+// engine's resolution round (and its shared concurrency slots) for the whole ctx budget. A check
+// that does not answer in time counts as "not known yet": the step stays pending, silently, and
+// the check runs again next call. It never runs for StepClaimed (never
 // skipped), for StepWaitingClaim (its own resolver has just asked isClaimed() itself), nor in a
 // call that already made the check for a recorded error. If the bridge is claimed, the steps are
 // skipped exactly as above, except that the pending step carries no Error (it never failed);
@@ -148,7 +152,7 @@ func ResolveSteps(
 	logger aggkitcommon.Logger,
 	resolvers map[types.BridgeStep]StepResolver,
 	claimChecker ClaimChecker,
-	checkClaimWhilePending bool,
+	pendingClaimCheckTimeout time.Duration,
 	tracking *TrackingData, now time.Time,
 ) (*TrackingData, error) {
 	for {
@@ -185,8 +189,11 @@ func ResolveSteps(
 		result, err := resolver.Resolve(logger, ctx, tracking, idx)
 		switch {
 		case errors.Is(err, ErrStepPending):
-			if checkClaimWhilePending && !claimChecked && pendingClaimCheckApplies(tracking.AllSteps(), idx) {
-				if skipped, ok := trySkipToClaimed(ctx, claimChecker, tracking, idx, nil, now); ok {
+			if pendingClaimCheckTimeout > 0 && !claimChecked && pendingClaimCheckApplies(tracking.AllSteps(), idx) {
+				checkCtx, cancel := context.WithTimeout(ctx, pendingClaimCheckTimeout)
+				skipped, ok := trySkipToClaimed(checkCtx, claimChecker, tracking, idx, nil, now)
+				cancel()
+				if ok {
 					logger.Infof("%s: claimed on network %d while %s was still pending: skipping to %s",
 						tracking.ID(), tracking.Info().DestinationNetwork, step.Step, types.StepClaimed)
 					tracking = skipped

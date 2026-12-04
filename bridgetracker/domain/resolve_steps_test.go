@@ -500,7 +500,7 @@ func TestResolveSteps(t *testing.T) {
 			tracking := newTracking(tc.bridgeType, tc.prevSteps, now)
 
 			result, err := ResolveSteps(
-				context.Background(), log.NewLoggerNil(), testResolvers(&tc.facts), &tc.facts, false, tracking, now,
+				context.Background(), log.NewLoggerNil(), testResolvers(&tc.facts), &tc.facts, 0, tracking, now,
 			)
 			require.NoError(t, err)
 			require.Equal(t, tc.expectedQueried, tc.facts.queried)
@@ -549,7 +549,7 @@ func TestResolveStepsClaimedNotIndexedYet(t *testing.T) {
 	}, now)
 	facts := fakeFacts{claimed: true} // isClaimed() -> true; ClaimFor (claim) left nil: not indexed yet
 
-	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(&facts), &facts, false, tracking, now)
+	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(&facts), &facts, 0, tracking, now)
 	require.NoError(t, err)
 	require.Equal(t, []string{"isClaimed", "claimFor"}, facts.queried)
 
@@ -605,7 +605,7 @@ func TestResolveStepsOnTerminalStepErrorNeverRetriesItsResolver(t *testing.T) {
 	// proving it is not — only claimed stays false, so the fallback itself does not rescue it
 	facts := fakeFacts{l1InfoTreeIndexForBridge: new(uint32), claim: &types.ClaimResult{ClaimTx: common.Hash{9}}}
 
-	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(&facts), &facts, false, tracking, now)
+	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(&facts), &facts, 0, tracking, now)
 	require.NoError(t, err)
 	require.Equal(t, []string{"isClaimed"}, facts.queried,
 		"only the claimed-bridge fallback's own check runs; no step resolver is ever called again")
@@ -625,7 +625,7 @@ func TestResolveStepsOnTerminalStepErrorIsRescuedWhenClaimed(t *testing.T) {
 	claim := &types.ClaimResult{ClaimTx: common.Hash{9}}
 	facts := fakeFacts{l1InfoTreeIndexForBridge: new(uint32), claimed: true, claim: claim}
 
-	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(&facts), &facts, false, tracking, now)
+	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(&facts), &facts, 0, tracking, now)
 	require.NoError(t, err)
 	require.Equal(t, []string{"isClaimed", "claimFor"}, facts.queried,
 		"WaitingClaim's own resolver is skipped over too, never called: it falls inside the skipped range")
@@ -677,7 +677,7 @@ func TestResolveStepsSkipsOnAlreadyClaimed(t *testing.T) {
 	tracking := newTracking(types.BridgeTypeL1ToL2, nil, now)
 	facts := fakeFacts{originGERErr: factsErr, claimed: true, claim: claim}
 
-	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(&facts), &facts, false, tracking, now)
+	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(&facts), &facts, 0, tracking, now)
 	require.NoError(t, err)
 	require.Equal(t, []string{"originGER", "isClaimed", "claimFor"}, facts.queried)
 
@@ -724,7 +724,7 @@ func TestResolveStepsRedactsErrorBeforeClaimedSkipFallback(t *testing.T) {
 	tracking := newTracking(types.BridgeTypeL1ToL2, nil, now)
 	facts := fakeFacts{originGERErr: errFakeUpdateStepWithURL, claimed: true, claim: claim}
 
-	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(&facts), &facts, false, tracking, now)
+	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(&facts), &facts, 0, tracking, now)
 	require.NoError(t, err)
 
 	steps := result.AllSteps()
@@ -766,7 +766,7 @@ func TestResolveStepsRecoversAfterResolverTimeout(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
 	defer cancel()
-	failed, err := ResolveSteps(ctx, log.NewLoggerNil(), resolvers, &facts, false, tracking, now)
+	failed, err := ResolveSteps(ctx, log.NewLoggerNil(), resolvers, &facts, 0, tracking, now)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.Equal(t, types.StepErrorTransient, failed.Error().ErrorType)
 	require.Equal(t, []string{"originGER", "isClaimed"}, facts.queried)
@@ -774,7 +774,7 @@ func TestResolveStepsRecoversAfterResolverTimeout(t *testing.T) {
 	facts.queried = nil
 	retryCtx, retryCancel := context.WithTimeout(t.Context(), time.Second)
 	defer retryCancel()
-	recovered, err := ResolveSteps(retryCtx, log.NewLoggerNil(), resolvers, &facts, false, failed, now)
+	recovered, err := ResolveSteps(retryCtx, log.NewLoggerNil(), resolvers, &facts, 0, failed, now)
 	require.NoError(t, err)
 	require.Equal(t, []string{"isClaimed", "claimFor"}, facts.queried)
 	require.Equal(t, types.StepStatusSkipped, recovered.AllSteps()[0].Status)
@@ -797,7 +797,7 @@ func TestResolveStepsSkipDoesNotApplyWhenNotClaimed(t *testing.T) {
 	tracking := newTracking(types.BridgeTypeL1ToL2, nil, now)
 	facts := fakeFacts{originGERErr: factsErr, claimed: false}
 
-	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(&facts), &facts, false, tracking, now)
+	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(&facts), &facts, 0, tracking, now)
 	require.ErrorIs(t, err, factsErr)
 
 	steps := result.AllSteps()
@@ -828,7 +828,7 @@ func TestResolveStepsNeverSkipsStepClaimed(t *testing.T) {
 	}, now)
 	facts := fakeFacts{claimed: true, claimErr: factsErr}
 
-	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(&facts), &facts, false, tracking, now)
+	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(&facts), &facts, 0, tracking, now)
 	require.ErrorIs(t, err, factsErr)
 	require.Equal(t, []string{"claimFor"}, facts.queried,
 		"IsClaimed is never consulted again: the fallback never applies to StepClaimed itself")
@@ -946,7 +946,7 @@ func TestResolveStepsErrors(t *testing.T) {
 			tracking := newTracking(tc.bridgeType, nil, now)
 
 			result, err := ResolveSteps(
-				context.Background(), log.NewLoggerNil(), testResolvers(&tc.facts), &tc.facts, false, tracking, now,
+				context.Background(), log.NewLoggerNil(), testResolvers(&tc.facts), &tc.facts, 0, tracking, now,
 			)
 			require.ErrorIs(t, err, factsErr)
 			require.ErrorContains(t, err, tc.expectedErr)
@@ -1355,7 +1355,7 @@ func TestCertificateResolverSkipsWaypoints(t *testing.T) {
 	}
 	facts := &fakeFacts{certificate: cert}
 
-	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(facts), facts, false, tracking, t2)
+	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(facts), facts, 0, tracking, t2)
 	require.NoError(t, err)
 	require.Equal(t, []string{"certificate", "certificate", "isClaimed"}, facts.queried)
 
@@ -1619,7 +1619,7 @@ func TestResolveStepsChainsDeterministicDates(t *testing.T) {
 	steps := PendingPath(types.BridgeTypeL1ToL2, info, resolvers, now)
 	tracking := NewTrackingData(resolveStepsTestID, TrackingBridgeTx{Info: info}, steps)
 
-	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), resolvers, facts, false, tracking, now)
+	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), resolvers, facts, 0, tracking, now)
 	require.NoError(t, err)
 
 	all := result.AllSteps()
@@ -1658,7 +1658,7 @@ func TestResolveStepsChainsDeterministicDatesL2Origin(t *testing.T) {
 	steps := PendingPath(types.BridgeTypeL2ToL1, info, resolvers, now)
 	tracking := NewTrackingData(resolveStepsTestID, TrackingBridgeTx{Info: info}, steps)
 
-	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), resolvers, facts, false, tracking, now)
+	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), resolvers, facts, 0, tracking, now)
 	require.NoError(t, err)
 
 	all := result.AllSteps()
@@ -1696,7 +1696,7 @@ func TestResolveStepsAttachesWarningOnDoneStep(t *testing.T) {
 		injectedGERAtIndex: &types.GERData{GER: &ger, L2InjectionUnresolvedReason: reason},
 	}
 
-	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(facts), facts, false, tracking, now)
+	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(facts), facts, 0, tracking, now)
 	require.NoError(t, err)
 
 	injection := result.AllSteps()[indexOfStep(result.AllSteps(), types.StepWaitingGERInjection)]
@@ -1746,7 +1746,7 @@ func TestResolveStepsPendingStepSkipsOnAlreadyClaimed(t *testing.T) {
 		tracking := pendingInjectionTracking(pendingSince)
 
 		result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(&facts), &facts,
-			true, tracking, now)
+			time.Minute, tracking, now)
 		require.NoError(t, err)
 		require.Equal(t, []string{"injectedGERAtIndex", "isClaimed", "claimFor"}, facts.queried)
 
@@ -1777,7 +1777,7 @@ func TestResolveStepsPendingStepSkipsOnAlreadyClaimed(t *testing.T) {
 		tracking := pendingInjectionTracking(pendingSince)
 
 		result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(&facts), &facts,
-			true, tracking, now)
+			time.Minute, tracking, now)
 		require.NoError(t, err)
 		require.Equal(t, []string{"injectedGERAtIndex", "isClaimed", "claimFor"}, facts.queried)
 
@@ -1813,7 +1813,7 @@ func TestResolveStepsPendingStepNotClaimedStaysPending(t *testing.T) {
 
 			tracking := pendingInjectionTracking(pendingSince)
 			result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(&facts), &facts,
-				true, tracking, now)
+				time.Minute, tracking, now)
 			require.NoError(t, err, "a failed claim check is not an error of the step")
 			require.Equal(t, []string{"injectedGERAtIndex", "isClaimed"}, facts.queried)
 			require.Same(t, tracking, result, "nothing to record: still pending, exactly as before")
@@ -1826,7 +1826,7 @@ func TestResolveStepsPendingStepNotClaimedStaysPending(t *testing.T) {
 	}
 }
 
-// TestResolveStepsPendingStepClaimCheckEveryCall pins that, with checkClaimWhilePending, the
+// TestResolveStepsPendingStepClaimCheckEveryCall pins that, with a pendingClaimCheckTimeout, the
 // claim of a bridge whose current step is pending is asked on every call, from the very first one
 // (the ClaimChecker's shared cache bounds the on-chain cost, see bridgetracker.ClaimStateCache),
 // and never without it
@@ -1836,10 +1836,10 @@ func TestResolveStepsPendingStepClaimCheckEveryCall(t *testing.T) {
 	pendingSince := time.Date(2026, 12, 4, 8, 23, 47, 0, time.UTC)
 	tracking := pendingInjectionTracking(pendingSince)
 
-	resolveAt := func(checkClaimWhilePending bool, now time.Time) []string {
+	resolveAt := func(pendingClaimCheckTimeout time.Duration, now time.Time) []string {
 		facts := fakeFacts{claimed: false}
 		result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(&facts), &facts,
-			checkClaimWhilePending, tracking, now)
+			pendingClaimCheckTimeout, tracking, now)
 		require.NoError(t, err)
 		require.Same(t, tracking, result)
 		return facts.queried
@@ -1847,10 +1847,10 @@ func TestResolveStepsPendingStepClaimCheckEveryCall(t *testing.T) {
 	unchecked := []string{"injectedGERAtIndex"}
 	checked := []string{"injectedGERAtIndex", "isClaimed"}
 
-	require.Equal(t, checked, resolveAt(true, pendingSince), "just opened")
-	require.Equal(t, checked, resolveAt(true, pendingSince.Add(10*time.Second)), "next tick")
-	require.Equal(t, checked, resolveAt(true, pendingSince.Add(20*time.Second)), "and the next one")
-	require.Equal(t, unchecked, resolveAt(false, pendingSince.Add(24*time.Hour)), "disabled")
+	require.Equal(t, checked, resolveAt(time.Minute, pendingSince), "just opened")
+	require.Equal(t, checked, resolveAt(time.Minute, pendingSince.Add(10*time.Second)), "next tick")
+	require.Equal(t, checked, resolveAt(time.Minute, pendingSince.Add(20*time.Second)), "and the next one")
+	require.Equal(t, unchecked, resolveAt(0, pendingSince.Add(24*time.Hour)), "disabled")
 }
 
 // TestResolveStepsPendingWaitingClaimMakesNoExtraClaimCheck pins that StepWaitingClaim, whose own
@@ -1869,7 +1869,7 @@ func TestResolveStepsPendingWaitingClaimMakesNoExtraClaimCheck(t *testing.T) {
 	facts := fakeFacts{claimed: false}
 
 	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(&facts), &facts,
-		true, tracking, pendingSince.Add(time.Hour))
+		time.Minute, tracking, pendingSince.Add(time.Hour))
 	require.NoError(t, err)
 	require.Equal(t, []string{"isClaimed"}, facts.queried, "only the resolver's own call")
 	require.Same(t, tracking, result)
@@ -1891,7 +1891,7 @@ func TestResolveStepsPendingStepClaimedNeverSkipped(t *testing.T) {
 	facts := fakeFacts{claimed: true}
 
 	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(&facts), &facts,
-		true, tracking, pendingSince.Add(time.Hour))
+		time.Minute, tracking, pendingSince.Add(time.Hour))
 	require.NoError(t, err)
 	require.Equal(t, []string{"claimFor"}, facts.queried)
 	require.Same(t, tracking, result)
@@ -1913,7 +1913,7 @@ func TestResolveStepsRecordedErrorThenPendingChecksClaimOnce(t *testing.T) {
 	facts := fakeFacts{claimed: false}
 
 	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(&facts), &facts,
-		true, tracking, pendingSince.Add(time.Hour))
+		time.Minute, tracking, pendingSince.Add(time.Hour))
 	require.NoError(t, err)
 	require.Equal(t, []string{"isClaimed", "injectedGERAtIndex"}, facts.queried)
 

@@ -1418,3 +1418,62 @@ func TestEngineTickBoundsConcurrentResolutions(t *testing.T) {
 	close(release)
 	<-done
 }
+
+// perIDBridges is a BridgeEventSource resolving each tracking ID to its own bridge
+type perIDBridges map[TrackingID]*BridgeInfo
+
+func (p perIDBridges) FindBridge(_ context.Context, id TrackingID) (*BridgeInfo, error) {
+	return p[id], nil
+}
+
+// hangingDestinationClaimChecker never answers for bridges to hangingNetwork (until the caller's
+// context ends) and reports every other bridge claimed
+type hangingDestinationClaimChecker struct{ hangingNetwork uint32 }
+
+func (h hangingDestinationClaimChecker) IsClaimed(ctx context.Context, bridge *BridgeInfo) (bool, error) {
+	if bridge.DestinationNetwork == h.hangingNetwork {
+		<-ctx.Done()
+		return false, ctx.Err()
+	}
+	return true, nil
+}
+
+// TestEnginePendingClaimCheckHangingDestinationDoesNotHoldTheRound pins that the opportunistic
+// claim check of a pending step is bounded by EngineConfig.PendingClaimCheckTimeout: a destination
+// whose RPC hangs costs that much, not the whole resolve budget, so with a single resolution slot
+// a bridge to a healthy network still resolves in the same tick, and the tick ends quickly
+func TestEnginePendingClaimCheckHangingDestinationDoesNotHoldTheRound(t *testing.T) {
+	stuck := TrackingID{NetworkID: 0, TxHash: common.HexToHash("0x01")}
+	healthy := TrackingID{NetworkID: 0, TxHash: common.HexToHash("0x02")}
+	ger := common.HexToHash("0x0a")
+	blockNumber := uint64(10)
+	f := &fakeSources{
+		originGER: &types.GERData{NetworkID: 0, GER: &ger, BlockNumber: &blockNumber, LERType: types.LERTypeMainnet},
+	}
+	sources := f.engineSources()
+	sources.Bridges = perIDBridges{
+		stuck:   {NetworkID: 0, LeafType: types.BridgeLeafTypeAsset, DestinationNetwork: 9, BlockNumber: 500},
+		healthy: {NetworkID: 0, LeafType: types.BridgeLeafTypeAsset, DestinationNetwork: 1, BlockNumber: 501},
+	}
+	sources.ClaimChecker = hangingDestinationClaimChecker{hangingNetwork: 9}
+	store := newMemoryRegistry(0)
+	engine, err := NewEngine(EngineConfig{
+		MaxConcurrentResolutions: 1, ResolveTimeout: time.Minute, UnresolvedTimeout: time.Minute,
+		PendingClaimCheckTimeout: 50 * time.Millisecond,
+	}, log.WithFields("module", "engine_test"), store, sources)
+	require.NoError(t, err)
+	mustRegister(t, store, stuck)
+	mustRegister(t, store, healthy)
+
+	start := time.Now()
+	engine.tick(t.Context())
+	require.Less(t, time.Since(start), 10*time.Second, "the hanging check did not hold the round")
+
+	tracking := mustGet(t, store, healthy)
+	require.Equal(t, types.TrackerClaimStatusClaimed, tracking.ClaimStatus(), "resolved in the same tick")
+	stuckTracking := mustGet(t, store, stuck)
+	require.Equal(t, types.TrackerClaimStatusPending, stuckTracking.ClaimStatus())
+	for _, sp := range stuckTracking.AllSteps() {
+		require.Nil(t, sp.Error, "%s: a timed-out opportunistic check is not a step error", sp.Step)
+	}
+}

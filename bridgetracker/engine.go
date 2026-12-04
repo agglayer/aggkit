@@ -34,6 +34,11 @@ const (
 	// above PollInterval and a plausible client poll cadence so a caller polling at a normal
 	// pace never sees its bridge evicted between two of its own requests
 	DefaultEngineIdleTimeout = 30 * time.Minute
+	// DefaultEnginePendingClaimCheckTimeout is the default EngineConfig.PendingClaimCheckTimeout:
+	// how long the opportunistic isClaimed() check of a pending step may take (see
+	// domain.ResolveSteps). Short on purpose: it only shortcuts a step the tracker would otherwise
+	// reach anyway, and a destination whose RPC hangs must not hold the resolution round
+	DefaultEnginePendingClaimCheckTimeout = 5 * time.Second
 	// DefaultEngineMaxConcurrentResolutions is the default EngineConfig.MaxConcurrentResolutions:
 	// how many active bridges tick resolves at once
 	DefaultEngineMaxConcurrentResolutions = 50
@@ -62,6 +67,11 @@ type EngineConfig struct {
 	// that many bridges are ever actually active. A value <= 0 falls back to
 	// DefaultEngineMaxConcurrentResolutions
 	MaxConcurrentResolutions int
+	// PendingClaimCheckTimeout bounds the opportunistic isClaimed() check of a bridge whose
+	// current step is pending (see domain.ResolveSteps); not reaching an answer in time only means
+	// "try again next tick". Not configurable from TOML. A value <= 0 falls back to
+	// DefaultEnginePendingClaimCheckTimeout
+	PendingClaimCheckTimeout time.Duration
 }
 
 // withDefaults returns cfg with every zero-value tunable replaced by its default
@@ -83,6 +93,9 @@ func (cfg EngineConfig) withDefaults() EngineConfig {
 	}
 	if cfg.MaxConcurrentResolutions <= 0 {
 		cfg.MaxConcurrentResolutions = DefaultEngineMaxConcurrentResolutions
+	}
+	if cfg.PendingClaimCheckTimeout <= 0 {
+		cfg.PendingClaimCheckTimeout = DefaultEnginePendingClaimCheckTimeout
 	}
 	return cfg
 }
@@ -486,5 +499,5 @@ func (e *Engine) persistResolveFailure(id TrackingID, tx domain.TrackingBridgeTx
 func (e *Engine) computeAllSteps(
 	ctx context.Context, tracking *domain.TrackingData,
 ) (*domain.TrackingData, error) {
-	return domain.ResolveSteps(ctx, e.logger, e.resolvers, e.sources.ClaimChecker, true, tracking, e.now())
+	return domain.ResolveSteps(ctx, e.logger, e.resolvers, e.sources.ClaimChecker, e.cfg.PendingClaimCheckTimeout, tracking, e.now())
 }
