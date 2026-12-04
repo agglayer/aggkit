@@ -9,37 +9,47 @@ import (
 	aggkitcommon "github.com/agglayer/aggkit/common"
 )
 
-// httpHealthChecker is the default HealthChecker. It issues an HTTP GET against
-// baseURL + healthPath and reports healthy iff the response status is in the 2xx range. The
-// underlying http.Client and its per-request timeout are injectable so tests can stub behaviour.
+// httpHealthChecker is the default HealthChecker. It issues an HTTP GET against baseURL + the
+// network's health path, carrying the network's headers, and reports healthy iff the response
+// status is in the 2xx range. The underlying http.Client and its per-request timeout are injectable
+// so tests can stub behaviour.
 type httpHealthChecker struct {
-	client     *http.Client
-	healthPath string
-	timeout    time.Duration
-	logger     aggkitcommon.Logger
+	client *http.Client
+	// authClient is client for the probes that carry headers: it refuses a redirect to another
+	// origin, which would otherwise receive them (see aggkitcommon.RefuseCrossOriginRedirect).
+	authClient *http.Client
+	// cfg gives the per-network health path and headers (healthCheckPathFor / bridgeHeadersFor).
+	cfg     Config
+	timeout time.Duration
+	logger  aggkitcommon.Logger
 }
 
-// newHTTPHealthChecker builds the default HealthChecker. If client is nil a client with the given
-// timeout is created. healthPath is the path appended to each probed base URL (e.g. "/health").
-func newHTTPHealthChecker(
-	client *http.Client, healthPath string, timeout time.Duration, logger aggkitcommon.Logger,
-) *httpHealthChecker {
+// newHTTPHealthChecker builds the default HealthChecker out of cfg: HealthCheckPath,
+// HealthCheckPaths, HealthCheckTimeout and BridgeHeaders (with BridgeURLs). If client is nil a client
+// with the configured timeout is created.
+func newHTTPHealthChecker(client *http.Client, cfg Config, logger aggkitcommon.Logger) *httpHealthChecker {
+	timeout := cfg.HealthCheckTimeout.Duration
 	if client == nil {
 		client = &http.Client{Timeout: timeout}
 	}
+	authClient := *client
+	authClient.CheckRedirect = aggkitcommon.RefuseCrossOriginRedirect
 
 	return &httpHealthChecker{
 		client:     client,
-		healthPath: healthPath,
+		authClient: &authClient,
+		cfg:        cfg,
 		timeout:    timeout,
 		logger:     logger,
 	}
 }
 
-// IsHealthy reports whether the bridge service reachable at baseURL is healthy. It never blocks
-// longer than its configured timeout and returns false (rather than an error) for any failure so
-// callers can use the boolean directly in the health-gating rule.
-func (h *httpHealthChecker) IsHealthy(ctx context.Context, baseURL string) bool {
+// IsHealthy reports whether the bridge service of networkID reachable at baseURL is healthy. It
+// never blocks longer than its configured timeout and returns false (rather than an error) for any
+// failure so callers can use the boolean directly in the health-gating rule. The network's headers
+// are only sent when baseURL is the URL the config sets for it (see Config.bridgeHeadersFor), and
+// they are never logged.
+func (h *httpHealthChecker) IsHealthy(ctx context.Context, networkID uint32, baseURL string) bool {
 	if baseURL == "" {
 		return false
 	}
@@ -51,7 +61,7 @@ func (h *httpHealthChecker) IsHealthy(ctx context.Context, baseURL string) bool 
 		defer cancel()
 	}
 
-	target := strings.TrimRight(baseURL, "/") + h.healthPath
+	target := strings.TrimRight(baseURL, "/") + h.cfg.healthCheckPathFor(networkID)
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, target, http.NoBody)
 	if err != nil {
@@ -59,7 +69,13 @@ func (h *httpHealthChecker) IsHealthy(ctx context.Context, baseURL string) bool 
 		return false
 	}
 
-	resp, err := h.client.Do(req)
+	client := h.client
+	if headers := h.cfg.bridgeHeadersFor(networkID, baseURL); len(headers) > 0 {
+		headers.Apply(req.Header)
+		client = h.authClient
+	}
+
+	resp, err := client.Do(req)
 	if err != nil {
 		h.logger.Debugf("health check request to %s failed: %v", target, err)
 		return false
