@@ -616,7 +616,7 @@ const docTemplatebridgetracker = `{
                     ]
                 },
                 "claim_status": {
-                    "description": "ClaimStatus is a simplified claim-readiness summary, one of \"pending\",\n\"readyToClaim\", \"claimed\", \"claimed_finalized\" or \"error\" — see\ndomain.TrackingData.ClaimStatus for exactly how it is derived from TrackingStatus and the\ncurrent step. \"claimed_finalized\" is the only final state: \"claimed\" can still go back to\n\"readyToClaim\" or \"pending\" if a reorg removes the claim, and TrackingStatus only reads\n\"finished\" once it is \"claimed_finalized\". For most clients this is all that is needed to\nknow whether the bridge can be claimed; TrackingStatus/AllSteps remain for anything that\nneeds the full detail",
+                    "description": "ClaimStatus is a simplified claim-readiness summary, one of \"pending\",\n\"readyToClaim\", \"claimed\", \"claimed_finalized\" or \"error\" — see\ndomain.TrackingData.ClaimStatus for exactly how it is derived from TrackingStatus and the\ncurrent step: \"claimed\" as soon as the destination bridge contract's isClaimed() reports\nthe claim (StepClaimed current, even while its claim record is not indexed yet).\n\"claimed_finalized\" is the only final state: \"claimed\" can still go back to\n\"readyToClaim\" or \"pending\" if a reorg removes the claim, and TrackingStatus only reads\n\"finished\" once it is \"claimed_finalized\". For most clients this is all that is needed to\nknow whether the bridge can be claimed; TrackingStatus/AllSteps remain for anything that\nneeds the full detail",
                     "type": "string",
                     "enum": [
                         "pending",

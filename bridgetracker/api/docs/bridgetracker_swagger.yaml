@@ -293,7 +293,9 @@ definitions:
           ClaimStatus is a simplified claim-readiness summary, one of "pending",
           "readyToClaim", "claimed", "claimed_finalized" or "error" — see
           domain.TrackingData.ClaimStatus for exactly how it is derived from TrackingStatus and the
-          current step. "claimed_finalized" is the only final state: "claimed" can still go back to
+          current step: "claimed" as soon as the destination bridge contract's isClaimed() reports
+          the claim (StepClaimed current, even while its claim record is not indexed yet).
+          "claimed_finalized" is the only final state: "claimed" can still go back to
           "readyToClaim" or "pending" if a reorg removes the claim, and TrackingStatus only reads
           "finished" once it is "claimed_finalized". For most clients this is all that is needed to
           know whether the bridge can be claimed; TrackingStatus/AllSteps remain for anything that

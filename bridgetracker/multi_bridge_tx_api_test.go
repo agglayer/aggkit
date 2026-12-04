@@ -170,8 +170,7 @@ func newTrackerUnderTest(t *testing.T, dbPath string, logs []*gethtypes.Log) *tr
 	finality := finalitymocks.NewResolver(t)
 	finality.EXPECT().IsFinal(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
 		Return(false, nil).Maybe()
-	// asked while the LER update is pending: the bridges are older than the pending claim check's
-	// threshold (see domain.PendingClaimThrottle)
+	// asked on every tick while the LER update is pending (see domain.ResolveSteps)
 	claimChecker := mocks.NewClaimChecker(t)
 	claimChecker.EXPECT().IsClaimed(mock.Anything, mock.Anything).Return(false, nil).Maybe()
 

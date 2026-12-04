@@ -1,0 +1,408 @@
+package bridgetracker
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/stretchr/testify/require"
+)
+
+var (
+	testClaimKey  = ClaimStateKey{DestinationNetwork: 1, SourceNetwork: 0, DepositCount: 7}
+	testClaimFrom = common.HexToAddress("0x00000000000000000000000000000000000000aa")
+)
+
+// countingFetcher is a ClaimStateFetcher answering claimed/err (settable between calls) and
+// counting its calls
+type countingFetcher struct {
+	mu      sync.Mutex
+	claimed bool
+	err     error
+	calls   atomic.Int32
+}
+
+func (f *countingFetcher) set(claimed bool, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.claimed, f.err = claimed, err
+}
+
+func (f *countingFetcher) fetch(_ context.Context, _ ClaimStateKey) (bool, error) {
+	f.calls.Add(1)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.claimed, f.err
+}
+
+// newTestClaimStateCache returns a cache over f with a 10 s TTL and a settable clock
+func newTestClaimStateCache(fetch ClaimStateFetcher) (*ClaimStateCache, *time.Time) {
+	cache := NewClaimStateCache(10*time.Second, fetch)
+	clock := time.Date(2026, 12, 4, 8, 0, 0, 0, time.UTC)
+	cache.now = func() time.Time { return clock }
+	return cache, &clock
+}
+
+// blockingCall is one call of a blockingFetcher, answered by the test through reply
+type blockingCall struct {
+	reply chan claimStateReply
+}
+
+type claimStateReply struct {
+	claimed bool
+	err     error
+}
+
+// blockingFetcher hands each call to the test (calls) and blocks it until the test replies
+type blockingFetcher struct {
+	calls chan blockingCall
+}
+
+func newBlockingFetcher() *blockingFetcher {
+	return &blockingFetcher{calls: make(chan blockingCall, 16)}
+}
+
+func (f *blockingFetcher) fetch(ctx context.Context, _ ClaimStateKey) (bool, error) {
+	call := blockingCall{reply: make(chan claimStateReply, 1)}
+	f.calls <- call
+	select {
+	case r := <-call.reply:
+		return r.claimed, r.err
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
+}
+
+func (f *blockingFetcher) next(t *testing.T) blockingCall {
+	t.Helper()
+	select {
+	case call := <-f.calls:
+		return call
+	case <-time.After(5 * time.Second):
+		t.Fatal("no isClaimed() call was made")
+		return blockingCall{}
+	}
+}
+
+func (f *blockingFetcher) requireNoCall(t *testing.T) {
+	t.Helper()
+	select {
+	case <-f.calls:
+		t.Fatal("unexpected isClaimed() call")
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+func requireNoChange(t *testing.T, changes <-chan ClaimStateChange) {
+	t.Helper()
+	select {
+	case change := <-changes:
+		t.Fatalf("unexpected change %+v", change)
+	default:
+	}
+}
+
+func requireChange(t *testing.T, changes <-chan ClaimStateChange) ClaimStateChange {
+	t.Helper()
+	select {
+	case change := <-changes:
+		return change
+	case <-time.After(5 * time.Second):
+		t.Fatal("no change notified")
+		return ClaimStateChange{}
+	}
+}
+
+func TestClaimStateCacheTrackerHitWithinTTL(t *testing.T) {
+	f := &countingFetcher{claimed: true}
+	cache, clock := newTestClaimStateCache(f.fetch)
+
+	for range 3 {
+		claimed, err := cache.IsClaimed(t.Context(), testClaimKey)
+		require.NoError(t, err)
+		require.True(t, claimed)
+		*clock = clock.Add(3 * time.Second)
+	}
+	require.Equal(t, int32(1), f.calls.Load(), "one RPC for every read within the TTL")
+
+	// another key is another entry
+	_, err := cache.IsClaimed(t.Context(), ClaimStateKey{DestinationNetwork: 1, DepositCount: 8})
+	require.NoError(t, err)
+	require.Equal(t, int32(2), f.calls.Load())
+}
+
+func TestClaimStateCacheTrackerExpiry(t *testing.T) {
+	f := &countingFetcher{claimed: false}
+	cache, clock := newTestClaimStateCache(f.fetch)
+
+	claimed, err := cache.IsClaimed(t.Context(), testClaimKey)
+	require.NoError(t, err)
+	require.False(t, claimed)
+
+	f.set(true, nil)
+	*clock = clock.Add(10*time.Second - time.Nanosecond)
+	claimed, err = cache.IsClaimed(t.Context(), testClaimKey)
+	require.NoError(t, err)
+	require.False(t, claimed, "still within the TTL: the cached value")
+	require.Equal(t, int32(1), f.calls.Load())
+
+	*clock = clock.Add(time.Nanosecond)
+	claimed, err = cache.IsClaimed(t.Context(), testClaimKey)
+	require.NoError(t, err)
+	require.True(t, claimed, "expired: asked again")
+	require.Equal(t, int32(2), f.calls.Load())
+}
+
+// TestClaimStateCacheTrackerSingleFlight runs many concurrent tracker reads of a stale key: they
+// share one on-chain call (run with -race)
+func TestClaimStateCacheTrackerSingleFlight(t *testing.T) {
+	f := newBlockingFetcher()
+	cache, _ := newTestClaimStateCache(f.fetch)
+
+	const readers = 20
+	var wg sync.WaitGroup
+	results := make(chan bool, readers)
+	wg.Add(readers)
+	for range readers {
+		go func() {
+			defer wg.Done()
+			claimed, err := cache.IsClaimed(context.Background(), testClaimKey)
+			if err == nil {
+				results <- claimed
+			}
+		}()
+	}
+	call := f.next(t)
+	// let every reader reach the cache before answering
+	require.Eventually(t, func() bool {
+		cache.mu.Lock()
+		defer cache.mu.Unlock()
+		entry := cache.entries[testClaimKey]
+		return entry != nil && entry.inflight != nil
+	}, 5*time.Second, time.Millisecond)
+	time.Sleep(20 * time.Millisecond)
+	call.reply <- claimStateReply{claimed: true}
+	wg.Wait()
+	close(results)
+
+	f.requireNoCall(t)
+	count := 0
+	for claimed := range results {
+		require.True(t, claimed)
+		count++
+	}
+	require.Equal(t, readers, count)
+}
+
+// TestClaimStateCacheErrorNotCached pins that a failed call stores nothing: the error goes back to
+// the caller, the next read asks again, and the last known value is kept (no change is notified
+// when the next successful call returns it again)
+func TestClaimStateCacheErrorNotCached(t *testing.T) {
+	f := &countingFetcher{claimed: true}
+	cache, clock := newTestClaimStateCache(f.fetch)
+	changes := cache.Subscribe(ClaimStateOriginActivity)
+
+	claimed, err := cache.IsClaimed(t.Context(), testClaimKey)
+	require.NoError(t, err)
+	require.True(t, claimed)
+
+	*clock = clock.Add(time.Minute)
+	f.set(false, errors.New("destination RPC unreachable"))
+	_, err = cache.IsClaimed(t.Context(), testClaimKey)
+	require.Error(t, err)
+	_, err = cache.CheckFresh(t.Context(), testClaimKey, testClaimFrom)
+	require.Error(t, err)
+	_, err = cache.IsClaimed(t.Context(), testClaimKey)
+	require.Error(t, err, "the error was not cached: asked again")
+	require.Equal(t, int32(4), f.calls.Load())
+
+	f.set(true, nil)
+	claimed, err = cache.IsClaimed(t.Context(), testClaimKey)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	requireNoChange(t, changes)
+}
+
+// TestClaimStateCacheActivityAlwaysFresh pins the activity read: an on-chain call every time, even
+// with a fresh entry, and its result is what the tracker reads within the TTL
+func TestClaimStateCacheActivityAlwaysFresh(t *testing.T) {
+	f := &countingFetcher{claimed: false}
+	cache, clock := newTestClaimStateCache(f.fetch)
+
+	claimed, err := cache.IsClaimed(t.Context(), testClaimKey)
+	require.NoError(t, err)
+	require.False(t, claimed)
+
+	f.set(true, nil)
+	*clock = clock.Add(time.Second)
+	claimed, err = cache.CheckFresh(t.Context(), testClaimKey, testClaimFrom)
+	require.NoError(t, err)
+	require.True(t, claimed, "fresh entry, yet asked on-chain")
+	claimed, err = cache.CheckFresh(t.Context(), testClaimKey, testClaimFrom)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	require.Equal(t, int32(3), f.calls.Load(), "every activity read is an RPC")
+
+	*clock = clock.Add(9 * time.Second)
+	claimed, err = cache.IsClaimed(t.Context(), testClaimKey)
+	require.NoError(t, err)
+	require.True(t, claimed, "the tracker serves the activity's result")
+	require.Equal(t, int32(3), f.calls.Load(), "within the TTL of the activity's call: no RPC")
+}
+
+// TestClaimStateCacheActivityNeverJoinsOlderCall pins that an activity read is not served by a
+// tracker call already in progress (it started before the activity asked)
+func TestClaimStateCacheActivityNeverJoinsOlderCall(t *testing.T) {
+	f := newBlockingFetcher()
+	cache, _ := newTestClaimStateCache(f.fetch)
+
+	trackerDone := make(chan bool, 1)
+	go func() {
+		claimed, _ := cache.IsClaimed(context.Background(), testClaimKey)
+		trackerDone <- claimed
+	}()
+	trackerCall := f.next(t)
+
+	activityDone := make(chan bool, 1)
+	go func() {
+		claimed, _ := cache.CheckFresh(context.Background(), testClaimKey, testClaimFrom)
+		activityDone <- claimed
+	}()
+	activityCall := f.next(t) // its own call, not the tracker's
+
+	activityCall.reply <- claimStateReply{claimed: true}
+	require.True(t, <-activityDone)
+	trackerCall.reply <- claimStateReply{claimed: false}
+	require.False(t, <-trackerDone, "each caller gets its own call's answer")
+
+	claimed, err := cache.IsClaimed(t.Context(), testClaimKey)
+	require.NoError(t, err)
+	require.True(t, claimed, "the older tracker result did not overwrite the newer activity one")
+}
+
+// TestClaimStateCacheOutOfOrderResults pins that results are written in the order their calls
+// started: an older call finishing last never overwrites a newer result, nor notifies a change
+func TestClaimStateCacheOutOfOrderResults(t *testing.T) {
+	f := newBlockingFetcher()
+	cache, _ := newTestClaimStateCache(f.fetch)
+	trackerChanges := cache.Subscribe(ClaimStateOriginTracker)
+
+	// a known state first: claimed
+	go func() { _, _ = cache.CheckFresh(context.Background(), testClaimKey, testClaimFrom) }()
+	f.next(t).reply <- claimStateReply{claimed: true}
+	require.Eventually(t, func() bool {
+		cache.mu.Lock()
+		defer cache.mu.Unlock()
+		return cache.entries[testClaimKey].known
+	}, 5*time.Second, time.Millisecond)
+
+	// an older call (the claim is still there when it reads) and a newer one (reorged out)
+	olderDone := make(chan struct{})
+	go func() {
+		defer close(olderDone)
+		_, _ = cache.CheckFresh(context.Background(), testClaimKey, testClaimFrom)
+	}()
+	older := f.next(t)
+	newerDone := make(chan struct{})
+	go func() {
+		defer close(newerDone)
+		_, _ = cache.CheckFresh(context.Background(), testClaimKey, testClaimFrom)
+	}()
+	newer := f.next(t)
+
+	newer.reply <- claimStateReply{claimed: false}
+	<-newerDone
+	change := requireChange(t, trackerChanges)
+	require.False(t, change.Claimed)
+
+	older.reply <- claimStateReply{claimed: true}
+	<-olderDone
+	requireNoChange(t, trackerChanges)
+	claimed, err := cache.IsClaimed(t.Context(), testClaimKey)
+	require.NoError(t, err)
+	require.False(t, claimed, "the older result was discarded")
+	f.requireNoCall(t)
+}
+
+// TestClaimStateCacheNotifiesBothTransitions pins the change notification: unclaimed -> claimed
+// and claimed -> unclaimed, each sent only to the subscribers of the other origin, with the
+// sender address the activity engine gave
+func TestClaimStateCacheNotifiesBothTransitions(t *testing.T) {
+	f := &countingFetcher{claimed: false}
+	cache, clock := newTestClaimStateCache(f.fetch)
+	trackerChanges := cache.Subscribe(ClaimStateOriginTracker)
+	activityChanges := cache.Subscribe(ClaimStateOriginActivity)
+
+	// a first observation is not a change
+	_, err := cache.CheckFresh(t.Context(), testClaimKey, testClaimFrom)
+	require.NoError(t, err)
+	requireNoChange(t, trackerChanges)
+	requireNoChange(t, activityChanges)
+
+	// seen claimed by activity first: the tracker is told
+	f.set(true, nil)
+	_, err = cache.CheckFresh(t.Context(), testClaimKey, testClaimFrom)
+	require.NoError(t, err)
+	require.Equal(t, ClaimStateChange{
+		Key: testClaimKey, Claimed: true, FromAddress: testClaimFrom, Origin: ClaimStateOriginActivity,
+	}, requireChange(t, trackerChanges))
+	requireNoChange(t, activityChanges)
+
+	// the claim is reorged out and the tracker sees it first: activity is told, with the sender
+	f.set(false, nil)
+	*clock = clock.Add(time.Minute)
+	claimed, err := cache.IsClaimed(t.Context(), testClaimKey)
+	require.NoError(t, err)
+	require.False(t, claimed)
+	require.Equal(t, ClaimStateChange{
+		Key: testClaimKey, Claimed: false, FromAddress: testClaimFrom, Origin: ClaimStateOriginTracker,
+	}, requireChange(t, activityChanges))
+	requireNoChange(t, trackerChanges)
+
+	// no change, no notification
+	_, err = cache.CheckFresh(t.Context(), testClaimKey, testClaimFrom)
+	require.NoError(t, err)
+	requireNoChange(t, trackerChanges)
+}
+
+// TestClaimStateCacheSubscriberNeverBlocks pins that a subscriber not reading its channel never
+// blocks a call: changes beyond the buffer are dropped
+func TestClaimStateCacheSubscriberNeverBlocks(t *testing.T) {
+	f := &countingFetcher{}
+	cache, _ := newTestClaimStateCache(f.fetch)
+	_ = cache.Subscribe(ClaimStateOriginTracker)
+
+	for i := range 2*claimStateChangesBuffer + 2 {
+		f.set(i%2 == 0, nil)
+		_, err := cache.CheckFresh(t.Context(), testClaimKey, testClaimFrom)
+		require.NoError(t, err)
+	}
+}
+
+// TestClaimStateCacheEvictsIdleEntries pins that an entry nobody used for claimStateEvictAfter is
+// forgotten (memory bound), and simply asked on-chain again the next time
+func TestClaimStateCacheEvictsIdleEntries(t *testing.T) {
+	f := &countingFetcher{claimed: true}
+	cache, clock := newTestClaimStateCache(f.fetch)
+
+	_, err := cache.IsClaimed(t.Context(), testClaimKey)
+	require.NoError(t, err)
+	*clock = clock.Add(claimStateEvictAfter)
+	other := ClaimStateKey{DestinationNetwork: 2}
+	_, err = cache.IsClaimed(t.Context(), other)
+	require.NoError(t, err)
+
+	cache.mu.Lock()
+	_, kept := cache.entries[testClaimKey]
+	cache.mu.Unlock()
+	require.False(t, kept)
+}
+
+func TestNewClaimStateCacheDefaultTTL(t *testing.T) {
+	require.Equal(t, DefaultEnginePollInterval, NewClaimStateCache(0, nil).ttl)
+	require.Equal(t, 10*time.Second, DefaultClaimStateTTL)
+}

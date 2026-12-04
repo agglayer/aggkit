@@ -1025,9 +1025,9 @@ func TestEngineLifecycleL1ToL2(t *testing.T) {
 
 // TestEngineClaimedWhileStepPending pins agglayer/aggkit#2020 end to end: an L1 -> L2 bridge is
 // claimed on the destination while the tracker still waits for the destination's bridge service
-// to report the GER injection. The claim check of a pending step is throttled, so nothing changes
-// on the first ticks; once the step has been pending long enough the tracking skips to
-// StepClaimed, and it closes as soon as the bridge service lists the claim
+// to report the GER injection. The claim of a pending step is asked on every tick, so the tick
+// after the claim the tracking skips to StepClaimed and reports claim_status claimed, and it
+// closes as soon as the bridge service lists the claim
 func TestEngineClaimedWhileStepPending(t *testing.T) {
 	id := TrackingID{NetworkID: 0, TxHash: testHash}
 	f := &fakeSources{bridge: &BridgeInfo{
@@ -1045,15 +1045,11 @@ func TestEngineClaimedWhileStepPending(t *testing.T) {
 	f.originGER = &types.GERData{NetworkID: 0, GER: &ger, BlockNumber: &blockNumber, LERType: types.LERTypeMainnet}
 	engine.tick(t.Context())
 	require.Equal(t, types.StepWaitingGERInjection, current().Step)
-	pendingSince := *current().StartDate
+	require.Equal(t, types.TrackerClaimStatusPending, mustGet(t, store, id).ClaimStatus())
 
 	// claimed on-chain; the bridge service has indexed neither the injection nor the claim
 	f.claimed = true
-	*clock = pendingSince.Add(domain.DefaultPendingClaimCheckAfter - time.Second)
-	engine.tick(t.Context())
-	require.Equal(t, types.StepWaitingGERInjection, current().Step, "not pending for long enough: not asked yet")
-
-	*clock = pendingSince.Add(domain.DefaultPendingClaimCheckAfter)
+	*clock = clock.Add(10 * time.Second)
 	engine.tick(t.Context())
 	tracking := mustGet(t, store, id)
 	require.Equal(t, types.StepClaimed, current().Step)
@@ -1063,6 +1059,8 @@ func TestEngineClaimedWhileStepPending(t *testing.T) {
 		require.Nil(t, sp.Error, "%s", sp.Step)
 	}
 	require.Equal(t, types.TrackingStatusRunning, tracking.TrackingStatus())
+	require.Equal(t, types.TrackerClaimStatusClaimed, tracking.ClaimStatus(),
+		"claimed as soon as isClaimed() says so, before the claim record is indexed")
 
 	f.claim = &types.ClaimResult{ClaimTx: common.HexToHash("0x0c"), BlockNumber: 700}
 	*clock = clock.Add(10 * time.Second)

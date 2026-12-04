@@ -47,6 +47,10 @@ type ActivityEngineConfig struct {
 	// behind it (see tick's own doc). A value <= 0 falls back to
 	// DefaultActivityEngineRefreshTimeout
 	RefreshTimeout time.Duration
+	// ClaimStateChanges, optional, tells the engine when the tracker has seen a bridge's claim
+	// state change, so the activity address that sent it is refreshed right away instead of at
+	// the next poll tick (see ClaimStateCache, agglayer/aggkit#2020)
+	ClaimStateChanges ClaimStateSubscriber
 }
 
 // withDefaults returns cfg with every zero-value tunable replaced by its default
@@ -91,6 +95,11 @@ type ActivityEngine struct {
 	// one address (see lockAddress)
 	addrLocksMu sync.Mutex
 	addrLocks   map[common.Address]*addressLock
+
+	// nudgedMu guards nudged, the addresses with a claim-change refresh queued and not started yet
+	// (see nudge): at most one per address, so a burst of changes never piles up goroutines
+	nudgedMu sync.Mutex
+	nudged   map[common.Address]struct{}
 }
 
 // addressLock is the lock of one address (a 1-slot channel, so waiting on it can be cancelled),
@@ -112,6 +121,7 @@ func NewActivityEngine(
 		logger: logger, cfg: cfg, store: store, now: time.Now,
 		sem:       make(chan struct{}, cfg.MaxConcurrentRefreshes),
 		addrLocks: make(map[common.Address]*addressLock),
+		nudged:    make(map[common.Address]struct{}),
 	}, nil
 }
 
@@ -132,6 +142,10 @@ func (e *ActivityEngine) Start(ctx context.Context) {
 	if triggerable, ok := e.store.(domain.ActivityTriggerable); ok {
 		triggers = triggerable.Triggers()
 	}
+	var claimChanges <-chan ClaimStateChange
+	if e.cfg.ClaimStateChanges != nil {
+		claimChanges = e.cfg.ClaimStateChanges.Subscribe(ClaimStateOriginActivity)
+	}
 
 	go func() {
 		ticker := time.NewTicker(e.cfg.PollInterval)
@@ -146,6 +160,8 @@ func (e *ActivityEngine) Start(ctx context.Context) {
 				e.startTick(ctx)
 			case addr := <-triggers:
 				go e.refreshOne(ctx, addr)
+			case change := <-claimChanges:
+				e.nudge(ctx, change)
 			}
 		}
 	}()
@@ -178,7 +194,16 @@ func (e *ActivityEngine) startTick(ctx context.Context) {
 // remove what the newer one just settled. The second refresh waits for the first (before taking a
 // concurrency slot) and then reads the entries afresh
 func (e *ActivityEngine) refreshOne(ctx context.Context, fromAddress common.Address) {
+	e.refreshLocked(ctx, fromAddress, nil)
+}
+
+// refreshLocked is refreshOne, calling started (if not nil) once the address lock is held, right
+// before the refresh reads anything — or once giving up because ctx ended
+func (e *ActivityEngine) refreshLocked(ctx context.Context, fromAddress common.Address, started func()) {
 	unlock, ok := e.lockAddress(ctx, fromAddress)
+	if started != nil {
+		started()
+	}
 	if !ok {
 		return
 	}
@@ -199,6 +224,33 @@ func (e *ActivityEngine) refreshOne(ctx context.Context, fromAddress common.Addr
 	if err := e.store.RefreshAddress(refreshCtx, fromAddress); err != nil {
 		e.logger.Warnf("failed to refresh activity address %s: %v", fromAddress, err)
 	}
+}
+
+// nudge refreshes right away the activity address that sent the bridge whose claim state the
+// tracker has just seen change (ClaimStateChange.FromAddress; nothing to do when it is unknown,
+// i.e. the activity engine has never checked that bridge). The refresh asks isClaimed() on-chain
+// again for every bridge of the address that is not final, so the entry moves to claimed, or back
+// to readyToClaim/pending after a reorg. A refresh already queued for the address and not started
+// yet covers this change too, so at most one queued refresh per address exists; one queued after
+// a refresh has started runs once that one finishes (see refreshOne)
+func (e *ActivityEngine) nudge(ctx context.Context, change ClaimStateChange) {
+	addr := change.FromAddress
+	if addr == (common.Address{}) {
+		return
+	}
+	e.nudgedMu.Lock()
+	if _, queued := e.nudged[addr]; queued {
+		e.nudgedMu.Unlock()
+		return
+	}
+	e.nudged[addr] = struct{}{}
+	e.nudgedMu.Unlock()
+
+	go e.refreshLocked(ctx, addr, func() {
+		e.nudgedMu.Lock()
+		delete(e.nudged, addr)
+		e.nudgedMu.Unlock()
+	})
 }
 
 // lockAddress waits until no other refresh of fromAddress is running and returns the function

@@ -210,6 +210,13 @@ type Config struct {
 	// <= 0 falls back to DefaultMaxConcurrentResolutions.
 	MaxConcurrentResolutions int `mapstructure:"MaxConcurrentResolutions"`
 
+	// ClaimStateTTL is how long the tracker reuses a bridge's claim state (isClaimed() on the
+	// destination bridge contract) before asking again, see ClaimStateCache. The activity
+	// endpoint's refresh always asks on-chain and writes its result into the same cache, so the
+	// tracker never serves a value older than the latest one either engine has seen. A value <= 0
+	// falls back to DefaultClaimStateTTL.
+	ClaimStateTTL types.Duration `mapstructure:"ClaimStateTTL"`
+
 	// DBPath is the SQLite file the supervised-bridges registry persists to (see
 	// bridgetracker/db.NewSQLiteRegistry). Empty (the default) keeps the in-memory adapter
 	// (NewMemoryRegistry): state does not survive a restart, exactly as before this field

@@ -57,13 +57,16 @@ func TestEngineOriginReorgedOutSQLite(t *testing.T) {
 	lers.EXPECT().OriginLER(mock.Anything, mock.Anything).Return(nil, nil) // the LER update is still pending
 	finality := finalitymocks.NewResolver(t)
 	finality.EXPECT().IsFinal(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(false, nil)
+	// asked on every tick while the LER update is pending (see domain.ResolveSteps)
+	claimChecker := mocks.NewClaimChecker(t)
+	claimChecker.EXPECT().IsClaimed(mock.Anything, mock.Anything).Return(false, nil).Maybe()
 
 	engine, err := bridgetracker.NewEngine(bridgetracker.EngineConfig{}, logger, registry, bridgetracker.EngineSources{
 		Bridges:           bridges,
 		Certificates:      mocks.NewCertificateSource(t),
 		GERs:              mocks.NewGERSource(t),
 		LERs:              lers,
-		ClaimChecker:      mocks.NewClaimChecker(t),
+		ClaimChecker:      claimChecker,
 		Claims:            mocks.NewClaimSource(t),
 		Settlement:        mocks.NewSettlementSource(t),
 		SettlementHistory: domainmocks.NewSettlementHistorySource(t),

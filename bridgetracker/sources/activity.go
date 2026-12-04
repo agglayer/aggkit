@@ -62,9 +62,13 @@ type ActivitySource struct {
 	// bridgetracker.ActivitySourceBridgeServiceConfig.MaxConcurrentNetworkScans)
 	maxConcurrentNetworkScans int
 	// contractClaimCheckers resolves/caches the on-chain isClaimed() binding per destination
-	// network; embedded so tests can still reach newContract directly (see claim_checker.go,
-	// shared with ClaimChecker so the binding/cache logic isn't duplicated between them)
+	// network; embedded so tests can still reach newContract directly. Only used as the on-chain
+	// call of claimStates when NewActivitySource is given none
 	*contractClaimCheckers
+	// claimStates is the claim state shared with the tracker (see
+	// bridgetracker.ClaimStateCache): IsClaimed always makes a fresh call through it and writes
+	// the result there
+	claimStates *bridgetracker.ClaimStateCache
 }
 
 // NewActivitySource returns an ActivitySource resolving bridge services, JSON-RPC clients and
@@ -79,6 +83,7 @@ func NewActivitySource(
 	finder NetworkLister, ethClients EthClientResolver, logger aggkitcommon.Logger,
 	bridgeServiceCfg bridgetracker.ActivitySourceBridgeServiceConfig,
 	rpcCfg bridgetracker.ActivitySourceRPCConfig,
+	claimStates *bridgetracker.ClaimStateCache,
 ) (*ActivitySource, error) {
 	pageSize := bridgeServiceCfg.PageSize
 	if pageSize == 0 {
@@ -113,6 +118,11 @@ func NewActivitySource(
 		rpc = concreteRPC
 	}
 
+	checkers := newContractClaimCheckers(finder, ethClients)
+	if claimStates == nil {
+		// not shared with any tracker: a private one, still the only way isClaimed() is called
+		claimStates = newClaimStateCacheOver(checkers, 0)
+	}
 	return &ActivitySource{
 		logger:                    logger,
 		services:                  newBridgeServiceClients(finder, timeout),
@@ -120,7 +130,8 @@ func NewActivitySource(
 		pageSize:                  pageSize,
 		rpc:                       rpc,
 		maxConcurrentNetworkScans: maxConcurrentNetworkScans,
-		contractClaimCheckers:     newContractClaimCheckers(finder, ethClients),
+		contractClaimCheckers:     checkers,
+		claimStates:               claimStates,
 	}, nil
 }
 
@@ -750,11 +761,19 @@ func (l *bridgeListScan) removedEntries() []domain.BridgeKey {
 }
 
 // IsClaimed implements bridgetracker.ActivityClaimChecker: it calls isClaimed() on bridge's
-// destination bridge contract. The on-chain sourceBridgeNetwork argument is bridge.NetworkID —
-// the network the bridge-creating tx was actually sent to — never bridge.Bridge.OriginNetwork,
-// which can differ for a re-bridged asset (see domain.ScannedBridge)
+// destination bridge contract, always fresh, through the claim state shared with the tracker
+// (bridgetracker.ClaimStateCache.CheckFresh), which stores the result and tells the tracker when
+// it changed. The on-chain sourceBridgeNetwork argument is bridge.NetworkID — the network the
+// bridge-creating tx was actually sent to — never bridge.Bridge.OriginNetwork, which can differ
+// for a re-bridged asset (see domain.ScannedBridge). The bridge's sender, when the bridge service
+// reports it, is passed along so a change seen by the tracker can refresh this activity address
 func (s *ActivitySource) IsClaimed(ctx context.Context, bridge *domain.ScannedBridge) (bool, error) {
-	return s.isClaimed(ctx, bridge.Bridge.DestinationNetwork, bridge.Bridge.DepositCount, bridge.NetworkID)
+	var from common.Address
+	if bridge.Bridge.FromAddress != nil {
+		from = common.HexToAddress(string(*bridge.Bridge.FromAddress))
+	}
+	key := ClaimStateKeyOf(bridge.Bridge.DestinationNetwork, bridge.NetworkID, bridge.Bridge.DepositCount)
+	return s.claimStates.CheckFresh(ctx, key, from)
 }
 
 // ClaimInfo implements bridgetracker.ActivityClaimChecker: it asks bridge's destination

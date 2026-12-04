@@ -184,10 +184,17 @@ func (t *TrackingData) TrackingStatus() types.TrackingStatus {
 // that only care about "is this claimable" without walking AllSteps themselves:
 // TrackingStatusError takes priority (types.TrackerClaimStatusError, whether the tracker gave
 // up resolving the bridge at all or one of its steps reached an error); otherwise the current
-// step decides — for StepClaimed, once that step is done, types.TrackerClaimStatusClaimedFinalized
-// if the claim's block is final (see IsFinal) and types.TrackerClaimStatusClaimed otherwise,
+// step decides — for StepClaimed, types.TrackerClaimStatusClaimedFinalized once that step is done
+// and the claim's block is final (see IsFinal), and types.TrackerClaimStatusClaimed otherwise,
 // types.TrackerClaimStatusReadyToClaim for StepWaitingClaim, and types.TrackerClaimStatusPending
-// for every other step, including before the bridge resolves (StepIndex nil)
+// for every other step, including before the bridge resolves (StepIndex nil).
+//
+// StepClaimed only becomes the current step once isClaimed() on the destination bridge contract
+// reported the bridge claimed (StepWaitingClaim done, or the steps before it skipped), so the
+// claim is reported as soon as it is seen on-chain, while StepClaimed itself is still in progress
+// because the destination's bridge service has not listed the claim record yet — the same moment
+// the activity endpoint reports it claimed (agglayer/aggkit#2020). Like there, "claimed" is not
+// final: a claim removed by a reorg reopens the earlier steps (see ReverifySteps)
 func (t *TrackingData) ClaimStatus() types.TrackerClaimStatus {
 	if t.TrackingStatus() == types.TrackingStatusError {
 		return types.TrackerClaimStatusError
@@ -196,10 +203,7 @@ func (t *TrackingData) ClaimStatus() types.TrackerClaimStatus {
 		step := t.allSteps[*idx]
 		switch step.Step {
 		case types.StepClaimed:
-			if step.Status != types.StepStatusDone {
-				return types.TrackerClaimStatusPending
-			}
-			if step.BlockFinalized {
+			if step.Status == types.StepStatusDone && step.BlockFinalized {
 				return types.TrackerClaimStatusClaimedFinalized
 			}
 			return types.TrackerClaimStatusClaimed

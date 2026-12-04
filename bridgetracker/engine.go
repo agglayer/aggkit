@@ -113,6 +113,11 @@ type EngineSources struct {
 	// tells whether an L1 info leaf is final where there is no injection (see
 	// domain.ReverifySteps). In practice the same instance as GERs
 	InjectedGERs domain.InjectedGERChecker
+	// ClaimStateChanges, optional, tells the engine when the activity endpoint has seen a
+	// bridge's claim state change, so the bridges it concerns are re-evaluated right away instead
+	// of at the next tick (see ClaimStateCache, agglayer/aggkit#2020). In practice the same
+	// ClaimStateCache ClaimChecker reads through
+	ClaimStateChanges ClaimStateSubscriber
 }
 
 // Engine is the tracking engine: it watches the supervised list, resolves the status of
@@ -131,9 +136,6 @@ type Engine struct {
 	// checkers are the ports re-evaluating a tracking that is not final yet (see
 	// resolveBridgeStep and domain.ReverifySteps)
 	checkers domain.ReorgCheckers
-	// pendingClaims throttles the claimed-bridge check of a bridge whose current step is only
-	// pending (see domain.ResolveSteps, agglayer/aggkit#2020)
-	pendingClaims *domain.PendingClaimThrottle
 }
 
 // NewEngine returns a tracking engine over the given store and fact sources
@@ -186,8 +188,6 @@ func NewEngine(
 			InjectedGERs: sources.InjectedGERs,
 			Leaves:       sources.GERs,
 		},
-		pendingClaims: domain.NewPendingClaimThrottle(
-			domain.DefaultPendingClaimCheckAfter, domain.DefaultPendingClaimCheckInterval),
 	}, nil
 }
 
@@ -209,11 +209,18 @@ func createResolvers(logger aggkitcommon.Logger, sources EngineSources) map[type
 // Start launches the resolution loop; it stops when ctx is cancelled. Besides the regular
 // poll cadence, it also watches the store's Triggerable channel (if implemented) to resolve a
 // freshly registered bridge right away instead of leaving it for the next tick — see
-// resolveTriggered and SupervisedStore.GetAndAwait, which is what a caller actually waits on
+// resolveTriggered and SupervisedStore.GetAndAwait, which is what a caller actually waits on —
+// and EngineSources.ClaimStateChanges (if set) to re-evaluate the bridges whose claim state the
+// activity endpoint has just seen change (see resolveClaimChange). Both run inline in this loop,
+// like a tick, so a bridge is never resolved by two of them at once
 func (e *Engine) Start(ctx context.Context) {
 	var triggers <-chan domain.TrackingID
 	if triggerable, ok := e.store.(domain.Triggerable); ok {
 		triggers = triggerable.Triggers()
+	}
+	var claimChanges <-chan ClaimStateChange
+	if e.sources.ClaimStateChanges != nil {
+		claimChanges = e.sources.ClaimStateChanges.Subscribe(ClaimStateOriginTracker)
 	}
 
 	go func() {
@@ -229,6 +236,8 @@ func (e *Engine) Start(ctx context.Context) {
 				e.tick(ctx)
 			case id := <-triggers:
 				e.resolveTriggered(ctx, id)
+			case change := <-claimChanges:
+				e.resolveClaimChange(ctx, change)
 			}
 		}
 	}()
@@ -246,6 +255,32 @@ func (e *Engine) resolveTriggered(ctx context.Context, id domain.TrackingID) {
 		return
 	}
 	_ = e.resolveBridgeStep(ctx, tracking)
+}
+
+// resolveClaimChange re-evaluates right away every active tracking of the bridge whose claim state
+// changed (a claim the activity endpoint saw first, or a claim removed by a reorg): its checks read
+// the new value from the shared ClaimStateCache, without another on-chain call, so the tracking
+// skips to StepClaimed, or goes back to the steps it skipped, without waiting for the next tick.
+// Like resolveTriggered, errors are handled inside resolveBridgeStep
+func (e *Engine) resolveClaimChange(ctx context.Context, change ClaimStateChange) {
+	source := change.Key.SourceNetwork
+	active, err := e.store.GetTrackerActives(&source)
+	if err != nil {
+		e.logger.Warnf("failed to list active bridges of network %d: %v", source, err)
+		return
+	}
+	for _, tracking := range active {
+		info := tracking.Info()
+		if info == nil || info.DestinationNetwork != change.Key.DestinationNetwork ||
+			info.DepositCount != change.Key.DepositCount || info.NetworkID != change.Key.SourceNetwork {
+			continue
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		e.logger.Debugf("%s: claim state changed to claimed=%v, re-evaluating", tracking.ID(), change.Claimed)
+		_ = e.resolveBridgeStep(ctx, tracking)
+	}
 }
 
 // tick runs one resolution round over the supervised list — every active bridge resolved
@@ -451,5 +486,5 @@ func (e *Engine) persistResolveFailure(id TrackingID, tx domain.TrackingBridgeTx
 func (e *Engine) computeAllSteps(
 	ctx context.Context, tracking *domain.TrackingData,
 ) (*domain.TrackingData, error) {
-	return domain.ResolveSteps(ctx, e.logger, e.resolvers, e.sources.ClaimChecker, e.pendingClaims, tracking, e.now())
+	return domain.ResolveSteps(ctx, e.logger, e.resolvers, e.sources.ClaimChecker, true, tracking, e.now())
 }

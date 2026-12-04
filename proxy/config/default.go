@@ -147,6 +147,12 @@ ActivityMaxConcurrentRefreshes = 10
 # instead of the bare "registered" state; a lookup of an already-registered tx never waits.
 RegisterResolveTimeout = "3s"
 
+# ClaimStateTTL: how long the tracker reuses a bridge's claim state (isClaimed() on the
+# destination bridge contract) before asking again. The activity refresh always asks on-chain and
+# writes its result into the same shared state, which also makes the tracker re-evaluate a bridge
+# whose claim state changed right away.
+ClaimStateTTL = "10s"
+
 # DeveloperMode: enables the developer-mode features of the tracker API. Today that is the
 # flush_cache=true query parameter (tx status, its WebSocket and activity endpoints), a debugging
 # aid that discards the cached state behind the request. Keep it false in production: the

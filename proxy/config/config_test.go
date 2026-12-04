@@ -66,6 +66,7 @@ func TestLoadFilesDefaults(t *testing.T) {
 	require.True(t, cfg.Tracker.AgglayerClient.Cached)
 	// flush_cache is a debugging aid, off unless the deployment opts into developer mode
 	require.False(t, cfg.Tracker.DeveloperMode)
+	require.Equal(t, 10*time.Second, cfg.Tracker.ClaimStateTTL.Duration)
 }
 
 func TestLoadFilesOverridesDefaults(t *testing.T) {

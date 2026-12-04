@@ -37,7 +37,7 @@ func mustNewActivitySource(
 ) *ActivitySource {
 	t.Helper()
 	source, err := NewActivitySource(finder, ethClients, logger,
-		bridgetracker.ActivitySourceBridgeServiceConfig{}, bridgetracker.ActivitySourceRPCConfig{})
+		bridgetracker.ActivitySourceBridgeServiceConfig{}, bridgetracker.ActivitySourceRPCConfig{}, nil)
 	require.NoError(t, err)
 	return source
 }
@@ -363,7 +363,7 @@ func TestActivitySource_BridgesFrom_BoundsConcurrentNetworkScans(t *testing.T) {
 
 	source, err := NewActivitySource(lister, nil, testLogger,
 		bridgetracker.ActivitySourceBridgeServiceConfig{MaxConcurrentNetworkScans: maxConcurrent},
-		bridgetracker.ActivitySourceRPCConfig{})
+		bridgetracker.ActivitySourceRPCConfig{}, nil)
 	require.NoError(t, err)
 
 	done := make(chan struct{})
@@ -732,13 +732,15 @@ func (s stubRPCScanner) BridgesFrom(
 // scanNetwork) without a full RPC mock (activity_rpc_test.go already covers *activityRPCScanner's
 // own scanning logic directly).
 func activitySourceWithRPC(finder NetworkLister, rpc activityBridgeRPCScanner) *ActivitySource {
+	checkers := newContractClaimCheckers(finder, nil)
 	return &ActivitySource{
 		logger:                testLogger,
 		services:              newBridgeServiceClients(finder, 0),
 		finder:                finder,
 		pageSize:              bridgetracker.DefaultActivitySourceBridgeServicePageSize,
 		rpc:                   rpc,
-		contractClaimCheckers: newContractClaimCheckers(finder, nil),
+		contractClaimCheckers: checkers,
+		claimStates:           newClaimStateCacheOver(checkers, 0),
 	}
 }
 

@@ -322,9 +322,15 @@ func runTracker(
 	// finder.NetworkIDs) for bridges sent by an address, and resolves their claim state through
 	// the same per-network JSON-RPC clients plus the finder's own BridgeAddress resolution
 	// (see BridgeServiceFinder.BridgeAddress, distinct from Tracker.BridgeAddrs above)
+	//
+	// Both the activity endpoint and the tracker engine ask isClaimed() through one shared claim
+	// state (agglayer/aggkit#2020): the activity refresh always asks on-chain and writes the result,
+	// the tracker reuses it for ClaimStateTTL, and each engine re-evaluates a bridge right away when
+	// the other one sees its claim state change
+	claimStates := sources.NewClaimStateCache(finder, rpcClients, trackerCfg.ClaimStateTTL.Duration)
 	activitySource, err := sources.NewActivitySource(
 		finder, rpcClients, log.WithFields("module", "bridgetracker-activitysource"),
-		trackerCfg.ActivitySourceBridgeService, trackerCfg.ActivitySourceRPC)
+		trackerCfg.ActivitySourceBridgeService, trackerCfg.ActivitySourceRPC, claimStates)
 	if err != nil {
 		log.Fatalf("failed to create activity source: %v", err)
 	}
@@ -380,7 +386,8 @@ func runTracker(
 				GERs:                   gerSource,
 				WaitingGERUpdateSource: gerSource,
 				LERs:                   lerSource,
-				ClaimChecker:           sources.NewClaimChecker(finder, rpcClients),
+				ClaimChecker:           sources.NewClaimChecker(claimStates),
+				ClaimStateChanges:      claimStates,
 				Claims:                 sources.NewClaimSource(finder),
 				Settlement: sources.NewSettlementSource(
 					rpcClients, trackerCfg.L1BlockFinality, trackerCfg.L1GlobalExitRootAddress),
@@ -407,6 +414,7 @@ func runTracker(
 				PollInterval:           trackerCfg.ActivityPollInterval.Duration,
 				MaxConcurrentRefreshes: trackerCfg.ActivityMaxConcurrentRefreshes,
 				IdleTimeout:            trackerCfg.ActivityIdleTimeout.Duration,
+				ClaimStateChanges:      claimStates,
 			},
 			log.WithFields("module", "bridgetracker-activity-engine"),
 			activity,
