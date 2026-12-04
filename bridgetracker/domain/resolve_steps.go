@@ -126,12 +126,29 @@ func blockTimePtr(ts *uint64) *time.Time {
 // claimed, or the check itself fails, nothing changes: a fresh error is recorded exactly as it
 // would be without this fallback, and an already-terminal one is left exactly as found — this
 // same claim check simply runs again the next time ResolveSteps is asked about this bridge,
-// instead of the tracker ever giving up on asking altogether
+// instead of the tracker ever giving up on asking altogether.
+//
+// The same claim check also runs while the current step is merely pending (ErrStepPending), not
+// failing (agglayer/aggkit#2020): a bridge can be claimed on its destination network before the
+// tracker's own sources let it complete the steps leading there (a bridge service that only
+// indexes finalized blocks reports a GER injection, and the claim itself, long after a claimer
+// working on the latest block has used them), and the tracking would otherwise stay pending
+// while the activity endpoint, which asks isClaimed() directly, already reports the bridge
+// claimed. Unlike on an error, this check is throttled by pendingClaims (see
+// PendingClaimThrottle: not before the step has been pending for a while, then at most once per
+// interval per bridge), since a pending step is the normal case and each check is one RPC to the
+// destination network; a nil pendingClaims disables it. It never runs for StepClaimed (never
+// skipped), for StepWaitingClaim (its own resolver has just asked isClaimed() itself), nor in a
+// call that already made the check for a recorded error. If the bridge is claimed, the steps are
+// skipped exactly as above, except that the pending step carries no Error (it never failed);
+// otherwise, or if the check itself fails, the step simply stays pending: a failed check is
+// never recorded as a step error
 func ResolveSteps(
 	ctx context.Context,
 	logger aggkitcommon.Logger,
 	resolvers map[types.BridgeStep]StepResolver,
 	claimChecker ClaimChecker,
+	pendingClaims *PendingClaimThrottle,
 	tracking *TrackingData, now time.Time,
 ) (*TrackingData, error) {
 	for {
@@ -168,6 +185,15 @@ func ResolveSteps(
 		result, err := resolver.Resolve(logger, ctx, tracking, idx)
 		switch {
 		case errors.Is(err, ErrStepPending):
+			if !claimChecked && pendingClaimCheckApplies(tracking.AllSteps(), idx) &&
+				pendingClaims.Allow(tracking.ID(), step.StartDate, now) {
+				if skipped, ok := trySkipToClaimed(ctx, claimChecker, tracking, idx, nil, now); ok {
+					logger.Infof("%s: claimed on network %d while %s was still pending: skipping to %s",
+						tracking.ID(), tracking.Info().DestinationNetwork, step.Step, types.StepClaimed)
+					tracking = skipped
+					continue
+				}
+			}
 			return UpdateStep(tracking, idx, result, false, nil, now, resolver), nil
 		case err != nil:
 			if step.Step != types.StepClaimed && !claimChecked {
@@ -199,12 +225,21 @@ func lastDescription(e *types.ErrorStep) string {
 	return e.Description[len(e.Description)-1]
 }
 
+// pendingClaimCheckApplies reports whether the step at idx, found pending, is one the
+// claimed-bridge check may rescue: a step before StepClaimed (never StepClaimed itself) other
+// than StepWaitingClaim, whose own resolver is the very same isClaimed() call and has just
+// answered "not claimed"
+func pendingClaimCheckApplies(steps []BridgeStepPath, idx int) bool {
+	return steps[idx].Step != types.StepWaitingClaim && idx < indexOfStep(steps, types.StepClaimed)
+}
+
 // trySkipToClaimed reports whether tracking's bridge is already claimed on its destination
 // network (per claimChecker.IsClaimed, independent of idxError's cause), and if so returns
 // tracking with every step from idx up to (excluding) StepClaimed marked skipped (see
-// skipToClaimed). ok is false — tracking returned unchanged — whenever IsClaimed reports the
-// bridge not claimed, or the check itself errors: either way there is nothing to explain away,
-// the caller leaves idxError's cause recorded exactly as it would without this fallback
+// skipToClaimed). idxError is nil when the step at idx was only pending, not failing. ok is false
+// — tracking returned unchanged — whenever IsClaimed reports the bridge not claimed, or the check
+// itself errors: either way there is nothing to explain away, the caller leaves idxError's cause
+// recorded exactly as it would without this fallback (or the step pending)
 func trySkipToClaimed(
 	ctx context.Context, claimChecker ClaimChecker, tracking *TrackingData, idx int,
 	idxError *types.ErrorStep, now time.Time,
@@ -219,7 +254,9 @@ func trySkipToClaimed(
 // skipToClaimed marks every step from idx up to (excluding) StepClaimed as StepStatusSkipped —
 // idx itself carries idxError as its own (the failure that triggered the fallback), ErrorType
 // included, so a genuine Transient/Permanent error is not relabeled as StepErrorSkipped just
-// because the tracker gave up chasing it: the two remain distinguishable on the wire. Every
+// because the tracker gave up chasing it: the two remain distinguishable on the wire. idxError
+// is nil when the fallback was triggered by a step that was only pending (see ResolveSteps):
+// that step then carries no Error, like the ones skipped alongside it. Every
 // skipped step has its EndDate cleared to nil — Skipped means this step's own milestone was
 // never actually verified (that is exactly why the fallback exists), so there is no real
 // completion instant to report; stamping it with now (when the tracker merely gave up) would

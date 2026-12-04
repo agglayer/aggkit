@@ -159,14 +159,17 @@ const (
 	StepStatusDone
 	// StepStatusError the step failed; details are carried in BridgeStepPath.Error
 	StepStatusError
-	// StepStatusSkipped the step could not be verified (its resolver kept failing), but the
+	// StepStatusSkipped the step could not be verified (its resolver kept failing, or its
+	// milestone was still pending for the tracker's own sources), but the
 	// bridge's destination network already confirmed the claim independently (see
 	// ClaimChecker.IsClaimed), so the tracker gave up trying to populate this step specifically
-	// and moved on instead of leaving the whole bridge stuck in StepStatusError. The step whose
+	// and moved on instead of leaving the whole bridge stuck in StepStatusError, or pending
+	// while it is already claimed. The step whose
 	// failure triggered the fallback keeps its own real BridgeStepPath.Error.ErrorType
 	// (Transient/Permanent) and description, so a genuine unresolved error stays distinguishable
 	// from a step that was simply never attempted; any other step skipped alongside it (never
-	// itself attempted) carries no Error at all, since it has no real error to report
+	// itself attempted), and a step skipped while it was only pending, carries no Error at all,
+	// since it has no real error to report
 	StepStatusSkipped
 )
 

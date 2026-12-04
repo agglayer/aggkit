@@ -131,6 +131,9 @@ type Engine struct {
 	// checkers are the ports re-evaluating a tracking that is not final yet (see
 	// resolveBridgeStep and domain.ReverifySteps)
 	checkers domain.ReorgCheckers
+	// pendingClaims throttles the claimed-bridge check of a bridge whose current step is only
+	// pending (see domain.ResolveSteps, agglayer/aggkit#2020)
+	pendingClaims *domain.PendingClaimThrottle
 }
 
 // NewEngine returns a tracking engine over the given store and fact sources
@@ -183,6 +186,8 @@ func NewEngine(
 			InjectedGERs: sources.InjectedGERs,
 			Leaves:       sources.GERs,
 		},
+		pendingClaims: domain.NewPendingClaimThrottle(
+			domain.DefaultPendingClaimCheckAfter, domain.DefaultPendingClaimCheckInterval),
 	}, nil
 }
 
@@ -446,5 +451,5 @@ func (e *Engine) persistResolveFailure(id TrackingID, tx domain.TrackingBridgeTx
 func (e *Engine) computeAllSteps(
 	ctx context.Context, tracking *domain.TrackingData,
 ) (*domain.TrackingData, error) {
-	return domain.ResolveSteps(ctx, e.logger, e.resolvers, e.sources.ClaimChecker, tracking, e.now())
+	return domain.ResolveSteps(ctx, e.logger, e.resolvers, e.sources.ClaimChecker, e.pendingClaims, tracking, e.now())
 }

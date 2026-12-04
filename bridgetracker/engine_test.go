@@ -1023,6 +1023,55 @@ func TestEngineLifecycleL1ToL2(t *testing.T) {
 	require.Equal(t, types.TrackingStatusFinished, tracking.TrackingStatus())
 }
 
+// TestEngineClaimedWhileStepPending pins agglayer/aggkit#2020 end to end: an L1 -> L2 bridge is
+// claimed on the destination while the tracker still waits for the destination's bridge service
+// to report the GER injection. The claim check of a pending step is throttled, so nothing changes
+// on the first ticks; once the step has been pending long enough the tracking skips to
+// StepClaimed, and it closes as soon as the bridge service lists the claim
+func TestEngineClaimedWhileStepPending(t *testing.T) {
+	id := TrackingID{NetworkID: 0, TxHash: testHash}
+	f := &fakeSources{bridge: &BridgeInfo{
+		NetworkID: 0, LeafType: types.BridgeLeafTypeAsset, DestinationNetwork: 1, BlockNumber: 500, LogIndex: 1,
+	}}
+	engine, store, clock := newTestEngine(t, f)
+	current := func() domain.BridgeStepPath {
+		tracking := mustGet(t, store, id)
+		return tracking.AllSteps()[*tracking.StepIndex()]
+	}
+
+	mustRegister(t, store, id)
+	ger := common.HexToHash("0x0a")
+	blockNumber := uint64(10)
+	f.originGER = &types.GERData{NetworkID: 0, GER: &ger, BlockNumber: &blockNumber, LERType: types.LERTypeMainnet}
+	engine.tick(t.Context())
+	require.Equal(t, types.StepWaitingGERInjection, current().Step)
+	pendingSince := *current().StartDate
+
+	// claimed on-chain; the bridge service has indexed neither the injection nor the claim
+	f.claimed = true
+	*clock = pendingSince.Add(domain.DefaultPendingClaimCheckAfter - time.Second)
+	engine.tick(t.Context())
+	require.Equal(t, types.StepWaitingGERInjection, current().Step, "not pending for long enough: not asked yet")
+
+	*clock = pendingSince.Add(domain.DefaultPendingClaimCheckAfter)
+	engine.tick(t.Context())
+	tracking := mustGet(t, store, id)
+	require.Equal(t, types.StepClaimed, current().Step)
+	require.Equal(t, types.StepStatusInProgress, current().Status, "waiting for the claim record")
+	for _, sp := range tracking.AllSteps()[1 : len(tracking.AllSteps())-1] {
+		require.Equal(t, types.StepStatusSkipped, sp.Status, "%s", sp.Step)
+		require.Nil(t, sp.Error, "%s", sp.Step)
+	}
+	require.Equal(t, types.TrackingStatusRunning, tracking.TrackingStatus())
+
+	f.claim = &types.ClaimResult{ClaimTx: common.HexToHash("0x0c"), BlockNumber: 700}
+	*clock = clock.Add(10 * time.Second)
+	engine.tick(t.Context())
+	tracking = mustGet(t, store, id)
+	require.Equal(t, types.TrackingStatusFinished, tracking.TrackingStatus())
+	require.Equal(t, types.TrackerClaimStatusClaimedFinalized, tracking.ClaimStatus())
+}
+
 // TestEngineNoChangeNoRepublish pins the change detection: identical facts across rounds
 // must not re-publish (WebSocket clients would receive duplicate status messages)
 func TestEngineNoChangeNoRepublish(t *testing.T) {

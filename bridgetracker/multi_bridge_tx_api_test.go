@@ -170,13 +170,17 @@ func newTrackerUnderTest(t *testing.T, dbPath string, logs []*gethtypes.Log) *tr
 	finality := finalitymocks.NewResolver(t)
 	finality.EXPECT().IsFinal(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
 		Return(false, nil).Maybe()
+	// asked while the LER update is pending: the bridges are older than the pending claim check's
+	// threshold (see domain.PendingClaimThrottle)
+	claimChecker := mocks.NewClaimChecker(t)
+	claimChecker.EXPECT().IsClaimed(mock.Anything, mock.Anything).Return(false, nil).Maybe()
 
 	engine, err := bridgetracker.NewEngine(bridgetracker.EngineConfig{}, logger, registry, bridgetracker.EngineSources{
 		Bridges:           bridges,
 		Certificates:      mocks.NewCertificateSource(t),
 		GERs:              mocks.NewGERSource(t),
 		LERs:              lers,
-		ClaimChecker:      mocks.NewClaimChecker(t),
+		ClaimChecker:      claimChecker,
 		Claims:            mocks.NewClaimSource(t),
 		Settlement:        mocks.NewSettlementSource(t),
 		SettlementHistory: domainmocks.NewSettlementHistorySource(t),
