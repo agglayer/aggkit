@@ -93,15 +93,39 @@ a current step before `Claimed`:
   so it costs an on-chain call only once the known value is older than `ClaimStateTTL`. Not at
   `WaitingClaim`, which needs no extra call: `isClaimed()` is its own check.
 
-If the bridge is claimed, every step from the current one up to `WaitingClaim` gets `status`
-`"skipped"` (no `end_date`; the step that failed keeps its `error`, a step that was only pending
-has none) and `Claimed` becomes the current step. `Claimed` is never skipped: it completes when the
-destination's bridge service lists the claim (`GET /bridge/v1/claims`); until then it is
-`inProgress`, and `claim_status` is already `claimed`. If the bridge is not claimed, or the call
-fails, nothing changes: a failed call is never recorded as an error of the pending step.
+If the bridge is claimed:
 
-Skipped steps were only inferred from the claim, so a claim removed by a reorg reopens them (see
-[Reorgs](#reorgs-re-evaluation-and-backward-transitions)).
+- `WaitingClaim` becomes `"done"`: its whole check is `isClaimed()`, which just reported the claim
+  (no `end_date`: the claim's own time belongs to `Claimed`);
+- every step from the current one up to `WaitingClaim` gets `status` `"skipped"` (no `end_date`;
+  the step that failed keeps its `error`, a step that was only pending has none);
+- `Claimed` becomes the current step and the only one in progress: it completes when the
+  destination's bridge service lists the claim (`GET /bridge/v1/claims`). Until then it is
+  `inProgress`, `step_index` points at it and `claim_status` is already `claimed`.
+
+If the bridge is not claimed, or the call fails or does not answer within 5 s
+(`DefaultEnginePendingClaimCheckTimeout`; it is only an opportunistic shortcut, so a destination
+whose RPC hangs does not hold the engine's round), nothing changes: the step stays pending, and a
+failed call is never recorded as an error of that step.
+
+**Backfill.** While the claim is not final, every tick tries again to fill in the skipped steps
+with their real facts, in path order: each one through its own resolver, only if the step before
+it is `done` (the GER injection is looked up from the GER update's leaf index), stopping at the
+first one that cannot be resolved yet. A resolved step goes from `"skipped"` straight to `"done"`
+with its `result` and on-chain dates (the GER injection's `end_date` is its L2 block time; the L1
+info leaf has none of its own). A skipped step never becomes `inProgress`, so `step_index` and
+`claim_status` stay at `Claimed`. Only the cheap destination-side steps are backfilled,
+`WaitingGERInjection` and `WaitingL1InfoLeafAvailable` (one bridge-service request each); the
+certificate and settlement steps of routes leaving an L2 stay `"skipped"`. A failed backfill is
+silent: no `error`, no retry count, no change to `tracking_status`; it is tried again next tick.
+The backfill runs before anything can decide the claim is final, so the tick in which the claim
+becomes final gets one last attempt (on a destination whose bridge service follows finalized
+blocks, the GER injection and the claim's finality show up at about the same time). Once the claim
+is final, whatever is still `"skipped"` stays so.
+
+Skipped steps were only inferred from the claim, so a claim removed by a reorg reopens the first
+step still `"skipped"`, or `WaitingClaim` if all were backfilled (where the `done` GER injection
+and leaf are re-checked as usual, see [Reorgs](#reorgs-re-evaluation-and-backward-transitions)).
 
 ### Shared claim state (tracker and activity)
 
@@ -200,7 +224,9 @@ on L2 → L1 (then none). Against a bridge service that never reports `block_fin
 tracking keeps making both requests on every tick until its claim is final;
 while a step before `WaitingClaim` is pending, the claim check (see [Bridges already
 claimed](#bridges-already-claimed-skipped-steps)), at most one `isClaimed()` call per
-`ClaimStateTTL` shared with every other check of the same bridge;
+`ClaimStateTTL` shared with every other check of the same bridge; while skipped steps can still be
+backfilled, one bridge-service request per tick for the first of them (one more per step that
+resolves);
 once claimed, one `isClaimed()` call and one `GET /bridge/v1/claims` (the finality resolver costs
 no call when the bridge service reports `block_finalized`, otherwise one receipt once the claim's
 block is at or below the finalized head, which is fetched at most once every 5 s per network). A
