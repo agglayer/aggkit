@@ -65,26 +65,6 @@ func TestStartOnDeltaInheritsPendingBridges(t *testing.T) {
 	require.Len(t, entries, 1, "only the bucket directory of the run served")
 }
 
-// Every run in between is applied, not only the one served: a bridge a delta in between covers stays dropped
-// even if the run served has an earlier first exit, exactly as follow mode does.
-func TestStartOnDeltaAppliesEveryRunInBetween(t *testing.T) {
-	t.Parallel()
-	e := newFollowEnv(t)
-	e.pending, e.writePending = 3, true
-	e.archive(4) // pending bridges: deposit counts 0, 1 and 2
-	e.writePending = false
-	e.pending = 1
-	e.archive(5) // covers 1 and 2
-	e.pending = 2
-	e.archive(6) // first exit at 2 again: does not bring 1 back
-
-	followed := e.start(4, nil)
-	require.Equal(t, 2, followed.follow.CheckPending(context.Background()))
-	started := e.start(6, nil)
-	require.Equal(t, []uint32{0}, followed.pendingDepositCounts())
-	require.Equal(t, followed.pendingDepositCounts(), started.pendingDepositCounts())
-}
-
 // Without an earlier run with the file (the walk stops at the first height not archived) the claimer serves
 // no pending bridges, as before.
 func TestStartOnDeltaWithoutEarlierPendingBridges(t *testing.T) {

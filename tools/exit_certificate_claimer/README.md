@@ -292,9 +292,10 @@ tree), and `/claimer/v2/health` shows where they come from in `run.pending_bridg
 
 The same holds when the claimer **starts** (or restarts) on a run of the archive layout without that file,
 follow mode or not: it reads the manifests of `h-1`, `h-2`, … back to the last run that has
-`step-pending-l2-bridges.json`, downloads that file and, for each run in between, the certificate and local
-exit tree, and drops the bridges a later certificate covers, exactly as follow mode would have done from that
-run (the temporary copies are removed). If the walk reaches a height that is not archived (or height 0)
+`step-pending-l2-bridges.json`, downloads only that file, and drops the bridges the certificate of the run
+served covers, with the same result as following from that run (every run serves the full certificate, so its
+first exit is the same at every height and the runs in between need not be downloaded; the temporary copy is
+removed). If the walk reaches a height that is not archived (or height 0)
 first, no pending bridges are served and the log says so.
 
 **If anything fails** (the archive cannot be read, a file does not match the manifest, L1 is unreachable, the

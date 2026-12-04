@@ -273,8 +273,9 @@ too: when the new run was archived without `step-pending-l2-bridges.json` (a del
 claimer keeps the list of the run it replaces (the deposit counts before the new certificate's exits, each
 still verified against the new run's tree) and `/health` shows `run.pending_bridges_from_height`. A claimer
 started on such a run (a delta, at a restart or with `runSourceHeight`) gets the same list: it walks back the
-archive to the last run with `step-pending-l2-bridges.json` and applies the same filter through every run
-after it; with no such run before a height that is not archived, it serves none.
+archive to the last run with `step-pending-l2-bridges.json` and applies the same filter once, against the run
+served (every run serves the full certificate, so the first exit is the same at every height); with no such
+run before a height that is not archived, it serves none.
 
 ### `GET /claimer/v2/bridges`
 
