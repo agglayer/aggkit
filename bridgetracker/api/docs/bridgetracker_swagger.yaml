@@ -237,7 +237,8 @@ definitions:
           Error carries the error details when Status is types.StepStatusError, or
           types.StepStatusSkipped for the step whose real error triggered the claimed-bridge
           fallback — its own ErrorType/description are kept as-is. nil for every other step skipped
-          alongside it, never itself attempted. Also set, with ErrorType types.StepErrorWarning, on a
+          alongside it, never itself attempted, and for a step skipped while it was only pending,
+          which never failed. Also set, with ErrorType types.StepErrorWarning, on a
           step that completed normally (status stays "done") but whose resolver could not fully
           resolve some optional deterministic data of its own — informational only, not a reason
           this step failed. nil for every other status
@@ -259,8 +260,13 @@ definitions:
       start_date:
         type: string
       status:
-        description: Status is the string representation of the step's status (e.g.
-          "done")
+        description: |-
+          Status is the string representation of the step's status (e.g. "done"): "pending",
+          "inProgress", "done", "error" or "skipped". "skipped" is a step before Claimed that the
+          tracker had not verified when the bridge was found claimed on-chain; WaitingGERInjection and
+          WaitingL1InfoLeafAvailable are filled in later ("skipped" -> "done") while the claim is not
+          final, as the destination's bridge service reports them, and WaitingClaim is "done" as soon
+          as the claim is seen
         type: string
       step_index:
         description: StepIndex is this step's position within the parent TrackingData.AllSteps
@@ -292,7 +298,9 @@ definitions:
           ClaimStatus is a simplified claim-readiness summary, one of "pending",
           "readyToClaim", "claimed", "claimed_finalized" or "error" — see
           domain.TrackingData.ClaimStatus for exactly how it is derived from TrackingStatus and the
-          current step. "claimed_finalized" is the only final state: "claimed" can still go back to
+          current step: "claimed" as soon as the destination bridge contract's isClaimed() reports
+          the claim (StepClaimed current, even while its claim record is not indexed yet).
+          "claimed_finalized" is the only final state: "claimed" can still go back to
           "readyToClaim" or "pending" if a reorg removes the claim, and TrackingStatus only reads
           "finished" once it is "claimed_finalized". For most clients this is all that is needed to
           know whether the bridge can be claimed; TrackingStatus/AllSteps remain for anything that
@@ -758,7 +766,9 @@ paths:
         restricts the result to bridges with only that claim state (claimed / still
         pending / ready to claim / errored while checking). flush_cache=true discards
         whatever is already cached for from_address, so the next background refresh
-        rechecks everything from scratch. A network whose bridge service could not be
+        rechecks everything from scratch; it is a debugging aid, only honored when the
+        service runs in developer mode ([Tracker] DeveloperMode = true) and ignored
+        otherwise. A network whose bridge service could not be
         scanned is skipped and reported in the "warnings" field instead of failing the
         whole request. Bridges are sorted most recent first and paginated via
         page_number/page_size (same names and 1-based numbering as the bridge service's
@@ -794,7 +804,8 @@ paths:
         in: query
         name: filterBridges
         type: string
-      - description: Discard cached activity for from_address before answering
+      - description: 'Developer mode only: discard cached activity for from_address
+          first'
         in: query
         name: flush_cache
         type: boolean
@@ -929,10 +940,12 @@ paths:
         null until the tracker resolves the bridge, so the client keeps polling (or
         subscribes over the WebSocket) until it is populated. flush_cache=true discards
         whatever is already cached for this tx first, forcing it to be re-registered and
-        resolved from scratch. A tx that emitted several BridgeEvents (e.g. a router
-        performing two bridge calls) is tracked one bridge at a time: log_index selects
-        which one; without it such a tx ends in a permanent error listing the candidate
-        log indexes instead of reporting one of them for all
+        resolved from scratch; it is a debugging aid, only honored when the service runs
+        in developer mode ([Tracker] DeveloperMode = true) and ignored otherwise. A tx
+        that emitted several BridgeEvents (e.g. a router performing two bridge calls) is
+        tracked one bridge at a time: log_index selects which one; without it such a tx
+        ends in a permanent error listing the candidate log indexes instead of reporting
+        one of them for all
       parameters:
       - description: Network where the bridge transaction was sent (0 -> Mainnet)
         format: int32
@@ -952,7 +965,8 @@ paths:
         in: query
         name: log_index
         type: integer
-      - description: Discard the tracker's cached state for this tx before answering
+      - description: 'Developer mode only: discard the tracker''s cached state for
+          this tx first'
         in: query
         name: flush_cache
         type: boolean
@@ -981,8 +995,10 @@ paths:
         status as it changes, instead of polling the REST endpoint. Connecting adds
         the bridge to the list of supervised bridges. flush_cache=true discards
         whatever is already cached for this tx first, forcing it to be re-registered and
-        resolved from scratch. log_index selects one BridgeEvent of a tx that emitted
-        several, exactly as on the REST endpoint
+        resolved from scratch; it is a debugging aid, only honored when the service runs
+        in developer mode ([Tracker] DeveloperMode = true) and ignored otherwise.
+        log_index selects one BridgeEvent of a tx that emitted several, exactly as on the
+        REST endpoint
       parameters:
       - description: Network where the bridge transaction was sent (0 -> Mainnet)
         format: int32
@@ -1002,7 +1018,8 @@ paths:
         in: query
         name: log_index
         type: integer
-      - description: Discard the tracker's cached state for this tx before answering
+      - description: 'Developer mode only: discard the tracker''s cached state for
+          this tx first'
         in: query
         name: flush_cache
         type: boolean

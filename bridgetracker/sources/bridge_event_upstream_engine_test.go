@@ -51,6 +51,9 @@ func TestEngineDoesNotTrackBridgeFromInconsistentUpstreamJSON(t *testing.T) {
 	finality := finalitymocks.NewResolver(t)
 	finality.EXPECT().IsFinal(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
 		Return(false, nil).Maybe()
+	// asked on every tick while the LER update is pending (see domain.ResolveSteps)
+	claimChecker := trackermocks.NewClaimChecker(t)
+	claimChecker.EXPECT().IsClaimed(mock.Anything, mock.Anything).Return(false, nil).Maybe()
 
 	engine, err := bridgetracker.NewEngine(
 		bridgetracker.EngineConfig{PollInterval: 10 * time.Millisecond, UnresolvedTimeout: time.Hour},
@@ -59,7 +62,7 @@ func TestEngineDoesNotTrackBridgeFromInconsistentUpstreamJSON(t *testing.T) {
 			Certificates:      trackermocks.NewCertificateSource(t),
 			GERs:              trackermocks.NewGERSource(t),
 			LERs:              lers,
-			ClaimChecker:      trackermocks.NewClaimChecker(t),
+			ClaimChecker:      claimChecker,
 			Claims:            trackermocks.NewClaimSource(t),
 			Settlement:        trackermocks.NewSettlementSource(t),
 			SettlementHistory: domainmocks.NewSettlementHistorySource(t),

@@ -210,6 +210,13 @@ type Config struct {
 	// <= 0 falls back to DefaultMaxConcurrentResolutions.
 	MaxConcurrentResolutions int `mapstructure:"MaxConcurrentResolutions"`
 
+	// ClaimStateTTL is how long the tracker reuses a bridge's claim state (isClaimed() on the
+	// destination bridge contract) before asking again, see ClaimStateCache. The activity
+	// endpoint's refresh always asks on-chain and writes its result into the same cache, so the
+	// tracker never serves a value older than the latest one either engine has seen. A value <= 0
+	// falls back to DefaultClaimStateTTL.
+	ClaimStateTTL types.Duration `mapstructure:"ClaimStateTTL"`
+
 	// DBPath is the SQLite file the supervised-bridges registry persists to (see
 	// bridgetracker/db.NewSQLiteRegistry). Empty (the default) keeps the in-memory adapter
 	// (NewMemoryRegistry): state does not survive a restart, exactly as before this field
@@ -288,6 +295,18 @@ type Config struct {
 	// response is always whatever is cached so far (possibly empty). Looking up an
 	// already-registered address never waits, regardless of this setting.
 	ActivityRegisterResolveTimeout types.Duration `mapstructure:"ActivityRegisterResolveTimeout"`
+
+	// DeveloperMode enables the developer-mode features of the tracker API: today, the
+	// flush_cache=true query parameter of the tx status endpoint, its WebSocket counterpart and
+	// the activity endpoint, a debugging aid that discards the cached state behind the request.
+	// False (the default, and the value for any production deployment) makes those endpoints
+	// ignore the parameter: the request is served from the cache as if it had not been sent
+	DeveloperMode bool `mapstructure:"DeveloperMode"`
+
+	// ClaimStates is the claim state shared by the tracker engine and the activity endpoint (see
+	// ClaimStateCache). Optional: set, the tracker endpoints' flush_cache (developer mode) also
+	// makes the next claim check of the flushed bridge go on-chain
+	ClaimStates *ClaimStateCache `mapstructure:"-"`
 
 	// ActivityMaxConcurrentRefreshes bounds how many supervised addresses the activity engine's
 	// poll tick refreshes at once (see ActivityEngineConfig.MaxConcurrentRefreshes). A value

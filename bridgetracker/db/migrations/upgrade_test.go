@@ -117,7 +117,7 @@ func TestUpgradeFrom0005KeepsEveryRow(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
 	api.NewAPI(logger, "sha1", bridgetracker.NewMemoryRegistry(10), store, nil, 0, 0, time.Second,
-		aggkitcommon.CORSConfig{}, nil).RegisterRoutes(router)
+		aggkitcommon.CORSConfig{}, nil, false, nil).RegisterRoutes(router)
 	get := func(query string) api.ActivityResponse {
 		t.Helper()
 		recorder := httptest.NewRecorder()

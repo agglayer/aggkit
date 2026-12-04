@@ -42,7 +42,7 @@ func executeTxStatus(
 		{Key: networkIDParam, Value: "1"},
 		{Key: txHashParam, Value: testGetTxStatusHash},
 	}
-	cmd := &getTxStatusCommand{supervised: registry}
+	cmd := &getTxStatusCommand{supervised: registry, developerMode: true}
 	code, body, errData := cmd.Execute(c)
 	if errData != nil {
 		return errData.Code, nil, errData.Message

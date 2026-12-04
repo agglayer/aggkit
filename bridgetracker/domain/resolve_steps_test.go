@@ -500,7 +500,7 @@ func TestResolveSteps(t *testing.T) {
 			tracking := newTracking(tc.bridgeType, tc.prevSteps, now)
 
 			result, err := ResolveSteps(
-				context.Background(), log.NewLoggerNil(), testResolvers(&tc.facts), &tc.facts, tracking, now,
+				context.Background(), log.NewLoggerNil(), testResolvers(&tc.facts), &tc.facts, 0, tracking, now,
 			)
 			require.NoError(t, err)
 			require.Equal(t, tc.expectedQueried, tc.facts.queried)
@@ -549,7 +549,7 @@ func TestResolveStepsClaimedNotIndexedYet(t *testing.T) {
 	}, now)
 	facts := fakeFacts{claimed: true} // isClaimed() -> true; ClaimFor (claim) left nil: not indexed yet
 
-	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(&facts), &facts, tracking, now)
+	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(&facts), &facts, 0, tracking, now)
 	require.NoError(t, err)
 	require.Equal(t, []string{"isClaimed", "claimFor"}, facts.queried)
 
@@ -605,7 +605,7 @@ func TestResolveStepsOnTerminalStepErrorNeverRetriesItsResolver(t *testing.T) {
 	// proving it is not — only claimed stays false, so the fallback itself does not rescue it
 	facts := fakeFacts{l1InfoTreeIndexForBridge: new(uint32), claim: &types.ClaimResult{ClaimTx: common.Hash{9}}}
 
-	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(&facts), &facts, tracking, now)
+	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(&facts), &facts, 0, tracking, now)
 	require.NoError(t, err)
 	require.Equal(t, []string{"isClaimed"}, facts.queried,
 		"only the claimed-bridge fallback's own check runs; no step resolver is ever called again")
@@ -625,16 +625,18 @@ func TestResolveStepsOnTerminalStepErrorIsRescuedWhenClaimed(t *testing.T) {
 	claim := &types.ClaimResult{ClaimTx: common.Hash{9}}
 	facts := fakeFacts{l1InfoTreeIndexForBridge: new(uint32), claimed: true, claim: claim}
 
-	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(&facts), &facts, tracking, now)
+	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(&facts), &facts, 0, tracking, now)
 	require.NoError(t, err)
 	require.Equal(t, []string{"isClaimed", "claimFor"}, facts.queried,
 		"WaitingClaim's own resolver is skipped over too, never called: it falls inside the skipped range")
 
 	steps := result.AllSteps()
-	for _, stepID := range []types.BridgeStep{types.StepWaitL1SettledGER, types.StepWaitingL1InfoLeafAvailable, types.StepWaitingClaim} {
+	for _, stepID := range []types.BridgeStep{types.StepWaitL1SettledGER, types.StepWaitingL1InfoLeafAvailable} {
 		sp := steps[indexOfStep(steps, stepID)]
 		require.Equal(t, types.StepStatusSkipped, sp.Status, "%s", stepID)
 	}
+	require.Equal(t, types.StepStatusDone, steps[indexOfStep(steps, types.StepWaitingClaim)].Status,
+		"WaitingClaim's check is isClaimed() itself: Done, not skipped")
 	settledGERStep := steps[indexOfStep(steps, types.StepWaitL1SettledGER)]
 	require.Equal(t, types.StepErrorPermanent, settledGERStep.Error.ErrorType,
 		"the step that actually failed keeps its own real error type, not StepErrorSkipped")
@@ -677,7 +679,7 @@ func TestResolveStepsSkipsOnAlreadyClaimed(t *testing.T) {
 	tracking := newTracking(types.BridgeTypeL1ToL2, nil, now)
 	facts := fakeFacts{originGERErr: factsErr, claimed: true, claim: claim}
 
-	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(&facts), &facts, tracking, now)
+	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(&facts), &facts, 0, tracking, now)
 	require.NoError(t, err)
 	require.Equal(t, []string{"originGER", "isClaimed", "claimFor"}, facts.queried)
 
@@ -692,7 +694,10 @@ func TestResolveStepsSkipsOnAlreadyClaimed(t *testing.T) {
 		"index 0's StartDate is the bridge's own creation moment (seeded by PendingPath), not a stale chained value — kept even when this step itself never verified its own milestone")
 	require.Nil(t, gerUpdate.EndDate, "Skipped means never actually verified, so no real completion instant to report")
 
-	for _, stepID := range []types.BridgeStep{types.StepWaitingGERInjection, types.StepWaitingL1InfoLeafAvailable, types.StepWaitingClaim} {
+	waitingClaim := steps[indexOfStep(steps, types.StepWaitingClaim)]
+	require.Equal(t, types.StepStatusDone, waitingClaim.Status, "WaitingClaim's check is isClaimed() itself")
+	require.Nil(t, waitingClaim.EndDate, "the claim's own time belongs to StepClaimed")
+	for _, stepID := range []types.BridgeStep{types.StepWaitingGERInjection, types.StepWaitingL1InfoLeafAvailable} {
 		sp := steps[indexOfStep(steps, stepID)]
 		require.Equal(t, types.StepStatusSkipped, sp.Status, "%s: never attempted, skipped alongside the failing step", stepID)
 		require.Nil(t, sp.Error, "%s: never attempted, so no real error of its own to report", stepID)
@@ -724,7 +729,7 @@ func TestResolveStepsRedactsErrorBeforeClaimedSkipFallback(t *testing.T) {
 	tracking := newTracking(types.BridgeTypeL1ToL2, nil, now)
 	facts := fakeFacts{originGERErr: errFakeUpdateStepWithURL, claimed: true, claim: claim}
 
-	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(&facts), &facts, tracking, now)
+	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(&facts), &facts, 0, tracking, now)
 	require.NoError(t, err)
 
 	steps := result.AllSteps()
@@ -766,7 +771,7 @@ func TestResolveStepsRecoversAfterResolverTimeout(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
 	defer cancel()
-	failed, err := ResolveSteps(ctx, log.NewLoggerNil(), resolvers, &facts, tracking, now)
+	failed, err := ResolveSteps(ctx, log.NewLoggerNil(), resolvers, &facts, 0, tracking, now)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.Equal(t, types.StepErrorTransient, failed.Error().ErrorType)
 	require.Equal(t, []string{"originGER", "isClaimed"}, facts.queried)
@@ -774,7 +779,7 @@ func TestResolveStepsRecoversAfterResolverTimeout(t *testing.T) {
 	facts.queried = nil
 	retryCtx, retryCancel := context.WithTimeout(t.Context(), time.Second)
 	defer retryCancel()
-	recovered, err := ResolveSteps(retryCtx, log.NewLoggerNil(), resolvers, &facts, failed, now)
+	recovered, err := ResolveSteps(retryCtx, log.NewLoggerNil(), resolvers, &facts, 0, failed, now)
 	require.NoError(t, err)
 	require.Equal(t, []string{"isClaimed", "claimFor"}, facts.queried)
 	require.Equal(t, types.StepStatusSkipped, recovered.AllSteps()[0].Status)
@@ -797,7 +802,7 @@ func TestResolveStepsSkipDoesNotApplyWhenNotClaimed(t *testing.T) {
 	tracking := newTracking(types.BridgeTypeL1ToL2, nil, now)
 	facts := fakeFacts{originGERErr: factsErr, claimed: false}
 
-	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(&facts), &facts, tracking, now)
+	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(&facts), &facts, 0, tracking, now)
 	require.ErrorIs(t, err, factsErr)
 
 	steps := result.AllSteps()
@@ -828,7 +833,7 @@ func TestResolveStepsNeverSkipsStepClaimed(t *testing.T) {
 	}, now)
 	facts := fakeFacts{claimed: true, claimErr: factsErr}
 
-	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(&facts), &facts, tracking, now)
+	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(&facts), &facts, 0, tracking, now)
 	require.ErrorIs(t, err, factsErr)
 	require.Equal(t, []string{"claimFor"}, facts.queried,
 		"IsClaimed is never consulted again: the fallback never applies to StepClaimed itself")
@@ -946,7 +951,7 @@ func TestResolveStepsErrors(t *testing.T) {
 			tracking := newTracking(tc.bridgeType, nil, now)
 
 			result, err := ResolveSteps(
-				context.Background(), log.NewLoggerNil(), testResolvers(&tc.facts), &tc.facts, tracking, now,
+				context.Background(), log.NewLoggerNil(), testResolvers(&tc.facts), &tc.facts, 0, tracking, now,
 			)
 			require.ErrorIs(t, err, factsErr)
 			require.ErrorContains(t, err, tc.expectedErr)
@@ -1355,7 +1360,7 @@ func TestCertificateResolverSkipsWaypoints(t *testing.T) {
 	}
 	facts := &fakeFacts{certificate: cert}
 
-	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(facts), facts, tracking, t2)
+	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(facts), facts, 0, tracking, t2)
 	require.NoError(t, err)
 	require.Equal(t, []string{"certificate", "certificate", "isClaimed"}, facts.queried)
 
@@ -1619,7 +1624,7 @@ func TestResolveStepsChainsDeterministicDates(t *testing.T) {
 	steps := PendingPath(types.BridgeTypeL1ToL2, info, resolvers, now)
 	tracking := NewTrackingData(resolveStepsTestID, TrackingBridgeTx{Info: info}, steps)
 
-	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), resolvers, facts, tracking, now)
+	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), resolvers, facts, 0, tracking, now)
 	require.NoError(t, err)
 
 	all := result.AllSteps()
@@ -1658,7 +1663,7 @@ func TestResolveStepsChainsDeterministicDatesL2Origin(t *testing.T) {
 	steps := PendingPath(types.BridgeTypeL2ToL1, info, resolvers, now)
 	tracking := NewTrackingData(resolveStepsTestID, TrackingBridgeTx{Info: info}, steps)
 
-	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), resolvers, facts, tracking, now)
+	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), resolvers, facts, 0, tracking, now)
 	require.NoError(t, err)
 
 	all := result.AllSteps()
@@ -1696,7 +1701,7 @@ func TestResolveStepsAttachesWarningOnDoneStep(t *testing.T) {
 		injectedGERAtIndex: &types.GERData{GER: &ger, L2InjectionUnresolvedReason: reason},
 	}
 
-	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(facts), facts, tracking, now)
+	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(facts), facts, 0, tracking, now)
 	require.NoError(t, err)
 
 	injection := result.AllSteps()[indexOfStep(result.AllSteps(), types.StepWaitingGERInjection)]
@@ -1708,4 +1713,218 @@ func TestResolveStepsAttachesWarningOnDoneStep(t *testing.T) {
 	require.Equal(t, types.StepStatusInProgress, result.AllSteps()[indexOfStep(result.AllSteps(), types.StepWaitingL1InfoLeafAvailable)].Status,
 		"the bridge keeps moving forward, unaffected by the warning")
 	require.Equal(t, types.TrackingStatusRunning, result.TrackingStatus(), "a warning never reads as a failure")
+}
+
+// pendingInjectionTracking returns an L1->L2 tracking whose StepWaitingGERInjection is the
+// current step, open since pendingSince: the state of agglayer/aggkit#2020, where the destination's
+// bridge service has not indexed the GER injection yet (fakeFacts.injectedGERAtIndex left nil
+// makes its resolver answer ErrStepPending)
+func pendingInjectionTracking(pendingSince time.Time) *TrackingData {
+	created := pendingSince.Add(-time.Minute)
+	return newTracking(types.BridgeTypeL1ToL2, []BridgeStepPath{
+		{
+			Step: types.StepWaitingGERUpdate, Status: types.StepStatusDone, StartDate: &created, EndDate: &pendingSince,
+			ResultGerUpdate: &types.GERUpdateResult{L1InfoTreeIndex: originGERLeafCount - 1},
+		},
+		{Step: types.StepWaitingGERInjection, Status: types.StepStatusInProgress, StartDate: &pendingSince},
+		{Step: types.StepWaitingL1InfoLeafAvailable, Status: types.StepStatusPending},
+		{Step: types.StepWaitingClaim, Status: types.StepStatusPending},
+		{Step: types.StepClaimed, Status: types.StepStatusPending},
+	}, pendingSince)
+}
+
+// TestResolveStepsPendingStepSkipsOnAlreadyClaimed pins agglayer/aggkit#2020: the current step is
+// only pending (the tracker's own source has not seen its milestone yet), but the destination
+// network already reports the bridge claimed. The pending step and every one before StepClaimed
+// are Skipped, exactly as the error path does, and StepClaimed is opened and resolved for real
+func TestResolveStepsPendingStepSkipsOnAlreadyClaimed(t *testing.T) {
+	t.Parallel()
+
+	pendingSince := time.Date(2026, 12, 4, 8, 23, 47, 0, time.UTC)
+	now := pendingSince.Add(10 * time.Second)
+
+	t.Run("claim record already indexed", func(t *testing.T) {
+		t.Parallel()
+
+		claim := &types.ClaimResult{ClaimTx: common.Hash{9}, BlockNumber: 500}
+		facts := fakeFacts{claimed: true, claim: claim}
+		tracking := pendingInjectionTracking(pendingSince)
+
+		result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(&facts), &facts,
+			time.Minute, tracking, now)
+		require.NoError(t, err)
+		require.Equal(t, []string{"injectedGERAtIndex", "isClaimed", "claimFor"}, facts.queried)
+
+		steps := result.AllSteps()
+		require.Equal(t, tracking.AllSteps()[0], steps[0], "a step already Done is left untouched")
+		require.Equal(t, types.StepStatusDone, steps[indexOfStep(steps, types.StepWaitingClaim)].Status,
+			"WaitingClaim's check is isClaimed() itself")
+		for _, stepID := range []types.BridgeStep{
+			types.StepWaitingGERInjection, types.StepWaitingL1InfoLeafAvailable,
+		} {
+			sp := steps[indexOfStep(steps, stepID)]
+			require.Equal(t, types.StepStatusSkipped, sp.Status, "%s", stepID)
+			require.Nil(t, sp.Error, "%s: a pending step never failed, there is no error to report", stepID)
+			require.Nil(t, sp.StartDate, "%s", stepID)
+			require.Nil(t, sp.EndDate, "%s: never verified, so no completion instant", stepID)
+			require.Nil(t, sp.Result(), "%s", stepID)
+		}
+		claimed := steps[indexOfStep(steps, types.StepClaimed)]
+		require.Equal(t, types.StepStatusDone, claimed.Status, "StepClaimed is resolved for real, never skipped")
+		require.Equal(t, claim, claimed.Result())
+		require.Equal(t, types.TrackerClaimStatusClaimed, result.ClaimStatus())
+		require.Equal(t, types.TrackingStatusRunning, result.TrackingStatus(), "the claim is not known final yet")
+	})
+
+	t.Run("claim record not indexed yet", func(t *testing.T) {
+		t.Parallel()
+
+		// the bridge service that has not indexed the injection has not indexed the claim either
+		facts := fakeFacts{claimed: true}
+		tracking := pendingInjectionTracking(pendingSince)
+
+		result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(&facts), &facts,
+			time.Minute, tracking, now)
+		require.NoError(t, err)
+		require.Equal(t, []string{"injectedGERAtIndex", "isClaimed", "claimFor"}, facts.queried)
+
+		steps := result.AllSteps()
+		require.Equal(t, types.StepStatusSkipped, steps[indexOfStep(steps, types.StepWaitingGERInjection)].Status)
+		claimed := steps[indexOfStep(steps, types.StepClaimed)]
+		require.Equal(t, types.StepStatusInProgress, claimed.Status, "opened, waiting for its claim record")
+		require.Equal(t, &now, claimed.StartDate)
+		require.Nil(t, claimed.Result())
+		require.Equal(t, types.StepClaimed, steps[*result.StepIndex()].Step)
+		require.Equal(t, types.TrackerClaimStatusClaimed, result.ClaimStatus(),
+			"claimed on-chain: reported claimed while the claim record is not indexed yet")
+	})
+}
+
+// TestResolveStepsPendingStepNotClaimedStaysPending pins that the pending-step claim check changes
+// nothing when the destination does not report the bridge claimed, or when the check itself
+// fails: the step stays pending, and a failed check is never surfaced as a step error
+func TestResolveStepsPendingStepNotClaimedStaysPending(t *testing.T) {
+	t.Parallel()
+
+	pendingSince := time.Date(2026, 12, 4, 8, 23, 47, 0, time.UTC)
+	now := pendingSince.Add(10 * time.Second)
+
+	for name, facts := range map[string]fakeFacts{
+		"not claimed":      {claimed: false},
+		"isClaimed errors": {claimedErr: errors.New("destination RPC unreachable")},
+		// an answer that comes with an error is never trusted
+		"isClaimed errors with true": {claimed: true, claimedErr: errors.New("destination RPC unreachable")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			tracking := pendingInjectionTracking(pendingSince)
+			result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(&facts), &facts,
+				time.Minute, tracking, now)
+			require.NoError(t, err, "a failed claim check is not an error of the step")
+			require.Equal(t, []string{"injectedGERAtIndex", "isClaimed"}, facts.queried)
+			require.Same(t, tracking, result, "nothing to record: still pending, exactly as before")
+
+			injection := result.AllSteps()[indexOfStep(result.AllSteps(), types.StepWaitingGERInjection)]
+			require.Equal(t, types.StepStatusInProgress, injection.Status)
+			require.Nil(t, injection.Error)
+			require.Equal(t, types.TrackerClaimStatusPending, result.ClaimStatus())
+		})
+	}
+}
+
+// TestResolveStepsPendingStepClaimCheckEveryCall pins that, with a pendingClaimCheckTimeout, the
+// claim of a bridge whose current step is pending is asked on every call, from the very first one
+// (the ClaimChecker's shared cache bounds the on-chain cost, see bridgetracker.ClaimStateCache),
+// and never without it
+func TestResolveStepsPendingStepClaimCheckEveryCall(t *testing.T) {
+	t.Parallel()
+
+	pendingSince := time.Date(2026, 12, 4, 8, 23, 47, 0, time.UTC)
+	tracking := pendingInjectionTracking(pendingSince)
+
+	resolveAt := func(pendingClaimCheckTimeout time.Duration, now time.Time) []string {
+		facts := fakeFacts{claimed: false}
+		result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(&facts), &facts,
+			pendingClaimCheckTimeout, tracking, now)
+		require.NoError(t, err)
+		require.Same(t, tracking, result)
+		return facts.queried
+	}
+	unchecked := []string{"injectedGERAtIndex"}
+	checked := []string{"injectedGERAtIndex", "isClaimed"}
+
+	require.Equal(t, checked, resolveAt(time.Minute, pendingSince), "just opened")
+	require.Equal(t, checked, resolveAt(time.Minute, pendingSince.Add(10*time.Second)), "next tick")
+	require.Equal(t, checked, resolveAt(time.Minute, pendingSince.Add(20*time.Second)), "and the next one")
+	require.Equal(t, unchecked, resolveAt(0, pendingSince.Add(24*time.Hour)), "disabled")
+}
+
+// TestResolveStepsPendingWaitingClaimMakesNoExtraClaimCheck pins that StepWaitingClaim, whose own
+// resolver is the isClaimed() call, is never asked twice in the same call
+func TestResolveStepsPendingWaitingClaimMakesNoExtraClaimCheck(t *testing.T) {
+	t.Parallel()
+
+	pendingSince := time.Date(2026, 12, 4, 8, 23, 47, 0, time.UTC)
+	tracking := newTracking(types.BridgeTypeL1ToL2, []BridgeStepPath{
+		{Step: types.StepWaitingGERUpdate, Status: types.StepStatusDone},
+		{Step: types.StepWaitingGERInjection, Status: types.StepStatusDone},
+		{Step: types.StepWaitingL1InfoLeafAvailable, Status: types.StepStatusDone},
+		{Step: types.StepWaitingClaim, Status: types.StepStatusInProgress, StartDate: &pendingSince},
+		{Step: types.StepClaimed, Status: types.StepStatusPending},
+	}, pendingSince)
+	facts := fakeFacts{claimed: false}
+
+	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(&facts), &facts,
+		time.Minute, tracking, pendingSince.Add(time.Hour))
+	require.NoError(t, err)
+	require.Equal(t, []string{"isClaimed"}, facts.queried, "only the resolver's own call")
+	require.Same(t, tracking, result)
+}
+
+// TestResolveStepsPendingStepClaimedNeverSkipped pins that a pending StepClaimed (claimed on-chain,
+// its record not indexed yet) is never touched by the pending-step claim check
+func TestResolveStepsPendingStepClaimedNeverSkipped(t *testing.T) {
+	t.Parallel()
+
+	pendingSince := time.Date(2026, 12, 4, 8, 23, 47, 0, time.UTC)
+	tracking := newTracking(types.BridgeTypeL1ToL2, []BridgeStepPath{
+		{Step: types.StepWaitingGERUpdate, Status: types.StepStatusDone},
+		{Step: types.StepWaitingGERInjection, Status: types.StepStatusDone},
+		{Step: types.StepWaitingL1InfoLeafAvailable, Status: types.StepStatusDone},
+		{Step: types.StepWaitingClaim, Status: types.StepStatusDone},
+		{Step: types.StepClaimed, Status: types.StepStatusInProgress, StartDate: &pendingSince},
+	}, pendingSince)
+	facts := fakeFacts{claimed: true}
+
+	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(&facts), &facts,
+		time.Minute, tracking, pendingSince.Add(time.Hour))
+	require.NoError(t, err)
+	require.Equal(t, []string{"claimFor"}, facts.queried)
+	require.Same(t, tracking, result)
+}
+
+// TestResolveStepsRecordedErrorThenPendingChecksClaimOnce pins that a call which already made the
+// claim check for a recorded step error does not make it again when the retried resolver then
+// answers pending: one isClaimed() call per ResolveSteps call at most
+func TestResolveStepsRecordedErrorThenPendingChecksClaimOnce(t *testing.T) {
+	t.Parallel()
+
+	pendingSince := time.Date(2026, 12, 4, 8, 23, 47, 0, time.UTC)
+	steps := append([]BridgeStepPath(nil), pendingInjectionTracking(pendingSince).AllSteps()...)
+	steps[1].Status = types.StepStatusError
+	steps[1].Error = &types.ErrorStep{
+		ErrorType: types.StepErrorTransient, RetryCount: 1, Description: []string{"bridge service unavailable"},
+	}
+	tracking := newTracking(types.BridgeTypeL1ToL2, steps, pendingSince)
+	facts := fakeFacts{claimed: false}
+
+	result, err := ResolveSteps(context.Background(), log.NewLoggerNil(), testResolvers(&facts), &facts,
+		time.Minute, tracking, pendingSince.Add(time.Hour))
+	require.NoError(t, err)
+	require.Equal(t, []string{"isClaimed", "injectedGERAtIndex"}, facts.queried)
+
+	injection := result.AllSteps()[1]
+	require.Equal(t, types.StepStatusInProgress, injection.Status, "the retry answered: the recorded error is cleared")
+	require.Nil(t, injection.Error)
 }

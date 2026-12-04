@@ -259,13 +259,13 @@ func TestClaimStatusDerivation(t *testing.T) {
 			expected: types.TrackerClaimStatusPending,
 		},
 		{
-			name:     "claimed step pending, nothing in progress -> Pending (not finished yet)",
+			name:     "claimed step pending, nothing in progress -> Claimed (seen on-chain, record not indexed yet)",
 			bridgeTx: TrackingBridgeTx{Info: info},
 			allSteps: []BridgeStepPath{
 				{Step: types.StepWaitingClaim, Status: types.StepStatusDone},
 				{Step: types.StepClaimed, Status: types.StepStatusPending},
 			},
-			expected: types.TrackerClaimStatusPending,
+			expected: types.TrackerClaimStatusClaimed,
 		},
 		{
 			name:     "done steps followed by pending ones, nothing in progress -> Pending (torn read)",

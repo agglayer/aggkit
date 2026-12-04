@@ -26,6 +26,10 @@ type wsHandler struct {
 	logger     aggkitcommon.Logger
 	supervised domain.SupervisedRegistry
 	upgrader   websocket.Upgrader
+	// developerMode enables the flush_cache query parameter (see flushCacheRequested)
+	developerMode bool
+	// claimStates, optional, is invalidated for the flushed bridge (see flushTracking)
+	claimStates ClaimStateInvalidator
 }
 
 // newWSHandler builds a wsHandler. Its upgrader enforces cors on the WebSocket handshake:
@@ -35,10 +39,13 @@ type wsHandler struct {
 // original behavior: a public read-only API served to arbitrary web clients.
 func newWSHandler(
 	logger aggkitcommon.Logger, supervised domain.SupervisedRegistry, cors aggkitcommon.CORSConfig,
+	developerMode bool, claimStates ClaimStateInvalidator,
 ) *wsHandler {
 	return &wsHandler{
-		logger:     logger,
-		supervised: supervised,
+		logger:        logger,
+		supervised:    supervised,
+		developerMode: developerMode,
+		claimStates:   claimStates,
 		upgrader: websocket.Upgrader{
 			CheckOrigin: func(r *http.Request) bool {
 				return cors.OriginAllowed(r.Header.Get("Origin"))
@@ -66,13 +73,15 @@ func newWSHandler(
 // @Description status as it changes, instead of polling the REST endpoint. Connecting adds
 // @Description the bridge to the list of supervised bridges. flush_cache=true discards
 // @Description whatever is already cached for this tx first, forcing it to be re-registered and
-// @Description resolved from scratch. log_index selects one BridgeEvent of a tx that emitted
-// @Description several, exactly as on the REST endpoint
+// @Description resolved from scratch; it is a debugging aid, only honored when the service runs
+// @Description in developer mode ([Tracker] DeveloperMode = true) and ignored otherwise.
+// @Description log_index selects one BridgeEvent of a tx that emitted several, exactly as on the
+// @Description REST endpoint
 // @Tags bridge-tracker
 // @Param network_id path uint32 true "Network where the bridge transaction was sent (0 -> Mainnet)"
 // @Param tx_hash path string true "Hash of the transaction that created the bridge (bridgeAsset or bridgeMessage)"
 // @Param log_index query uint32 false "BridgeEvent log index to track; needed only if the tx emitted several"
-// @Param flush_cache query bool false "Discard the tracker's cached state for this tx before answering"
+// @Param flush_cache query bool false "Developer mode only: discard the tracker's cached state for this tx first"
 // @Success 101 {string} string "Switching Protocols"
 // @Router /network/{network_id}/tx/{tx_hash}/ws [get]
 func (w *wsHandler) TxStatusWSHandler(c *gin.Context) {
@@ -91,8 +100,8 @@ func (w *wsHandler) TxStatusWSHandler(c *gin.Context) {
 	}
 
 	id := trackingIDFrom(req)
-	if c.Query(flushCacheQueryParam) == queryValueTrue {
-		w.supervised.Forget(id)
+	if flushCacheRequested(c, w.developerMode) {
+		flushTracking(w.supervised, w.claimStates, id)
 	}
 
 	// Subscribe before reading the snapshot so no update published in between is missed;

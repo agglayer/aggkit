@@ -67,6 +67,9 @@ func TestLoadFilesDefaults(t *testing.T) {
 	// URL is left unset by default: it must be supplied per-environment (see proxy/scripts)
 	require.Empty(t, cfg.Tracker.AgglayerClient.GRPC.URL)
 	require.True(t, cfg.Tracker.AgglayerClient.Cached)
+	// flush_cache is a debugging aid, off unless the deployment opts into developer mode
+	require.False(t, cfg.Tracker.DeveloperMode)
+	require.Equal(t, 10*time.Second, cfg.Tracker.ClaimStateTTL.Duration)
 }
 
 func TestLoadFilesOverridesDefaults(t *testing.T) {
@@ -85,6 +88,7 @@ PollInterval = "10s"
 
 [Tracker]
 RetentionPeriod = "1h"
+DeveloperMode = true
 `
 	require.NoError(t, os.WriteFile(cfgFile, []byte(cfgContent), 0600))
 
@@ -98,6 +102,7 @@ RetentionPeriod = "1h"
 		cfg.BridgeServiceFinder.RollupManagerAddr)
 	require.Equal(t, 10*time.Second, cfg.BridgeServiceFinder.PollInterval.Duration)
 	require.Equal(t, time.Hour, cfg.Tracker.RetentionPeriod.Duration)
+	require.True(t, cfg.Tracker.DeveloperMode)
 	// not overridden fields keep the default value
 	require.Equal(t, []string{"stderr"}, cfg.Log.Outputs)
 	require.Equal(t, ethermanconfig.RPCModeBasic, cfg.L1RPC.Mode)

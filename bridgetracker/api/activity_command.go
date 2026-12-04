@@ -71,6 +71,8 @@ type activityCommand struct {
 	// 503 response for an address whose first refresh has not completed yet — the client's next
 	// request has a real chance of finding it ready by then, instead of retrying blindly
 	pollInterval time.Duration
+	// developerMode enables the flush_cache query parameter (see flushCacheRequested)
+	developerMode bool
 }
 
 // ActivityItem is one bridge found for the requested from_address. Bridge and Claim are the
@@ -220,8 +222,9 @@ type ActivityResponse struct {
 // tracking snapshot included once that has happened. ?filterBridges=claimed|pending|readyToClaim|
 // error restricts the result to only bridges with that claim state (default "all"); the
 // background refresh always fetches a claimed bridge's claim record regardless of this filter,
-// so switching to "all"/"claimed" later never needs a fresh fetch for it. ?flush_cache=true
-// discards whatever is already cached for from_address, so the next background refresh rechecks
+// so switching to "all"/"claimed" later never needs a fresh fetch for it. In developer mode only
+// (see flushCacheRequested; otherwise the parameter is ignored), ?flush_cache=true discards
+// whatever is already cached for from_address, so the next background refresh rechecks
 // everything from scratch instead of reusing cached state — the response to the very same
 // request that set it goes through the same not-ready-yet 503 path as a first-time registration,
 // since flushing resets from_address's readiness exactly like never having been requested
@@ -254,7 +257,9 @@ type ActivityResponse struct {
 // @Description restricts the result to bridges with only that claim state (claimed / still
 // @Description pending / ready to claim / errored while checking). flush_cache=true discards
 // @Description whatever is already cached for from_address, so the next background refresh
-// @Description rechecks everything from scratch. A network whose bridge service could not be
+// @Description rechecks everything from scratch; it is a debugging aid, only honored when the
+// @Description service runs in developer mode ([Tracker] DeveloperMode = true) and ignored
+// @Description otherwise. A network whose bridge service could not be
 // @Description scanned is skipped and reported in the "warnings" field instead of failing the
 // @Description whole request. Bridges are sorted most recent first and paginated via
 // @Description page_number/page_size (same names and 1-based numbering as the bridge service's
@@ -274,7 +279,7 @@ type ActivityResponse struct {
 // @Param from_address path string true "Address that sent the bridges to look up"
 // @Param includeTracking query bool false "Register still-unclaimed bridges with the tracker"
 // @Param filterBridges query string false "Claim filter" Enums(all, claimed, pending, readyToClaim, error) default(all)
-// @Param flush_cache query bool false "Discard cached activity for from_address before answering"
+// @Param flush_cache query bool false "Developer mode only: discard cached activity for from_address first"
 // @Param page_number query uint32 false "Page number, 1-based (default 1)"
 // @Param page_size query uint32 false "Page size (default 20, max 200)"
 // @Param If-None-Match header string false "ETag of a previous response (the revision between double quotes)"
@@ -308,7 +313,7 @@ func (cmd *activityCommand) Execute(c *gin.Context) (int, any, *types.ErrorData)
 		return 0, nil, &types.ErrorData{Code: http.StatusBadRequest, Message: aggkitcommon.RedactError(err)}
 	}
 
-	if c.Query(flushCacheQueryParam) == queryValueTrue {
+	if flushCacheRequested(c, cmd.developerMode) {
 		cmd.registry.FlushActivity(fromAddress)
 	}
 

@@ -13,7 +13,12 @@ type BridgeStepPath struct {
 	StepIndex int `json:"step_index"`
 	// StepName is the string representation of the bridge step (e.g. "PendingInclusion")
 	StepName string `json:"step_name"`
-	// Status is the string representation of the step's status (e.g. "done")
+	// Status is the string representation of the step's status (e.g. "done"): "pending",
+	// "inProgress", "done", "error" or "skipped". "skipped" is a step before Claimed that the
+	// tracker had not verified when the bridge was found claimed on-chain; WaitingGERInjection and
+	// WaitingL1InfoLeafAvailable are filled in later ("skipped" -> "done") while the claim is not
+	// final, as the destination's bridge service reports them, and WaitingClaim is "done" as soon
+	// as the claim is seen
 	Status           string          `json:"status"`
 	StartDate        *time.Time      `json:"start_date,omitempty"`
 	EndDate          *time.Time      `json:"end_date,omitempty"`
@@ -33,7 +38,8 @@ type BridgeStepPath struct {
 	// Error carries the error details when Status is types.StepStatusError, or
 	// types.StepStatusSkipped for the step whose real error triggered the claimed-bridge
 	// fallback — its own ErrorType/description are kept as-is. nil for every other step skipped
-	// alongside it, never itself attempted. Also set, with ErrorType types.StepErrorWarning, on a
+	// alongside it, never itself attempted, and for a step skipped while it was only pending,
+	// which never failed. Also set, with ErrorType types.StepErrorWarning, on a
 	// step that completed normally (status stays "done") but whose resolver could not fully
 	// resolve some optional deterministic data of its own — informational only, not a reason
 	// this step failed. nil for every other status
