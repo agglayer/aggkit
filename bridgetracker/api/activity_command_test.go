@@ -129,7 +129,7 @@ func TestActivityCommandExecute_RegistersBeforeReading(t *testing.T) {
 // ordering for the tracker endpoint.
 func TestActivityCommandExecute_FlushCacheRunsBeforeRegister(t *testing.T) {
 	registry := newFakeActivityRegistry()
-	cmd := &activityCommand{registry: registry}
+	cmd := &activityCommand{registry: registry, developerMode: true}
 
 	code, _, errData := cmd.Execute(newActivityTestContext("flush_cache=true"))
 	require.Nil(t, errData)

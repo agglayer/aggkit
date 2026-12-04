@@ -169,7 +169,7 @@ func TestActivityCommandExecute_IfNoneMatchAfterTheRevisionChanged(t *testing.T)
 // RegisterAndAwait, which is what marks the address as wanting tracking
 func TestActivityCommandExecute_IfNoneMatchKeepsRequestSideEffects(t *testing.T) {
 	registry := newETagTestRegistry(etagTestRevision)
-	cmd := &activityCommand{registry: registry, resolveTimeout: 5 * time.Second}
+	cmd := &activityCommand{registry: registry, resolveTimeout: 5 * time.Second, developerMode: true}
 
 	code, obj, errCode, _ := executeActivity(cmd, "includeTracking=true&flush_cache=true", etagTestETag)
 	require.Zero(t, errCode)
@@ -272,7 +272,7 @@ func TestActivityRouteNotModifiedOnTheWire(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	registry := newETagTestRegistry(etagTestRevision)
 	router := gin.New()
-	NewAPI(nil, "sha1", nil, registry, nil, 0, 0, 0, aggkitcommon.CORSConfig{}, nil).RegisterRoutes(router)
+	NewAPI(nil, "sha1", nil, registry, nil, 0, 0, 0, aggkitcommon.CORSConfig{}, nil, false).RegisterRoutes(router)
 	target := TrackerV1Prefix + "/activity/from/" + testActivityFromAddress.Hex() + "?page_size=1"
 	get := func(ifNoneMatch string) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(http.MethodGet, target, nil)

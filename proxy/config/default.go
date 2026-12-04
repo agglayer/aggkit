@@ -147,6 +147,12 @@ ActivityMaxConcurrentRefreshes = 10
 # instead of the bare "registered" state; a lookup of an already-registered tx never waits.
 RegisterResolveTimeout = "3s"
 
+# DeveloperMode: enables the developer-mode features of the tracker API. Today that is the
+# flush_cache=true query parameter (tx status, its WebSocket and activity endpoints), a debugging
+# aid that discards the cached state behind the request. Keep it false in production: the
+# parameter is then ignored and the request is served from the cache.
+DeveloperMode = false
+
 # L1BlockFinality / L2BlockFinality: the finality a bridge's creating tx receipt must reach on
 # L1/L2 before the tracker accepts it, so a later reorg cannot leave it permanently following an
 # orphaned deposit (a resolved bridge is never re-checked).

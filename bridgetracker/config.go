@@ -289,6 +289,13 @@ type Config struct {
 	// already-registered address never waits, regardless of this setting.
 	ActivityRegisterResolveTimeout types.Duration `mapstructure:"ActivityRegisterResolveTimeout"`
 
+	// DeveloperMode enables the developer-mode features of the tracker API: today, the
+	// flush_cache=true query parameter of the tx status endpoint, its WebSocket counterpart and
+	// the activity endpoint, a debugging aid that discards the cached state behind the request.
+	// False (the default, and the value for any production deployment) makes those endpoints
+	// ignore the parameter: the request is served from the cache as if it had not been sent
+	DeveloperMode bool `mapstructure:"DeveloperMode"`
+
 	// ActivityMaxConcurrentRefreshes bounds how many supervised addresses the activity engine's
 	// poll tick refreshes at once (see ActivityEngineConfig.MaxConcurrentRefreshes). A value
 	// <= 0 falls back to DefaultActivityMaxConcurrentRefreshes.

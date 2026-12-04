@@ -51,7 +51,8 @@ const (
 	// domain.ActivityQuerier.FlushActivity), or the tracker's supervised entry for this
 	// network_id/tx_hash (see domain.SupervisedStore.Forget) — forcing a fresh recheck instead
 	// of reusing cached state. Supported by the tracker's REST endpoint, its WebSocket
-	// endpoint, and the activity endpoint
+	// endpoint, and the activity endpoint. It is a debugging aid, only honored in developer mode
+	// (see flushCacheRequested)
 	flushCacheQueryParam = "flush_cache"
 
 	// logIndexQueryParam selects, on the tracker's REST and WebSocket endpoints, which of the
@@ -102,7 +103,9 @@ type API struct {
 // GET /activity/from/{from_address} endpoint is not registered at all (see RegisterRoutes).
 // bridgeAddressResolver may be nil, in which case neither GET /bridge-address nor
 // GET /bridge-address/{network_id} is registered at all (see RegisterRoutes). pendingLister may
-// be nil, in which case the health endpoint simply omits pending_networks.
+// be nil, in which case the health endpoint simply omits pending_networks. developerMode enables
+// the flush_cache query parameter on the three endpoints that accept it (see
+// flushCacheRequested); false, the production setting, makes them ignore it.
 func NewAPI(
 	logger aggkitcommon.Logger,
 	configSHA1 string,
@@ -114,9 +117,12 @@ func NewAPI(
 	activityPollInterval time.Duration,
 	cors aggkitcommon.CORSConfig,
 	pendingLister PendingNetworksLister,
+	developerMode bool,
 ) *API {
 	api := &API{
-		getTxStatusCmd: &getTxStatusCommand{supervised: supervised, resolveTimeout: registerResolveTimeout},
+		getTxStatusCmd: &getTxStatusCommand{
+			supervised: supervised, resolveTimeout: registerResolveTimeout, developerMode: developerMode,
+		},
 		healthCmd: &healthCommand{
 			// instanceID is a UUID generated at startup, exposed by the health endpoint to
 			// tell instances (and restarts of the same instance) apart; startDate is the
@@ -126,17 +132,26 @@ func NewAPI(
 			configSHA1:    configSHA1,
 			pendingLister: pendingLister,
 		},
-		wsHandler: newWSHandler(logger, supervised, cors),
+		wsHandler: newWSHandler(logger, supervised, cors, developerMode),
 	}
 	if activity != nil {
 		api.activityCmd = &activityCommand{
 			registry: activity, resolveTimeout: activityRegisterResolveTimeout, pollInterval: activityPollInterval,
+			developerMode: developerMode,
 		}
 	}
 	if bridgeAddressResolver != nil {
 		api.bridgeAddressCmd = &bridgeAddressCommand{resolver: bridgeAddressResolver}
 	}
 	return api
+}
+
+// flushCacheRequested reports whether the request asks to discard the cached state behind it
+// (flush_cache=true) and the service is allowed to do it. flush_cache is a debugging aid, so it
+// is only honored in developer mode (bridgetracker.Config.DeveloperMode); otherwise the parameter
+// is ignored, whatever its value, and the request is served from the cache like any other
+func flushCacheRequested(c *gin.Context, developerMode bool) bool {
+	return developerMode && c.Query(flushCacheQueryParam) == queryValueTrue
 }
 
 // RegisterRoutes registers all bridge tracker routes on router. Route-level documentation

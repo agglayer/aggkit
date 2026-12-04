@@ -192,7 +192,7 @@ func newTrackerUnderTest(t *testing.T, dbPath string, logs []*gethtypes.Log) *tr
 
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
-	api.NewAPI(logger, "", registry, nil, nil, 0, 0, 0, aggkitcommon.CORSConfig{}, nil).RegisterRoutes(router)
+	api.NewAPI(logger, "", registry, nil, nil, 0, 0, 0, aggkitcommon.CORSConfig{}, nil, false).RegisterRoutes(router)
 	server := httptest.NewServer(router)
 	t.Cleanup(server.Close)
 

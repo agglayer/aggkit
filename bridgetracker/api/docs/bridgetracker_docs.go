@@ -24,7 +24,7 @@ const docTemplatebridgetracker = `{
     "paths": {
         "/activity/from/{from_address}": {
             "get": {
-                "description": "Registers from_address as supervised and reports whatever the activity engine's\nbackground refresh has cached for it so far — on a first-time address, this\nrequest waits briefly for that first refresh before answering, and answers 503\nwith a Retry-After header (the engine's poll interval) if it is still not ready\nby then, instead of an empty 200 indistinguishable from \"no activity\" (see\nRegisterResolveTimeout-equivalent config). Results are cached: a bridge already\nknown to be claimed, with its claim record already fetched, is not rechecked on a\nlater refresh. Passing includeTracking=true additionally marks the address so a\nfollowing background refresh registers every still-unclaimed bridge with the\nbridge tracker and includes its current tracking snapshot. filterBridges\nrestricts the result to bridges with only that claim state (claimed / still\npending / ready to claim / errored while checking). flush_cache=true discards\nwhatever is already cached for from_address, so the next background refresh\nrechecks everything from scratch. A network whose bridge service could not be\nscanned is skipped and reported in the \"warnings\" field instead of failing the\nwhole request. Bridges are sorted most recent first and paginated via\npage_number/page_size (same names and 1-based numbering as the bridge service's\nown paginated endpoints); \"count\" reports how many bridges matched in total,\nacross every page. \"revision\" is an opaque string, a hash of the address's\nactivity: it changes when a bridge is added or removed, changes claim_status or is\ncorrected after a reorg, wherever it sits in the sorted result, and does not change\nwhen an item only becomes finalized. It is the same after a restart and on every\ninstance holding the same data. Poll it with a cheap request (page_size=1), reload\nthe loaded pages when it changed, and check it again after the last page. Compare\nit only for equality. The same value is sent as the ETag response header (between\ndouble quotes): a request carrying it in If-None-Match is answered 304 Not Modified\nwith no body while the revision is unchanged, whatever the filter or the page. A 304\ndoes not tell whether finalized, last_updated_timestamp, tracking or warnings changed.",
+                "description": "Registers from_address as supervised and reports whatever the activity engine's\nbackground refresh has cached for it so far — on a first-time address, this\nrequest waits briefly for that first refresh before answering, and answers 503\nwith a Retry-After header (the engine's poll interval) if it is still not ready\nby then, instead of an empty 200 indistinguishable from \"no activity\" (see\nRegisterResolveTimeout-equivalent config). Results are cached: a bridge already\nknown to be claimed, with its claim record already fetched, is not rechecked on a\nlater refresh. Passing includeTracking=true additionally marks the address so a\nfollowing background refresh registers every still-unclaimed bridge with the\nbridge tracker and includes its current tracking snapshot. filterBridges\nrestricts the result to bridges with only that claim state (claimed / still\npending / ready to claim / errored while checking). flush_cache=true discards\nwhatever is already cached for from_address, so the next background refresh\nrechecks everything from scratch; it is a debugging aid, only honored when the\nservice runs in developer mode ([Tracker] DeveloperMode = true) and ignored\notherwise. A network whose bridge service could not be\nscanned is skipped and reported in the \"warnings\" field instead of failing the\nwhole request. Bridges are sorted most recent first and paginated via\npage_number/page_size (same names and 1-based numbering as the bridge service's\nown paginated endpoints); \"count\" reports how many bridges matched in total,\nacross every page. \"revision\" is an opaque string, a hash of the address's\nactivity: it changes when a bridge is added or removed, changes claim_status or is\ncorrected after a reorg, wherever it sits in the sorted result, and does not change\nwhen an item only becomes finalized. It is the same after a restart and on every\ninstance holding the same data. Poll it with a cheap request (page_size=1), reload\nthe loaded pages when it changed, and check it again after the last page. Compare\nit only for equality. The same value is sent as the ETag response header (between\ndouble quotes): a request carrying it in If-None-Match is answered 304 Not Modified\nwith no body while the revision is unchanged, whatever the filter or the page. A 304\ndoes not tell whether finalized, last_updated_timestamp, tracking or warnings changed.",
                 "produces": [
                     "application/json"
                 ],
@@ -62,7 +62,7 @@ const docTemplatebridgetracker = `{
                     },
                     {
                         "type": "boolean",
-                        "description": "Discard cached activity for from_address before answering",
+                        "description": "Developer mode only: discard cached activity for from_address first",
                         "name": "flush_cache",
                         "in": "query"
                     },
@@ -232,7 +232,7 @@ const docTemplatebridgetracker = `{
         },
         "/network/{network_id}/tx/{tx_hash}": {
             "get": {
-                "description": "Returns the current step of the bridge and the full path it is expected to\nfollow. Calling this endpoint adds the bridge to the list of supervised\nbridges. The response is always a TrackingData: its bridge_status field is\nnull until the tracker resolves the bridge, so the client keeps polling (or\nsubscribes over the WebSocket) until it is populated. flush_cache=true discards\nwhatever is already cached for this tx first, forcing it to be re-registered and\nresolved from scratch. A tx that emitted several BridgeEvents (e.g. a router\nperforming two bridge calls) is tracked one bridge at a time: log_index selects\nwhich one; without it such a tx ends in a permanent error listing the candidate\nlog indexes instead of reporting one of them for all",
+                "description": "Returns the current step of the bridge and the full path it is expected to\nfollow. Calling this endpoint adds the bridge to the list of supervised\nbridges. The response is always a TrackingData: its bridge_status field is\nnull until the tracker resolves the bridge, so the client keeps polling (or\nsubscribes over the WebSocket) until it is populated. flush_cache=true discards\nwhatever is already cached for this tx first, forcing it to be re-registered and\nresolved from scratch; it is a debugging aid, only honored when the service runs\nin developer mode ([Tracker] DeveloperMode = true) and ignored otherwise. A tx\nthat emitted several BridgeEvents (e.g. a router performing two bridge calls) is\ntracked one bridge at a time: log_index selects which one; without it such a tx\nends in a permanent error listing the candidate log indexes instead of reporting\none of them for all",
                 "produces": [
                     "application/json"
                 ],
@@ -265,7 +265,7 @@ const docTemplatebridgetracker = `{
                     },
                     {
                         "type": "boolean",
-                        "description": "Discard the tracker's cached state for this tx before answering",
+                        "description": "Developer mode only: discard the tracker's cached state for this tx first",
                         "name": "flush_cache",
                         "in": "query"
                     }
@@ -294,7 +294,7 @@ const docTemplatebridgetracker = `{
         },
         "/network/{network_id}/tx/{tx_hash}/ws": {
             "get": {
-                "description": "Upgrades the request to a WebSocket connection that receives the bridge\nstatus as it changes, instead of polling the REST endpoint. Connecting adds\nthe bridge to the list of supervised bridges. flush_cache=true discards\nwhatever is already cached for this tx first, forcing it to be re-registered and\nresolved from scratch. log_index selects one BridgeEvent of a tx that emitted\nseveral, exactly as on the REST endpoint",
+                "description": "Upgrades the request to a WebSocket connection that receives the bridge\nstatus as it changes, instead of polling the REST endpoint. Connecting adds\nthe bridge to the list of supervised bridges. flush_cache=true discards\nwhatever is already cached for this tx first, forcing it to be re-registered and\nresolved from scratch; it is a debugging aid, only honored when the service runs\nin developer mode ([Tracker] DeveloperMode = true) and ignored otherwise.\nlog_index selects one BridgeEvent of a tx that emitted several, exactly as on the\nREST endpoint",
                 "tags": [
                     "bridge-tracker"
                 ],
@@ -324,7 +324,7 @@ const docTemplatebridgetracker = `{
                     },
                     {
                         "type": "boolean",
-                        "description": "Discard the tracker's cached state for this tx before answering",
+                        "description": "Developer mode only: discard the tracker's cached state for this tx first",
                         "name": "flush_cache",
                         "in": "query"
                     }

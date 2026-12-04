@@ -59,7 +59,7 @@ func New(cfg *Config) *BridgeTracker {
 		api: api.NewAPI(
 			cfg.Logger, cfg.ConfigSHA1, supervised, activity, cfg.BridgeAddressResolver,
 			cfg.RegisterResolveTimeout.Duration, cfg.ActivityRegisterResolveTimeout.Duration,
-			activityPollInterval, cfg.CORS, cfg.PendingNetworksLister),
+			activityPollInterval, cfg.CORS, cfg.PendingNetworksLister, cfg.DeveloperMode),
 	}
 }
 

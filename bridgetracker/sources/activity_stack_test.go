@@ -89,7 +89,7 @@ func newActivityStack(
 
 	gin.SetMode(gin.TestMode)
 	s.router = gin.New()
-	api.NewAPI(logger, "sha1", supervised, s.store, nil, 0, 0, time.Second, aggkitcommon.CORSConfig{}, nil).
+	api.NewAPI(logger, "sha1", supervised, s.store, nil, 0, 0, time.Second, aggkitcommon.CORSConfig{}, nil, true).
 		RegisterRoutes(s.router)
 	return s
 }

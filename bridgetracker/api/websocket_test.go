@@ -146,6 +146,7 @@ func TestTxStatusWSHandlerSubscribeErrorRedacted(t *testing.T) {
 		log.NewLoggerNil(),
 		&fakeSupervisedRegistry{subscribeErr: errors.New(rawErr)},
 		aggkitcommon.CORSConfig{},
+		false,
 	)
 
 	gin.SetMode(gin.TestMode)

@@ -146,7 +146,7 @@ func TestHealthCommandExecute_StartDateIsServedAsRFC3339(t *testing.T) {
 // "0001-01-01T00:00:00Z"), in UTC, alongside the instance id it belongs to.
 func TestNewAPIHealthStartDateIsSetAtConstruction(t *testing.T) {
 	before := time.Now().UTC()
-	api := NewAPI(nil, "sha1", nil, nil, nil, 0, 0, 0, aggkitcommon.CORSConfig{}, nil)
+	api := NewAPI(nil, "sha1", nil, nil, nil, 0, 0, 0, aggkitcommon.CORSConfig{}, nil, false)
 	after := time.Now().UTC()
 
 	require.NotNil(t, api.healthCmd)

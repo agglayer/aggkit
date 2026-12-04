@@ -230,6 +230,7 @@ section:
 RetentionPeriod = "10m"
 IdleTimeout = "30m"
 RegisterResolveTimeout = "3s"
+DeveloperMode = false
 L1BlockFinality = "LatestBlock"
 L2BlockFinality = "LatestBlock"
 L1FinalizedBlock = "FinalizedBlock"
@@ -268,6 +269,11 @@ UseTLS = false
 - `RegisterResolveTimeout`: how long the first request for a freshly registered tx waits for the
   engine's immediate resolution attempt before answering, so it has a shot at real progress
   instead of the bare `registered` state; a lookup of an already-registered tx never waits.
+- `DeveloperMode` (default `false`): enables the developer-mode features of the tracker API. Today
+  that is the `flush_cache=true` query parameter of the tx status endpoint, its WebSocket and the
+  activity endpoint, a debugging aid that discards the cached state behind the request. With
+  `false` the parameter is ignored and the request is served from the cache as usual. Keep it
+  `false` in production.
 - `L1BlockFinality` / `L2BlockFinality`: the finality a bridge's creating tx receipt must reach
   before the tracker accepts it. A resolved bridge whose origin block is not final yet is re-checked
   on every tick anyway (see [Reorgs](#reorgs-re-evaluation-and-backward-transitions)), so the

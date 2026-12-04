@@ -29,11 +29,19 @@ const (
 
 func newTestTracker(t *testing.T) (*BridgeTracker, *gin.Engine) {
 	t.Helper()
+	return newTestTrackerWithDeveloperMode(t, false)
+}
+
+// newTestTrackerWithDeveloperMode is like newTestTracker, with Config.DeveloperMode set as given
+// (it enables the flush_cache query parameter)
+func newTestTrackerWithDeveloperMode(t *testing.T, developerMode bool) (*BridgeTracker, *gin.Engine) {
+	t.Helper()
 
 	gin.SetMode(gin.TestMode)
 	tracker := New(&Config{
-		Logger:     log.WithFields("module", "bridgetracker_test"),
-		ConfigSHA1: testConfigSHA1,
+		Logger:        log.WithFields("module", "bridgetracker_test"),
+		ConfigSHA1:    testConfigSHA1,
+		DeveloperMode: developerMode,
 	})
 	router := gin.New()
 	tracker.API().RegisterRoutes(router)
@@ -347,7 +355,7 @@ func TestGetTxStatusHandlerErrorDescriptionRedacted(t *testing.T) {
 // "running" reads back as freshly "registered" (bridge_status null) again, exactly as if it had
 // never been requested before; a plain call right after still sees that same fresh entry
 func TestGetTxStatusHandlerFlushCacheResetsTracking(t *testing.T) {
-	tracker, router := newTestTracker(t)
+	tracker, router := newTestTrackerWithDeveloperMode(t, true)
 
 	path := api.TrackerV1Prefix + "/network/1/tx/" + testTxHash
 	resp := performRequest(t, router, http.MethodGet, path)
@@ -580,8 +588,9 @@ func TestActivityHandlerFlushCacheForcesRecheck(t *testing.T) {
 
 	gin.SetMode(gin.TestMode)
 	tracker := New(&Config{
-		Logger:     log.WithFields("module", "bridgetracker_test"),
-		ConfigSHA1: testConfigSHA1,
+		Logger:        log.WithFields("module", "bridgetracker_test"),
+		ConfigSHA1:    testConfigSHA1,
+		DeveloperMode: true, // flush_cache is only honored in developer mode
 		ActivityScanner: &fakeActivityScanner{
 			bridges: []*domain.ScannedBridge{scannedBridge(bridge, testScannedNetworkID)},
 		},

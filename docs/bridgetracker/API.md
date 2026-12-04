@@ -15,7 +15,7 @@ Request (BridgeRequest):
 | network_id | path | uint32 | yes | network where the bridge transaction was sent (0 -> Mainnet) |
 | tx_hash | path | Hash | yes | hash of the transaction that created the bridge (bridgeAsset or bridgeMessage) |
 | log_index | query | uint32 | no | index of the `BridgeEvent` log to track (the bridge's `bridge_status.log_index`, i.e. bridge-service `block_pos`). Only needed when the tx emitted several `BridgeEvent`s (see [Transactions with several bridges](#transactions-with-several-bridges)) |
-| flush_cache | query | bool | no | `true` discards whatever the tracker already has for this tx (and `log_index`) first |
+| flush_cache | query | bool | no | developer mode only (`[Tracker] DeveloperMode = true`): `true` discards whatever the tracker already has for this tx (and `log_index`) first. A debugging aid: with developer mode off (the default) it is ignored and the request is served normally |
 
 ## Behavior
 
@@ -494,6 +494,7 @@ Request:
 | from_address | path | Address | yes | address that sent the bridges to look up |
 | includeTracking | query | bool | no | `true` additionally registers every still-unclaimed bridge in the result with the bridge tracker (same effect as calling the main endpoint for it) and includes its current [TrackingData](#trackingdata) snapshot. Default `false` |
 | filterBridges | query | string | no | one of `"all"` (default), `"claimed"`, `"pending"`, `"readyToClaim"`, `"error"` — restricts the result to bridges with only that `claim_status`; `"claimed"` matches both `claim_status` `"claimed"` and `"claimed_finalized"` |
+| flush_cache | query | bool | no | developer mode only (`[Tracker] DeveloperMode = true`): `true` discards whatever is cached for `from_address`, so the next background refresh rechecks everything from scratch (the request itself is then answered like a first registration). A debugging aid: with developer mode off (the default) it is ignored and the request is served normally from the cache |
 | page_number | query | uint32 | no | 1-based page number. Default `1` — same parameter name and numbering as the bridge service's own paginated endpoints |
 | page_size | query | uint32 | no | page size. Default `20`, max `200` |
 | If-None-Match | header | string | no | the `ETag` of a previous response, i.e. the [`revision`](#revision) between double quotes. While the revision is still that one the answer is `304 Not Modified` with no body — see [Conditional requests](#conditional-requests-etag-and-304). Since `api_revision` 8 |
@@ -541,7 +542,7 @@ Clients that need the complete list must deduplicate by `bridge_network_id` plus
 - `revision` **does not change** when an entry only goes from not final to final (`finalized` from `false` to `true`, which includes `claim_status` going from `"claimed"` to `"claimed_finalized"`), nor on a refresh that changes nothing. So it stays stable while nothing relevant happens, and finality alone never forces a client to reload.
 - It covers all of the address's bridges. It is the same whatever `filterBridges`, `page_number` and `page_size` the request used: a single value per address at a given moment.
 - It is **always present** (never omitted). It is a string such as `"v2:"` followed by 64 lowercase hex characters; the prefix is the version of the hashing scheme, so two instances that hash different fields never agree by accident. Treat it as opaque and **compare the whole string for equality only**: it has no order, so do not parse it or check whether it grew.
-- It is a pure function of the address's bridges, with nothing stored: the value is the same after a restart, after the server rebuilds the address's cache (idle eviction, `flush_cache=true`) and on every instance that holds the same data. An address with no bridges has the value `"v2:"` followed by 64 zeros.
+- It is a pure function of the address's bridges, with nothing stored: the value is the same after a restart, after the server rebuilds the address's cache (idle eviction, `flush_cache=true` in developer mode) and on every instance that holds the same data. An address with no bridges has the value `"v2:"` followed by 64 zeros.
 
 What goes into the hash, per bridge of the address:
 
@@ -582,7 +583,7 @@ A request that sends that value back in `If-None-Match` is answered `304 Not Mod
 
 - The `ETag` is the `revision`, so it is the same for every `filterBridges`, `page_number` and `page_size` of an address: the `ETag` taken from any response can be sent with any other request for the same `from_address`.
 - `If-None-Match` accepts a list of entity tags and `*` (always `304`), and a weak tag (`W/"..."`) matches like a strong one, as RFC 9110 defines for this header. The value must be quoted: the bare `revision` does not match.
-- It only replaces a `200`. `400`, `500` and `503` (with `Retry-After`) are answered as without the header, and carry no `ETag`. The rest of the request is processed as usual: `flush_cache=true` still flushes, and `includeTracking=true` still marks the address.
+- It only replaces a `200`. `400`, `500` and `503` (with `Retry-After`) are answered as without the header, and carry no `ETag`. The rest of the request is processed as usual: `flush_cache=true` still flushes (in developer mode), and `includeTracking=true` still marks the address.
 - **A `304` means that nothing the `revision` covers changed, not that the body would be identical.** `finalized`, `claim_status` going from `"claimed"` to `"claimed_finalized"`, `last_updated_timestamp`, `tracking` and `warnings` can differ from the response the client holds (see [Rules](#rules)). A client that needs them reloads the page without `If-None-Match`.
 - `Cache-Control: no-store` is there for that reason: an HTTP cache (a browser's, mainly) must not store the `200` and revalidate it on its own, because it would then hand its stored body to a client that never asked for a conditional request. Conditional requests are an explicit choice of the client, which sends `If-None-Match` itself.
 - **Browser clients on another origin** (see `[REST.CORS]` in `docs/common_config.md`):
@@ -836,7 +837,7 @@ Endpoint to subscribe to a bridge and receive its status updates as they happen,
 
 GET /tracker/v1/network/{network_id}/tx/{tx_hash}/ws
 
-Same path parameters as the REST endpoint (`network_id`, `tx_hash`), and the same optional `log_index` and `flush_cache` query parameters. The request is upgraded to a WebSocket connection (`Upgrade: websocket`).
+Same path parameters as the REST endpoint (`network_id`, `tx_hash`), and the same optional `log_index` and `flush_cache` query parameters (`flush_cache` only in developer mode). The request is upgraded to a WebSocket connection (`Upgrade: websocket`).
 
 ### Server messages
 

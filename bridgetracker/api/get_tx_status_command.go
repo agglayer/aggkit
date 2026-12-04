@@ -22,6 +22,8 @@ type getTxStatusCommand struct {
 	// tracking engine's immediate resolution attempt to produce an update (see
 	// domain.SupervisedStore.GetAndAwait); <= 0 disables the wait
 	resolveTimeout time.Duration
+	// developerMode enables the flush_cache query parameter (see flushCacheRequested)
+	developerMode bool
 }
 
 // Execute implements command: it parses the network_id/tx_hash path params (plus the optional
@@ -31,8 +33,9 @@ type getTxStatusCommand struct {
 // first time a tx is registered, it waits up to resolveTimeout for the tracking engine's
 // immediate resolution attempt to land, so this first response has a shot at real progress
 // instead of the bare Registered state; a lookup of an already-registered tx never waits.
-// ?flush_cache=true discards whatever the tracker already has for this tx first, so it is
-// registered and resolved from scratch instead of reusing its previous snapshot. 200 OK unless:
+// In developer mode, ?flush_cache=true discards whatever the tracker already has for this tx
+// first, so it is registered and resolved from scratch instead of reusing its previous snapshot;
+// otherwise the parameter is ignored (see flushCacheRequested). 200 OK unless:
 // invalid path parameters (ErrorData/400), or the registry is at capacity and this tx is not
 // already registered (ErrorData/503, see domain.ErrRegistryFull)
 //
@@ -43,16 +46,18 @@ type getTxStatusCommand struct {
 // @Description null until the tracker resolves the bridge, so the client keeps polling (or
 // @Description subscribes over the WebSocket) until it is populated. flush_cache=true discards
 // @Description whatever is already cached for this tx first, forcing it to be re-registered and
-// @Description resolved from scratch. A tx that emitted several BridgeEvents (e.g. a router
-// @Description performing two bridge calls) is tracked one bridge at a time: log_index selects
-// @Description which one; without it such a tx ends in a permanent error listing the candidate
-// @Description log indexes instead of reporting one of them for all
+// @Description resolved from scratch; it is a debugging aid, only honored when the service runs
+// @Description in developer mode ([Tracker] DeveloperMode = true) and ignored otherwise. A tx
+// @Description that emitted several BridgeEvents (e.g. a router performing two bridge calls) is
+// @Description tracked one bridge at a time: log_index selects which one; without it such a tx
+// @Description ends in a permanent error listing the candidate log indexes instead of reporting
+// @Description one of them for all
 // @Tags bridge-tracker
 // @Produce json
 // @Param network_id path uint32 true "Network where the bridge transaction was sent (0 -> Mainnet)"
 // @Param tx_hash path string true "Hash of the transaction that created the bridge (bridgeAsset or bridgeMessage)"
 // @Param log_index query uint32 false "BridgeEvent log index to track; needed only if the tx emitted several"
-// @Param flush_cache query bool false "Discard the tracker's cached state for this tx before answering"
+// @Param flush_cache query bool false "Developer mode only: discard the tracker's cached state for this tx first"
 // @Success 200 {object} TrackingData "Bridge registered; bridge_status/error fill in once resolved"
 // @Failure 400 {object} types.ErrorData "Invalid transaction hash, network id or log index"
 // @Failure 503 {object} types.ErrorData "Supervised registry is at capacity"
@@ -64,7 +69,7 @@ func (cmd *getTxStatusCommand) Execute(c *gin.Context) (int, any, *types.ErrorDa
 	}
 
 	id := trackingIDFrom(req)
-	if c.Query(flushCacheQueryParam) == queryValueTrue {
+	if flushCacheRequested(c, cmd.developerMode) {
 		cmd.supervised.Forget(id)
 	}
 
