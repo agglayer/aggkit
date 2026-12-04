@@ -122,7 +122,9 @@ func SHA1(cfg *Config) (string, error) {
 func LoadFiles(configFiles []string) (*Config, error) {
 	v := viper.New()
 	v.SetConfigType(ConfigType)
-	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
+	// "-" is mapped as well so that a key holding an HTTP header name (BridgeServiceFinder.BridgeHeaders)
+	// has an environment variable name a shell can set: ..._BRIDGEHEADERS_1_X_API_KEY
+	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_", "-", "_"))
 	v.SetEnvPrefix(EnvVarPrefix)
 	v.AutomaticEnv()
 

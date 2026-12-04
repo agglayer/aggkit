@@ -1,11 +1,14 @@
 package config
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	aggkitcommon "github.com/agglayer/aggkit/common"
 	ethermanconfig "github.com/agglayer/aggkit/etherman/config"
 	"github.com/agglayer/aggkit/log"
 	aggkittypes "github.com/agglayer/aggkit/types"
@@ -195,4 +198,103 @@ func TestLoadFilesInvalidFinalizedBlock(t *testing.T) {
 
 	_, err := LoadFiles([]string{cfgFile})
 	require.ErrorContains(t, err, "NotABlock")
+}
+
+func TestLoadFilesBridgeHeaders(t *testing.T) {
+	const fileKey, envKey = "key-from-the-file", "key-from-the-env"
+
+	// defaults: no headers, no per-network health path, i.e. the behaviour before these settings
+	defaults, err := LoadFiles(nil)
+	require.NoError(t, err)
+	require.Empty(t, defaults.BridgeServiceFinder.BridgeHeaders)
+	require.Empty(t, defaults.BridgeServiceFinder.HealthCheckPaths)
+	require.NoError(t, defaults.BridgeServiceFinder.Validate())
+
+	cfgFile := filepath.Join(t.TempDir(), "proxy.toml")
+	cfgContent := `
+[BridgeServiceFinder.BridgeURLs]
+1 = "https://bridge.example.com/prefix"
+2 = "https://other.example.com"
+
+[BridgeServiceFinder.HealthCheckPaths]
+1 = "/bridge/v1/sync-status"
+`
+	require.NoError(t, os.WriteFile(cfgFile, []byte(cfgContent), 0600))
+
+	// the secret lives in a file of its own, merged on top of the main one
+	secretFile := filepath.Join(t.TempDir(), "proxy-secrets.toml")
+	secretContent := `
+[BridgeServiceFinder.BridgeHeaders.1]
+X-API-Key = "` + fileKey + `"
+X-Tenant = "tenant-1"
+`
+	require.NoError(t, os.WriteFile(secretFile, []byte(secretContent), 0600))
+
+	cfg, err := LoadFiles([]string{cfgFile, secretFile})
+	require.NoError(t, err)
+	// viper lower-cases every key, header names included: they are sent in canonical form anyway
+	require.Equal(t, map[uint32]aggkitcommon.HTTPHeaders{
+		1: {"x-api-key": fileKey, "x-tenant": "tenant-1"},
+	}, cfg.BridgeServiceFinder.BridgeHeaders)
+	require.Equal(t, map[uint32]string{1: "/bridge/v1/sync-status"}, cfg.BridgeServiceFinder.HealthCheckPaths)
+	require.Equal(t, "/", cfg.BridgeServiceFinder.HealthCheckPath, "the global path keeps its default")
+	require.NoError(t, cfg.BridgeServiceFinder.Validate())
+
+	// no printed or serialized form of the effective config carries the value; names are shown
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s"} {
+		printed := fmt.Sprintf(verb, cfg)
+		require.NotContains(t, printed, fileKey, verb)
+		require.Contains(t, printed, "X-Api-Key:***", verb)
+	}
+	asJSON, err := json.Marshal(cfg)
+	require.NoError(t, err)
+	require.NotContains(t, string(asJSON), fileKey)
+	require.Contains(t, string(asJSON), `"X-Api-Key":"***"`)
+
+	// an environment variable overrides a header declared in a file ("." and "-" become "_")
+	fingerprint, err := SHA1(cfg)
+	require.NoError(t, err)
+	t.Setenv("CDK_PROXY_BRIDGESERVICEFINDER_BRIDGEHEADERS_1_X_API_KEY", envKey)
+	// a header that no file declares is NOT picked up from the environment
+	t.Setenv("CDK_PROXY_BRIDGESERVICEFINDER_BRIDGEHEADERS_2_X_API_KEY", envKey)
+	t.Setenv("CDK_PROXY_BRIDGESERVICEFINDER_HEALTHCHECKPATHS_1", "/health")
+
+	cfgWithEnv, err := LoadFiles([]string{cfgFile, secretFile})
+	require.NoError(t, err)
+	require.Equal(t, map[uint32]aggkitcommon.HTTPHeaders{
+		1: {"x-api-key": envKey, "x-tenant": "tenant-1"},
+	}, cfgWithEnv.BridgeServiceFinder.BridgeHeaders)
+	require.Equal(t, map[uint32]string{1: "/health"}, cfgWithEnv.BridgeServiceFinder.HealthCheckPaths)
+
+	// the secret takes no part in the config fingerprint the health endpoint exposes
+	t.Setenv("CDK_PROXY_BRIDGESERVICEFINDER_HEALTHCHECKPATHS_1", "/bridge/v1/sync-status")
+	cfgOtherKey, err := LoadFiles([]string{cfgFile, secretFile})
+	require.NoError(t, err)
+	require.Equal(t, envKey, cfgOtherKey.BridgeServiceFinder.BridgeHeaders[1]["x-api-key"])
+	fingerprintOtherKey, err := SHA1(cfgOtherKey)
+	require.NoError(t, err)
+	require.Equal(t, fingerprint, fingerprintOtherKey)
+}
+
+func TestLoadFilesBridgeHeadersPlaceholderFilledFromEnv(t *testing.T) {
+	cfgFile := filepath.Join(t.TempDir(), "proxy.toml")
+	cfgContent := `
+[BridgeServiceFinder.BridgeURLs]
+1 = "https://bridge.example.com/prefix"
+
+[BridgeServiceFinder.BridgeHeaders.1]
+X-API-Key = ""
+`
+	require.NoError(t, os.WriteFile(cfgFile, []byte(cfgContent), 0600))
+
+	// without the variable the placeholder stays empty, which is rejected instead of sent
+	cfg, err := LoadFiles([]string{cfgFile})
+	require.NoError(t, err)
+	require.ErrorContains(t, cfg.BridgeServiceFinder.Validate(), `"X-Api-Key" has an empty value`)
+
+	t.Setenv("CDK_PROXY_BRIDGESERVICEFINDER_BRIDGEHEADERS_1_X_API_KEY", "key-from-the-env")
+	cfg, err = LoadFiles([]string{cfgFile})
+	require.NoError(t, err)
+	require.NoError(t, cfg.BridgeServiceFinder.Validate())
+	require.Equal(t, "key-from-the-env", cfg.BridgeServiceFinder.BridgeHeaders[1]["x-api-key"])
 }

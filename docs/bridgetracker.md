@@ -377,6 +377,8 @@ works](#how-it-works)) and its own on-chain rollup discovery. Its keys are:
 | `PollInterval` | `30s` | Period between event-scan iterations of the listener loop. |
 | `BlockChunkSize` | `10000` | Maximum number of blocks queried per `FilterLogs` request while scanning. |
 | `HealthCheckPath` | `/` | HTTP path appended to a resolved bridge service URL to probe liveness. The bridge service serves the same always-200 health handler on both `/` and `/health`. |
+| `HealthCheckPaths` | `{}` | Per-network override of `HealthCheckPath` (network ID to path, which must start with `/`), for a bridge service that does not answer 2xx on `HealthCheckPath`. Networks without an entry use `HealthCheckPath`. See [Bridge services behind an authenticating reverse proxy](#bridge-services-behind-an-authenticating-reverse-proxy). |
+| `BridgeHeaders` | `{}` | Per-network extra HTTP headers (network ID to a table of header name to value) sent on every request to that network's bridge service. The values are secrets. See [Bridge services behind an authenticating reverse proxy](#bridge-services-behind-an-authenticating-reverse-proxy). |
 | `HealthCheckTimeout` | `5s` | Timeout applied to each health-check HTTP request. |
 | `RequireAllHealthyOnStart` | `false` | When `true`, finder startup fails if any resolved bridge service is unreachable; when `false`, unreachable services are cached as unhealthy and may heal from a later on-chain update. |
 | `AutoRegisterNewNetworks` | `true` | Controls whether networks discovered after `Start` are served — see below. |
@@ -410,6 +412,74 @@ one field that changes what the tracker's health endpoint reports:
 [BridgeServiceFinder]
 AutoRegisterNewNetworks = true
 ```
+
+### Bridge services behind an authenticating reverse proxy
+
+A chain may serve its bridge service behind a reverse proxy that requires an API key in an HTTP
+header (for example `X-API-Key`) and exposes it under a path prefix. Three settings cover it:
+
+```toml
+[BridgeServiceFinder.BridgeURLs]
+# the path prefix is part of the base URL: requests go to https://bridge.example.com/prefix/bridge/v1/...
+1 = "https://bridge.example.com/prefix"
+
+[BridgeServiceFinder.BridgeHeaders.1]
+X-API-Key = "<secret>"
+
+[BridgeServiceFinder.HealthCheckPaths]
+1 = "/bridge/v1/sync-status"
+```
+
+**Where the headers go.** The headers of network `N` are set on every request `aggkit-proxy` makes
+to the bridge service of network `N`, and on no other request:
+
+- the finder's health probe;
+- the bridge service client of the `TRACKER` component (tracker and activity sources);
+- the requests the `PROXY` component forwards for `network_id=N`. A header of the same name sent
+  by the client is dropped, so a client can neither override the configured value nor have its own
+  forwarded next to it, and the header is removed from the response should the bridge service echo
+  it. Note that this makes `/bridge/v1/*` of an authenticated bridge service reachable through
+  `aggkit-proxy` by anyone who can reach `aggkit-proxy`: that is the point of the setting, so put
+  whatever access control you need in front of `aggkit-proxy` itself.
+
+They are only ever sent to the URL that `BridgeURLs` sets for the network: **a network with
+`BridgeHeaders` must have a `BridgeURLs` entry**, and startup fails otherwise. A bridge service
+URL resolved on-chain never receives them, since whoever controls the rollup's contracts could
+point it anywhere. For the same reason the requests that carry them do not follow a redirect to
+another scheme or host. A warning is logged at startup when the URL is not `https://`, as the
+values then travel in clear text. A network without `BridgeHeaders` behaves exactly as before.
+
+**Header names** are case-insensitive, as in HTTP, and are sent in their canonical form
+(`X-API-Key` and `x-api-key` both go out as `X-Api-Key`). Startup fails on an invalid name, on a
+connection-level header (`Host`, `Content-Length`, `Connection`, ...), on a value with control
+characters or surrounding whitespace (typically the trailing newline of a secret file) and on an
+**empty value**, which is what a secret that was not templated in looks like.
+
+**Providing the secret.** Header values are secrets. Keep them out of the main config file with
+either of:
+
+- A separate TOML file holding only the `[BridgeServiceFinder.BridgeHeaders.<networkID>]` tables,
+  mounted from your secret store and passed as an additional `--cfg` (later files are merged over
+  earlier ones): `aggkit-proxy run --cfg proxy.toml --cfg /secrets/proxy-secrets.toml`.
+- An environment variable. As for every other setting it is `CDK_PROXY_` plus the key path in upper
+  case with `.` and `-` replaced by `_`, e.g.
+  `CDK_PROXY_BRIDGESERVICEFINDER_BRIDGEHEADERS_1_X_API_KEY`. An environment variable only
+  **overrides a key that a config file declares**, so declare the header with an empty placeholder
+  (`X-API-Key = ""`): if the variable is missing, startup fails on the empty value instead of
+  sending requests without the key.
+
+The values are never logged (only the header names are, once at startup) and are masked as `***`
+wherever the effective configuration is printed or serialized. As a consequence they take no part
+in `config_sha1` of `GET /tracker/v1/health`: two instances that differ only in a header value
+report the same fingerprint.
+
+**Health check.** A network is only served when `GET <BridgeURL><health path>` answers 2xx. The
+probe carries the network's `BridgeHeaders`, so the reverse proxy lets it through, but the path
+must also exist behind it: a reverse proxy that only routes the bridge service API answers `404`
+on the default `HealthCheckPath` (`/`), and the network would be reported unhealthy even with a
+valid key. Set `HealthCheckPaths` for that network to a path that answers 2xx with the key, such as
+`/bridge/v1/sync-status` or `/health`. A missing or wrong key (`401`/`403`) is handled like any
+other unhealthy bridge service.
 
 ## `[Proxy]` configuration
 

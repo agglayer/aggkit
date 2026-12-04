@@ -46,6 +46,13 @@ AllowNetworkIDs = []
 
 [BridgeServiceFinder.RPCURLs]
 
+# Extra HTTP headers sent on every request to a network's bridge service, for one that sits behind
+# an authenticating reverse proxy. The values are secrets. See docs/bridgetracker.md
+[BridgeServiceFinder.BridgeHeaders]
+
+# Per-network override of HealthCheckPath
+[BridgeServiceFinder.HealthCheckPaths]
+
 [BridgeServiceFinder.BridgeAddress]
 
 # Limits of the requests the PROXY component forwards to the bridge services. Without them a
