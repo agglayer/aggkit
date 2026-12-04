@@ -328,6 +328,7 @@ func runTracker(
 	// the tracker reuses it for ClaimStateTTL, and each engine re-evaluates a bridge right away when
 	// the other one sees its claim state change
 	claimStates := sources.NewClaimStateCache(finder, rpcClients, trackerCfg.ClaimStateTTL.Duration)
+	trackerCfg.ClaimStates = claimStates
 	activitySource, err := sources.NewActivitySource(
 		finder, rpcClients, log.WithFields("module", "bridgetracker-activitysource"),
 		trackerCfg.ActivitySourceBridgeService, trackerCfg.ActivitySourceRPC, claimStates)

@@ -303,6 +303,11 @@ type Config struct {
 	// ignore the parameter: the request is served from the cache as if it had not been sent
 	DeveloperMode bool `mapstructure:"DeveloperMode"`
 
+	// ClaimStates is the claim state shared by the tracker engine and the activity endpoint (see
+	// ClaimStateCache). Optional: set, the tracker endpoints' flush_cache (developer mode) also
+	// makes the next claim check of the flushed bridge go on-chain
+	ClaimStates *ClaimStateCache `mapstructure:"-"`
+
 	// ActivityMaxConcurrentRefreshes bounds how many supervised addresses the activity engine's
 	// poll tick refreshes at once (see ActivityEngineConfig.MaxConcurrentRefreshes). A value
 	// <= 0 falls back to DefaultActivityMaxConcurrentRefreshes.

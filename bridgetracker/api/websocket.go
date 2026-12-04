@@ -28,6 +28,8 @@ type wsHandler struct {
 	upgrader   websocket.Upgrader
 	// developerMode enables the flush_cache query parameter (see flushCacheRequested)
 	developerMode bool
+	// claimStates, optional, is invalidated for the flushed bridge (see flushTracking)
+	claimStates ClaimStateInvalidator
 }
 
 // newWSHandler builds a wsHandler. Its upgrader enforces cors on the WebSocket handshake:
@@ -37,12 +39,13 @@ type wsHandler struct {
 // original behavior: a public read-only API served to arbitrary web clients.
 func newWSHandler(
 	logger aggkitcommon.Logger, supervised domain.SupervisedRegistry, cors aggkitcommon.CORSConfig,
-	developerMode bool,
+	developerMode bool, claimStates ClaimStateInvalidator,
 ) *wsHandler {
 	return &wsHandler{
 		logger:        logger,
 		supervised:    supervised,
 		developerMode: developerMode,
+		claimStates:   claimStates,
 		upgrader: websocket.Upgrader{
 			CheckOrigin: func(r *http.Request) bool {
 				return cors.OriginAllowed(r.Header.Get("Origin"))
@@ -98,7 +101,7 @@ func (w *wsHandler) TxStatusWSHandler(c *gin.Context) {
 
 	id := trackingIDFrom(req)
 	if flushCacheRequested(c, w.developerMode) {
-		w.supervised.Forget(id)
+		flushTracking(w.supervised, w.claimStates, id)
 	}
 
 	// Subscribe before reading the snapshot so no update published in between is missed;

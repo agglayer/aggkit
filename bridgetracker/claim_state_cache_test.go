@@ -277,7 +277,7 @@ func TestClaimStateCacheActivityNeverJoinsOlderCall(t *testing.T) {
 	activityCall.reply <- claimStateReply{claimed: true}
 	require.True(t, <-activityDone)
 	trackerCall.reply <- claimStateReply{claimed: false}
-	require.False(t, <-trackerDone, "each caller gets its own call's answer")
+	require.True(t, <-trackerDone, "the older tracker call is discarded: it gets the newer stored value")
 
 	claimed, err := cache.IsClaimed(t.Context(), testClaimKey)
 	require.NoError(t, err)
@@ -405,4 +405,78 @@ func TestClaimStateCacheEvictsIdleEntries(t *testing.T) {
 func TestNewClaimStateCacheDefaultTTL(t *testing.T) {
 	require.Equal(t, DefaultEnginePollInterval, NewClaimStateCache(0, nil).ttl)
 	require.Equal(t, 10*time.Second, DefaultClaimStateTTL)
+}
+
+// TestClaimStateCacheStaleResultNotReturned pins that a call whose answer is discarded (a newer call
+// already stored its own) gives its callers the newer stored value, not its stale answer — here
+// when the newer value equals the previous one, so no change notification could mask the race
+func TestClaimStateCacheStaleResultNotReturned(t *testing.T) {
+	f := newBlockingFetcher()
+	cache, clock := newTestClaimStateCache(f.fetch)
+	activityChanges := cache.Subscribe(ClaimStateOriginActivity)
+	trackerChanges := cache.Subscribe(ClaimStateOriginTracker)
+
+	// known: claimed
+	go func() { _, _ = cache.CheckFresh(context.Background(), testClaimKey, testClaimFrom) }()
+	f.next(t).reply <- claimStateReply{claimed: true}
+	require.Eventually(t, func() bool {
+		cache.mu.Lock()
+		defer cache.mu.Unlock()
+		return cache.entries[testClaimKey].known
+	}, 5*time.Second, time.Millisecond)
+
+	// an expired tracker read A starts, then a newer activity read B
+	*clock = clock.Add(time.Minute)
+	trackerDone := make(chan bool, 1)
+	go func() {
+		claimed, err := cache.IsClaimed(context.Background(), testClaimKey)
+		if err == nil {
+			trackerDone <- claimed
+		}
+	}()
+	older := f.next(t)
+	activityDone := make(chan bool, 1)
+	go func() {
+		claimed, _ := cache.CheckFresh(context.Background(), testClaimKey, testClaimFrom)
+		activityDone <- claimed
+	}()
+	newer := f.next(t)
+
+	// B: still claimed (no change); A: a stale false (claim briefly reorged out and re-included)
+	newer.reply <- claimStateReply{claimed: true}
+	require.True(t, <-activityDone)
+	older.reply <- claimStateReply{claimed: false}
+	require.True(t, <-trackerDone, "A's stale answer is discarded: its caller gets B's newer value")
+
+	requireNoChange(t, trackerChanges)
+	requireNoChange(t, activityChanges)
+	claimed, err := cache.IsClaimed(t.Context(), testClaimKey)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	f.requireNoCall(t)
+}
+
+// TestClaimStateCacheInvalidateBridge pins that InvalidateBridge (flush_cache) makes the next
+// tracker read ask on-chain again, within the TTL, and still notifies a change
+func TestClaimStateCacheInvalidateBridge(t *testing.T) {
+	f := &countingFetcher{claimed: false}
+	cache, _ := newTestClaimStateCache(f.fetch)
+	activityChanges := cache.Subscribe(ClaimStateOriginActivity)
+	bridge := &BridgeInfo{NetworkID: testClaimKey.SourceNetwork, DestinationNetwork: testClaimKey.DestinationNetwork,
+		DepositCount: testClaimKey.DepositCount}
+
+	_, err := cache.IsClaimed(t.Context(), testClaimKey)
+	require.NoError(t, err)
+	_, err = cache.IsClaimed(t.Context(), testClaimKey)
+	require.NoError(t, err)
+	require.Equal(t, int32(1), f.calls.Load())
+
+	f.set(true, nil)
+	cache.InvalidateBridge(bridge)
+	cache.InvalidateBridge(nil) // no-op
+	claimed, err := cache.IsClaimed(t.Context(), testClaimKey)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	require.Equal(t, int32(2), f.calls.Load(), "invalidated: asked on-chain within the TTL")
+	require.True(t, requireChange(t, activityChanges).Claimed)
 }

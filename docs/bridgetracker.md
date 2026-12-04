@@ -120,7 +120,7 @@ and each one notices a claim, or a claim removed by a reorg, that the other saw 
   and its result is written too.
 
 Results are written in the order their calls started, so an older, slower answer never overwrites
-a newer one. A failed call writes nothing: the last known value is kept and the error is reported
+a newer one, and the callers of that older call get the newer stored value instead. A failed call writes nothing: the last known value is kept and the error is reported
 as before. When a written value differs from the one before (unclaimed → claimed, or claimed →
 unclaimed after a reorg), the other side is told right away: the tracker re-evaluates the bridge's
 active trackings, and the activity engine refreshes the address that sent the bridge, instead of
@@ -301,7 +301,9 @@ UseTLS = false
   The activity refresh always asks on-chain and is not affected.
 - `DeveloperMode` (default `false`): enables the developer-mode features of the tracker API. Today
   that is the `flush_cache=true` query parameter of the tx status endpoint, its WebSocket and the
-  activity endpoint, a debugging aid that discards the cached state behind the request. With
+  activity endpoint, a debugging aid that discards the cached state behind the request (on the
+  tracker endpoints this includes the freshness of the bridge's shared claim state, so the next
+  claim check goes on-chain). With
   `false` the parameter is ignored and the request is served from the cache as usual. Keep it
   `false` in production.
 - `L1BlockFinality` / `L2BlockFinality`: the finality a bridge's creating tx receipt must reach

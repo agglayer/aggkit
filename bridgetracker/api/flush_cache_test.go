@@ -94,7 +94,7 @@ func TestTxStatusWSFlushCacheDeveloperMode(t *testing.T) {
 		registry := &forgetRecordingRegistry{
 			fakeSupervisedRegistry: fakeSupervisedRegistry{subscribeErr: errors.New("subscribe failed")},
 		}
-		handler := newWSHandler(log.NewLoggerNil(), registry, aggkitcommon.CORSConfig{}, developerMode)
+		handler := newWSHandler(log.NewLoggerNil(), registry, aggkitcommon.CORSConfig{}, developerMode, nil)
 
 		gin.SetMode(gin.TestMode)
 		router := gin.New()

@@ -24,6 +24,8 @@ type getTxStatusCommand struct {
 	resolveTimeout time.Duration
 	// developerMode enables the flush_cache query parameter (see flushCacheRequested)
 	developerMode bool
+	// claimStates, optional, is invalidated for the flushed bridge (see flushTracking)
+	claimStates ClaimStateInvalidator
 }
 
 // Execute implements command: it parses the network_id/tx_hash path params (plus the optional
@@ -70,7 +72,7 @@ func (cmd *getTxStatusCommand) Execute(c *gin.Context) (int, any, *types.ErrorDa
 
 	id := trackingIDFrom(req)
 	if flushCacheRequested(c, cmd.developerMode) {
-		cmd.supervised.Forget(id)
+		flushTracking(cmd.supervised, cmd.claimStates, id)
 	}
 
 	tracking, err := cmd.supervised.GetAndAwait(id, cmd.resolveTimeout)

@@ -77,9 +77,10 @@ type ClaimStateFetcher func(ctx context.Context, key ClaimStateKey) (bool, error
 //     from a call that started before it), and writes the result into the cache.
 //
 // Results are written in the order the calls started, not finished: an older, slower result never
-// overwrites a newer one. A failed call writes nothing (the last known value stays and the error
-// goes back to the caller). When a written value differs from the previous one, a ClaimStateChange
-// is sent to the subscribers of the other origin. The cache knows nothing about finality: a final
+// overwrites a newer one, and its callers get the newer stored value instead of it. A failed call
+// writes nothing (the last known value stays and the error goes back to the caller). When a written
+// value differs from the previous one, a ClaimStateChange is sent to the subscribers of the other
+// origin. The cache knows nothing about finality: a final
 // claim is simply not asked about any more by each engine's own logic, and any other entry
 // expires after ttl like the rest. Safe for concurrent use
 type ClaimStateCache struct {
@@ -181,6 +182,26 @@ func (c *ClaimStateCache) CheckFresh(
 	return c.run(ctx, key, entry, flight, seq, now, ClaimStateOriginActivity)
 }
 
+// InvalidateBridge forgets how fresh the known claim state of bridge is, so the next tracker read
+// asks on-chain again instead of reusing it within the TTL, and does not join a call that started
+// before. The value itself is kept, so the next check still notifies a change. Used by the tracker
+// endpoints' flush_cache (developer mode), which must force a fresh isClaimed() check
+func (c *ClaimStateCache) InvalidateBridge(bridge *BridgeInfo) {
+	if bridge == nil {
+		return
+	}
+	key := ClaimStateKey{
+		DestinationNetwork: bridge.DestinationNetwork, SourceNetwork: bridge.NetworkID,
+		DepositCount: bridge.DepositCount,
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if entry, ok := c.entries[key]; ok {
+		entry.checkedAt = time.Time{}
+		entry.inflight = nil
+	}
+}
+
 // Subscribe implements ClaimStateSubscriber
 func (c *ClaimStateCache) Subscribe(origin ClaimStateOrigin) <-chan ClaimStateChange {
 	ch := make(chan ClaimStateChange, claimStateChangesBuffer)
@@ -225,7 +246,10 @@ func (c *ClaimStateCache) run(
 	if entry.inflight == flight {
 		entry.inflight = nil
 	}
-	if err == nil && seq > entry.checkedSeq {
+	switch {
+	case err != nil:
+		// nothing written: the last known value stays, the error goes back to the callers
+	case seq > entry.checkedSeq:
 		if entry.known && entry.claimed != claimed {
 			change = &ClaimStateChange{
 				Key: key, Claimed: claimed, FromAddress: entry.fromAddress, Origin: origin,
@@ -233,6 +257,11 @@ func (c *ClaimStateCache) run(
 		}
 		entry.known, entry.claimed = true, claimed
 		entry.checkedAt, entry.checkedSeq = started, seq
+	default:
+		// a call that started after this one has already stored its answer: this older one is
+		// discarded, and its callers get the newer stored value instead, so a stale answer never
+		// drives either engine (it would be neither notified nor corrected until the next cycle)
+		claimed = entry.claimed
 	}
 	flight.claimed, flight.err = claimed, err
 	close(flight.done)

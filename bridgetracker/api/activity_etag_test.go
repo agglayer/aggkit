@@ -272,7 +272,7 @@ func TestActivityRouteNotModifiedOnTheWire(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	registry := newETagTestRegistry(etagTestRevision)
 	router := gin.New()
-	NewAPI(nil, "sha1", nil, registry, nil, 0, 0, 0, aggkitcommon.CORSConfig{}, nil, false).RegisterRoutes(router)
+	NewAPI(nil, "sha1", nil, registry, nil, 0, 0, 0, aggkitcommon.CORSConfig{}, nil, false, nil).RegisterRoutes(router)
 	target := TrackerV1Prefix + "/activity/from/" + testActivityFromAddress.Hex() + "?page_size=1"
 	get := func(ifNoneMatch string) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(http.MethodGet, target, nil)

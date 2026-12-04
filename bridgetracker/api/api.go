@@ -105,7 +105,8 @@ type API struct {
 // GET /bridge-address/{network_id} is registered at all (see RegisterRoutes). pendingLister may
 // be nil, in which case the health endpoint simply omits pending_networks. developerMode enables
 // the flush_cache query parameter on the three endpoints that accept it (see
-// flushCacheRequested); false, the production setting, makes them ignore it.
+// flushCacheRequested); false, the production setting, makes them ignore it. claimStates may be
+// nil; set, the tracker endpoints' flush also forces a fresh claim check (see flushTracking).
 func NewAPI(
 	logger aggkitcommon.Logger,
 	configSHA1 string,
@@ -118,10 +119,12 @@ func NewAPI(
 	cors aggkitcommon.CORSConfig,
 	pendingLister PendingNetworksLister,
 	developerMode bool,
+	claimStates ClaimStateInvalidator,
 ) *API {
 	api := &API{
 		getTxStatusCmd: &getTxStatusCommand{
 			supervised: supervised, resolveTimeout: registerResolveTimeout, developerMode: developerMode,
+			claimStates: claimStates,
 		},
 		healthCmd: &healthCommand{
 			// instanceID is a UUID generated at startup, exposed by the health endpoint to
@@ -132,7 +135,7 @@ func NewAPI(
 			configSHA1:    configSHA1,
 			pendingLister: pendingLister,
 		},
-		wsHandler: newWSHandler(logger, supervised, cors, developerMode),
+		wsHandler: newWSHandler(logger, supervised, cors, developerMode, claimStates),
 	}
 	if activity != nil {
 		api.activityCmd = &activityCommand{
@@ -144,6 +147,25 @@ func NewAPI(
 		api.bridgeAddressCmd = &bridgeAddressCommand{resolver: bridgeAddressResolver}
 	}
 	return api
+}
+
+// ClaimStateInvalidator is the optional port the tracker endpoints' flush_cache uses to make the
+// next claim check of the flushed bridge go on-chain (see bridgetracker.ClaimStateCache)
+type ClaimStateInvalidator interface {
+	// InvalidateBridge makes the next tracker read of bridge's claim state ask on-chain again
+	InvalidateBridge(bridge *domain.BridgeInfo)
+}
+
+// flushTracking discards the tracker's cached state for id: its supervised entry and, when the
+// bridge is resolved and claimStates is set, the freshness of its shared claim state, so the
+// tracking is resolved from scratch, isClaimed() included
+func flushTracking(supervised domain.SupervisedRegistry, claimStates ClaimStateInvalidator, id domain.TrackingID) {
+	if claimStates != nil {
+		if tracking, err := supervised.Get(id, false); err == nil && tracking != nil {
+			claimStates.InvalidateBridge(tracking.Info())
+		}
+	}
+	supervised.Forget(id)
 }
 
 // flushCacheRequested reports whether the request asks to discard the cached state behind it

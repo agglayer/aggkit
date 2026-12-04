@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -348,6 +349,43 @@ func TestGetTxStatusHandlerErrorDescriptionRedacted(t *testing.T) {
 	require.Equal(t, []string{
 		"Post <redacted-url>: dial tcp <redacted-host>: connect: no route to host",
 	}, tracking.Error.Description)
+}
+
+// TestGetTxStatusHandlerFlushCacheForcesClaimCheck verifies ?flush_cache=true (developer mode) also
+// makes the next claim check of the flushed bridge go on-chain, instead of reusing the shared claim
+// state for its TTL; without the flush it is reused
+func TestGetTxStatusHandlerFlushCacheForcesClaimCheck(t *testing.T) {
+	var rpcCalls atomic.Int32
+	states := NewClaimStateCache(time.Hour, func(context.Context, ClaimStateKey) (bool, error) {
+		rpcCalls.Add(1)
+		return false, nil
+	})
+	gin.SetMode(gin.TestMode)
+	tracker := New(&Config{
+		Logger: log.WithFields("module", "bridgetracker_test"), ConfigSHA1: testConfigSHA1,
+		DeveloperMode: true, ClaimStates: states,
+	})
+	router := gin.New()
+	tracker.API().RegisterRoutes(router)
+
+	path := api.TrackerV1Prefix + "/network/1/tx/" + testTxHash
+	require.Equal(t, http.StatusOK, performRequest(t, router, http.MethodGet, path).Code)
+	info := testBridgeInfo()
+	tracker.Publish(TrackingID{NetworkID: 1, TxHash: common.HexToHash(testTxHash)}, info, testAllSteps(false))
+	checker := cacheClaimChecker{states: states}
+	_, err := checker.IsClaimed(t.Context(), info)
+	require.NoError(t, err)
+	require.Equal(t, int32(1), rpcCalls.Load())
+
+	require.Equal(t, http.StatusOK, performRequest(t, router, http.MethodGet, path).Code)
+	_, err = checker.IsClaimed(t.Context(), info)
+	require.NoError(t, err)
+	require.Equal(t, int32(1), rpcCalls.Load(), "no flush: the shared claim state is reused")
+
+	require.Equal(t, http.StatusOK, performRequest(t, router, http.MethodGet, path+"?flush_cache=true").Code)
+	_, err = checker.IsClaimed(t.Context(), info)
+	require.NoError(t, err)
+	require.Equal(t, int32(2), rpcCalls.Load(), "flushed: the next claim check goes on-chain")
 }
 
 // TestGetTxStatusHandlerFlushCacheResetsTracking verifies ?flush_cache=true discards the
