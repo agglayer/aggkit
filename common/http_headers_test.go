@@ -30,6 +30,8 @@ func TestHTTPHeadersValidate(t *testing.T) {
 		{name: "surrounding space", headers: HTTPHeaders{"X-API-Key": " " + testHeaderSecret}, wantErr: "invalid value"},
 		{name: "host", headers: HTTPHeaders{"host": "other.example.com"}, wantErr: `"Host" cannot be set`},
 		{name: "content-length", headers: HTTPHeaders{"Content-Length": "1"}, wantErr: "cannot be set"},
+		{name: "content-type", headers: HTTPHeaders{"content-type": "application/json"}, wantErr: `"Content-Type" cannot be set`},
+		{name: "cache-control is allowed", headers: HTTPHeaders{"Cache-Control": "no-cache"}},
 		{
 			name:    "same header twice",
 			headers: HTTPHeaders{"X-API-Key": testHeaderSecret, "x-api-key": testHeaderSecret},

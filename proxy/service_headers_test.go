@@ -178,3 +178,47 @@ func TestForwardHandlerNetworkHeadersOnlyToTheirNetwork(t *testing.T) {
 
 	require.Len(t, svc.proxies, 3, "one proxy per network and URL")
 }
+
+// TestForwardHandlerKeepsResponseHeadersOfTheBridgeService checks that configuring a request header
+// does not take the response header of the same name away from the client: only a value that
+// echoes the configured one is removed
+func TestForwardHandlerKeepsResponseHeadersOfTheBridgeService(t *testing.T) {
+	requestHeaders := aggkitcommon.HTTPHeaders{
+		testAPIKeyHeader: testAPIKey,
+		"Cache-Control":  "no-cache",
+		"X-Tenant":       "tenant-1",
+	}
+	require.NoError(t, requestHeaders.Validate())
+
+	var mu sync.Mutex
+	var received http.Header
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		received = r.Header.Clone()
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Add("X-Api-Key", r.Header.Get("X-Api-Key")) // the echo
+		w.Header().Add("X-Api-Key", "a value of the bridge service")
+		w.Header().Set("X-Tenant", "tenant-of-the-response")
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer backend.Close()
+
+	server, _ := newTestProxy(t, headersResolver{1: {BridgeURL: backend.URL, BridgeHeaders: requestHeaders}})
+
+	status, headers, body := forward(t, server, http.MethodGet, "/bridge/v1/bridges?network_id=1", nil)
+	require.Equal(t, http.StatusOK, status)
+	require.JSONEq(t, `{}`, body)
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, "no-cache", received.Get("Cache-Control"), "the configured request header is sent")
+	require.Equal(t, testAPIKey, received.Get(testAPIKeyHeader))
+
+	require.Equal(t, []string{"application/json"}, headers.Values("Content-Type"))
+	require.Equal(t, []string{"no-store"}, headers.Values("Cache-Control"), "the response's own value is relayed")
+	require.Equal(t, []string{"tenant-of-the-response"}, headers.Values("X-Tenant"))
+	require.Equal(t, []string{"a value of the bridge service"}, headers.Values(testAPIKeyHeader),
+		"only the value echoing the configured one is removed")
+}

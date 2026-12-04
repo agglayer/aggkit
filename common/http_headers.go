@@ -12,9 +12,17 @@ import (
 // MaskedSecret is what is printed in place of a secret value (see HTTPHeaders)
 const MaskedSecret = "***"
 
-// forbiddenHTTPHeaders are the header names HTTPHeaders.Validate rejects: they describe the
-// connection or the framing of the message, which the HTTP client owns
+// forbiddenHTTPHeaders are the header names HTTPHeaders.Validate rejects. Most describe the
+// connection or the framing of the message, which the HTTP client owns. The Content-* ones describe
+// a request body, which the requests these headers are for (GET, HEAD) do not have; and since a
+// response carries them too, with what would often be the same value, a consumer that keeps a
+// configured value from being echoed back (the proxy) could not tell the echo from the response's
+// own metadata
 var forbiddenHTTPHeaders = map[string]struct{}{
+	"Content-Type":      {},
+	"Content-Encoding":  {},
+	"Content-Language":  {},
+	"Content-Location":  {},
 	"Host":              {},
 	"Content-Length":    {},
 	"Transfer-Encoding": {},

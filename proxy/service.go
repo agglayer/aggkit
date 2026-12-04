@@ -396,7 +396,7 @@ func upstreamErrorResponse(err error) (int, string) {
 
 // proxyFor returns the (cached) ReverseProxy that forwards to the bridge service of networkID at
 // urls.BridgeURL. It sets urls.BridgeHeaders on every forwarded request, replacing whatever the
-// client sent under those names, and never lets them through in a response
+// client sent under those names, and never lets their values back through in a response
 func (s *Service) proxyFor(
 	networkID uint32, urls bridgeservicefinder.NetworkURLs,
 ) (*httputil.ReverseProxy, error) {
@@ -425,11 +425,12 @@ func (s *Service) proxyFor(
 			headers.Apply(pr.Out.Header)
 		},
 		ModifyResponse: func(resp *http.Response) error {
-			// the configured headers are for the bridge service only: should it ever echo one back,
-			// it does not reach the client
-			for name := range headers {
-				resp.Header.Del(name)
-			}
+			// The configured values are for the bridge service only: should it echo one back in the
+			// header it came in, that value does not reach the client. Any other value of a header
+			// of the same name is the bridge service's own (e.g. its Cache-Control) and is relayed.
+			// (HTTPHeaders.Validate rejects the Content-* names, whose response value would often
+			// be the very one configured)
+			stripEchoedHeaders(resp.Header, headers)
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
@@ -447,4 +448,26 @@ func (s *Service) proxyFor(
 	}
 	s.proxies[key] = p
 	return p, nil
+}
+
+// stripEchoedHeaders removes from the response header every value of a header named in secrets
+// that is exactly the value configured for it, and leaves the other values of that header. A value
+// that merely matches the name is the bridge service's own
+func stripEchoedHeaders(response http.Header, secrets aggkitcommon.HTTPHeaders) {
+	for name, secret := range secrets {
+		values := response.Values(name)
+		kept := make([]string, 0, len(values))
+		for _, value := range values {
+			if value != secret {
+				kept = append(kept, value)
+			}
+		}
+		if len(kept) == len(values) {
+			continue
+		}
+		response.Del(name)
+		for _, value := range kept {
+			response.Add(name, value)
+		}
+	}
 }
