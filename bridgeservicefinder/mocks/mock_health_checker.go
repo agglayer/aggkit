@@ -21,17 +21,17 @@ func (_m *HealthChecker) EXPECT() *HealthChecker_Expecter {
 	return &HealthChecker_Expecter{mock: &_m.Mock}
 }
 
-// IsHealthy provides a mock function with given fields: ctx, baseURL
-func (_m *HealthChecker) IsHealthy(ctx context.Context, baseURL string) bool {
-	ret := _m.Called(ctx, baseURL)
+// IsHealthy provides a mock function with given fields: ctx, networkID, baseURL
+func (_m *HealthChecker) IsHealthy(ctx context.Context, networkID uint32, baseURL string) bool {
+	ret := _m.Called(ctx, networkID, baseURL)
 
 	if len(ret) == 0 {
 		panic("no return value specified for IsHealthy")
 	}
 
 	var r0 bool
-	if rf, ok := ret.Get(0).(func(context.Context, string) bool); ok {
-		r0 = rf(ctx, baseURL)
+	if rf, ok := ret.Get(0).(func(context.Context, uint32, string) bool); ok {
+		r0 = rf(ctx, networkID, baseURL)
 	} else {
 		r0 = ret.Get(0).(bool)
 	}
@@ -46,14 +46,15 @@ type HealthChecker_IsHealthy_Call struct {
 
 // IsHealthy is a helper method to define mock.On call
 //   - ctx context.Context
+//   - networkID uint32
 //   - baseURL string
-func (_e *HealthChecker_Expecter) IsHealthy(ctx interface{}, baseURL interface{}) *HealthChecker_IsHealthy_Call {
-	return &HealthChecker_IsHealthy_Call{Call: _e.mock.On("IsHealthy", ctx, baseURL)}
+func (_e *HealthChecker_Expecter) IsHealthy(ctx interface{}, networkID interface{}, baseURL interface{}) *HealthChecker_IsHealthy_Call {
+	return &HealthChecker_IsHealthy_Call{Call: _e.mock.On("IsHealthy", ctx, networkID, baseURL)}
 }
 
-func (_c *HealthChecker_IsHealthy_Call) Run(run func(ctx context.Context, baseURL string)) *HealthChecker_IsHealthy_Call {
+func (_c *HealthChecker_IsHealthy_Call) Run(run func(ctx context.Context, networkID uint32, baseURL string)) *HealthChecker_IsHealthy_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(context.Context), args[1].(string))
+		run(args[0].(context.Context), args[1].(uint32), args[2].(string))
 	})
 	return _c
 }
@@ -63,7 +64,7 @@ func (_c *HealthChecker_IsHealthy_Call) Return(_a0 bool) *HealthChecker_IsHealth
 	return _c
 }
 
-func (_c *HealthChecker_IsHealthy_Call) RunAndReturn(run func(context.Context, string) bool) *HealthChecker_IsHealthy_Call {
+func (_c *HealthChecker_IsHealthy_Call) RunAndReturn(run func(context.Context, uint32, string) bool) *HealthChecker_IsHealthy_Call {
 	_c.Call.Return(run)
 	return _c
 }

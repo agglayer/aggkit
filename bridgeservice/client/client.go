@@ -17,6 +17,7 @@ import (
 	"github.com/agglayer/aggkit/bridgeservice/feeestimate"
 	"github.com/agglayer/aggkit/bridgeservice/types"
 	"github.com/agglayer/aggkit/bridgesync"
+	aggkitcommon "github.com/agglayer/aggkit/common"
 	"github.com/ethereum/go-ethereum/common"
 )
 
@@ -50,12 +51,21 @@ const (
 type Client struct {
 	baseURL    string
 	httpClient *http.Client
+	// headers are the extra headers sent on every request (see Config.Headers)
+	headers aggkitcommon.HTTPHeaders
 }
 
 // Config contains configuration for the client
 type Config struct {
 	BaseURL string
 	Timeout time.Duration
+	// Headers are extra HTTP headers sent on every request, for a bridge service that sits behind
+	// an authenticating reverse proxy (e.g. "X-API-Key"). Their values are secrets: the client never
+	// logs them, and it refuses a redirect to another scheme or host, which would otherwise receive
+	// them (see aggkitcommon.RefuseCrossOriginRedirect). Names are sent in their canonical form
+	// (http.CanonicalHeaderKey). The caller validates them (aggkitcommon.HTTPHeaders.Validate).
+	// Empty (the default) sends no extra header and follows redirects as before
+	Headers aggkitcommon.HTTPHeaders
 }
 
 // New creates a new bridgeservice client
@@ -64,12 +74,32 @@ func New(cfg Config) *Client {
 		cfg.Timeout = DefaultTimeout
 	}
 
-	return &Client{
-		baseURL: strings.TrimSuffix(cfg.BaseURL, "/"),
-		httpClient: &http.Client{
-			Timeout: cfg.Timeout,
-		},
+	httpClient := &http.Client{
+		Timeout: cfg.Timeout,
 	}
+	if len(cfg.Headers) > 0 {
+		httpClient.CheckRedirect = aggkitcommon.RefuseCrossOriginRedirect
+	}
+
+	return &Client{
+		baseURL:    strings.TrimSuffix(cfg.BaseURL, "/"),
+		httpClient: httpClient,
+		headers:    cfg.Headers.Clone(),
+	}
+}
+
+// newGetRequest builds the GET request of path, with the headers every request carries
+func (c *Client) newGetRequest(ctx context.Context, path string) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
+	if err != nil {
+		return nil, fmt.Errorf("create request: %w", err)
+	}
+
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	c.headers.Apply(req.Header)
+
+	return req, nil
 }
 
 // GetBridgesParams contains parameters for GetBridges
@@ -597,15 +627,10 @@ func (c *Client) GetBridgeFeeEstimate(
 
 // doRequest performs an HTTP GET request and decodes the response
 func (c *Client) doRequest(ctx context.Context, path string, result interface{}) error {
-	reqURL := c.baseURL + path
-
-	req, err := http.NewRequestWithContext(ctx, "GET", reqURL, nil)
+	req, err := c.newGetRequest(ctx, path)
 	if err != nil {
-		return fmt.Errorf("create request: %w", err)
+		return err
 	}
-
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -637,15 +662,10 @@ func (c *Client) doRequest(ctx context.Context, path string, result interface{})
 // doRequestAllowNotFound performs an HTTP GET request and decodes the response.
 // Returns ErrNotFound for HTTP 404 responses instead of an error with status code.
 func (c *Client) doRequestAllowNotFound(ctx context.Context, path string, result interface{}) error {
-	reqURL := c.baseURL + path
-
-	req, err := http.NewRequestWithContext(ctx, "GET", reqURL, nil)
+	req, err := c.newGetRequest(ctx, path)
 	if err != nil {
-		return fmt.Errorf("create request: %w", err)
+		return err
 	}
-
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {

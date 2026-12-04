@@ -145,7 +145,15 @@ type Service struct {
 	// request (the finder refreshes them from on-chain events); the cache only avoids
 	// rebuilding proxies for a stable URL
 	mu      sync.Mutex
-	proxies map[string]*httputil.ReverseProxy
+	proxies map[proxyKey]*httputil.ReverseProxy
+}
+
+// proxyKey identifies a cached ReverseProxy. The network is part of it because a ReverseProxy adds
+// the HTTP headers of its network (bridgeservicefinder.NetworkURLs.BridgeHeaders), which must never
+// be sent to another network's bridge service, even one resolved to the same URL
+type proxyKey struct {
+	networkID uint32
+	url       string
 }
 
 // New returns an instance of the bridge-service proxy
@@ -157,7 +165,7 @@ func New(cfg Config, finder NetworkURLResolver) *Service {
 		finder:         finder,
 		transport:      newUpstreamTransport(cfg),
 		requestTimeout: cfg.UpstreamRequestTimeout.Duration,
-		proxies:        make(map[string]*httputil.ReverseProxy),
+		proxies:        make(map[proxyKey]*httputil.ReverseProxy),
 	}
 }
 
@@ -292,7 +300,7 @@ func (s *Service) ForwardHandler(c *gin.Context) {
 		return
 	}
 
-	proxy, err := s.proxyFor(urls.BridgeURL)
+	proxy, err := s.proxyFor(uint32(networkID), urls)
 	if err != nil {
 		s.logger.Errorf("invalid bridge service URL %q for network %d: %v", urls.BridgeURL, networkID, err)
 		c.JSON(http.StatusBadGateway,
@@ -386,11 +394,18 @@ func upstreamErrorResponse(err error) (int, string) {
 	return http.StatusBadGateway, `{"error":"bridge service unreachable"}`
 }
 
-// proxyFor returns the (cached) ReverseProxy that forwards to the given bridge service base URL
-func (s *Service) proxyFor(bridgeURL string) (*httputil.ReverseProxy, error) {
+// proxyFor returns the (cached) ReverseProxy that forwards to the bridge service of networkID at
+// urls.BridgeURL. It sets urls.BridgeHeaders on every forwarded request, replacing whatever the
+// client sent under those names, and never lets their values back through in a response
+func (s *Service) proxyFor(
+	networkID uint32, urls bridgeservicefinder.NetworkURLs,
+) (*httputil.ReverseProxy, error) {
+	bridgeURL := urls.BridgeURL
+	key := proxyKey{networkID: networkID, url: bridgeURL}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if p, ok := s.proxies[bridgeURL]; ok {
+	if p, ok := s.proxies[key]; ok {
 		return p, nil
 	}
 
@@ -398,12 +413,25 @@ func (s *Service) proxyFor(bridgeURL string) (*httputil.ReverseProxy, error) {
 	if err != nil {
 		return nil, err
 	}
+	headers := urls.BridgeHeaders.Clone()
 
 	p := &httputil.ReverseProxy{
 		Transport: s.transport,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
 			pr.SetXForwarded()
+			// Set, not Add: a header of the same name sent by the client is dropped, so the client can
+			// neither override the configured value nor have its own forwarded next to it
+			headers.Apply(pr.Out.Header)
+		},
+		ModifyResponse: func(resp *http.Response) error {
+			// The configured values are for the bridge service only: should it echo one back in the
+			// header it came in, that value does not reach the client. Any other value of a header
+			// of the same name is the bridge service's own (e.g. its Cache-Control) and is relayed.
+			// (HTTPHeaders.Validate rejects the Content-* names, whose response value would often
+			// be the very one configured)
+			stripEchoedHeaders(resp.Header, headers)
+			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			status, body := upstreamErrorResponse(err)
@@ -418,6 +446,28 @@ func (s *Service) proxyFor(bridgeURL string) (*httputil.ReverseProxy, error) {
 			_, _ = w.Write([]byte(body))
 		},
 	}
-	s.proxies[bridgeURL] = p
+	s.proxies[key] = p
 	return p, nil
+}
+
+// stripEchoedHeaders removes from the response header every value of a header named in secrets
+// that is exactly the value configured for it, and leaves the other values of that header. A value
+// that merely matches the name is the bridge service's own
+func stripEchoedHeaders(response http.Header, secrets aggkitcommon.HTTPHeaders) {
+	for name, secret := range secrets {
+		values := response.Values(name)
+		kept := make([]string, 0, len(values))
+		for _, value := range values {
+			if value != secret {
+				kept = append(kept, value)
+			}
+		}
+		if len(kept) == len(values) {
+			continue
+		}
+		response.Del(name)
+		for _, value := range kept {
+			response.Add(name, value)
+		}
+	}
 }
