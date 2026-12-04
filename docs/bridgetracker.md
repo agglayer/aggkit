@@ -84,25 +84,50 @@ still `running`, with `claim_status` `claimed`.
 The tracker advances step by step on what its own sources report, and some of them lag behind the
 chain: a bridge service that only indexes finalized blocks reports a GER injection (and the claim
 itself) well after a claimer working on the latest block has used it. So the tracker also asks the
-destination bridge contract directly, `isClaimed()`, the same call the activity endpoint uses, in
-two cases, for a current step before `Claimed`:
+destination bridge contract directly, `isClaimed()`, the same call the activity endpoint uses, for
+a current step before `Claimed`:
 
 - the step **failed** (a real error, new or recorded): asked every time the step is evaluated;
 - the step is only **pending** (its milestone has not happened yet for the tracker's sources):
-  asked once the step has been pending for 1 minute, then at most once per minute per bridge
-  (`domain.DefaultPendingClaimCheckAfter` / `domain.DefaultPendingClaimCheckInterval`, not
-  configurable). Not at `WaitingClaim`, which needs no extra call: `isClaimed()` is its own check.
+  asked on every tick too, through the [shared claim state](#shared-claim-state-tracker-and-activity),
+  so it costs an on-chain call only once the known value is older than `ClaimStateTTL`. Not at
+  `WaitingClaim`, which needs no extra call: `isClaimed()` is its own check.
 
 If the bridge is claimed, every step from the current one up to `WaitingClaim` gets `status`
 `"skipped"` (no `end_date`; the step that failed keeps its `error`, a step that was only pending
 has none) and `Claimed` becomes the current step. `Claimed` is never skipped: it completes when the
-destination's bridge service lists the claim (`GET /bridge/v1/claims`), and until then it is
-`inProgress` and `claim_status` stays `pending`. If the bridge is not claimed, or the call fails,
-nothing changes: a failed call is never recorded as an error of the pending step.
+destination's bridge service lists the claim (`GET /bridge/v1/claims`); until then it is
+`inProgress`, and `claim_status` is already `claimed`. If the bridge is not claimed, or the call
+fails, nothing changes: a failed call is never recorded as an error of the pending step.
 
 Skipped steps were only inferred from the claim, so a claim removed by a reorg reopens them (see
-[Reorgs](#reorgs-re-evaluation-and-backward-transitions)); a reopened step has to be pending for
-1 minute again before the next check.
+[Reorgs](#reorgs-re-evaluation-and-backward-transitions)).
+
+### Shared claim state (tracker and activity)
+
+The tracker and the activity endpoint share one claim state per bridge (destination network,
+network of the bridge, deposit count), so the two endpoints agree on whether a bridge is claimed
+and each one notices a claim, or a claim removed by a reorg, that the other saw first. Every
+`isClaimed()` call of both goes through it, in two ways:
+
+- **Activity: fresh read, then write.** Each background refresh of an address calls `isClaimed()`
+  on-chain for every bridge whose claim is not final, never served from the shared state, and
+  writes the result into it.
+- **Tracker: cached read with a TTL.** `WaitingClaim`, the claim check of a failed or pending step
+  and the re-check of an open `Claimed` step read the shared state: a value checked less than
+  `ClaimStateTTL` ago (default `10s`, the tracker's poll interval) is used as is; past that, one
+  `isClaimed()` call is made, shared by every tracker check asking for the same bridge meanwhile,
+  and its result is written too.
+
+Results are written in the order their calls started, so an older, slower answer never overwrites
+a newer one. A failed call writes nothing: the last known value is kept and the error is reported
+as before. When a written value differs from the one before (unclaimed → claimed, or claimed →
+unclaimed after a reorg), the other side is told right away: the tracker re-evaluates the bridge's
+active trackings, and the activity engine refreshes the address that sent the bridge, instead of
+waiting for their next cycle. These notifications are bounded and never block a call (a missed
+one is caught by the regular cycle). The shared state knows nothing about finality: a final claim
+is simply no longer asked about by either side, as before, and everything else expires after the
+TTL. It is in memory only.
 
 ### Step dates
 
@@ -173,8 +198,9 @@ at `readyToClaim`, one `injected-l1-info-leaf` and one `l1-info-tree-index` requ
 route, and only until they report it final: the injection on L1 → L2 and L2 → L2, the leaf itself
 on L2 → L1 (then none). Against a bridge service that never reports `block_finalized`, an L2 → L1
 tracking keeps making both requests on every tick until its claim is final;
-while a step before `WaitingClaim` has been pending for more than 1 minute, one `isClaimed()` call
-per minute at most (see [Bridges already claimed](#bridges-already-claimed-skipped-steps));
+while a step before `WaitingClaim` is pending, the claim check (see [Bridges already
+claimed](#bridges-already-claimed-skipped-steps)), at most one `isClaimed()` call per
+`ClaimStateTTL` shared with every other check of the same bridge;
 once claimed, one `isClaimed()` call and one `GET /bridge/v1/claims` (the finality resolver costs
 no call when the bridge service reports `block_finalized`, otherwise one receipt once the claim's
 block is at or below the finalized head, which is fetched at most once every 5 s per network). A
@@ -230,6 +256,7 @@ section:
 RetentionPeriod = "10m"
 IdleTimeout = "30m"
 RegisterResolveTimeout = "3s"
+ClaimStateTTL = "10s"
 DeveloperMode = false
 L1BlockFinality = "LatestBlock"
 L2BlockFinality = "LatestBlock"
@@ -269,6 +296,9 @@ UseTLS = false
 - `RegisterResolveTimeout`: how long the first request for a freshly registered tx waits for the
   engine's immediate resolution attempt before answering, so it has a shot at real progress
   instead of the bare `registered` state; a lookup of an already-registered tx never waits.
+- `ClaimStateTTL` (default `"10s"`): how long the tracker reuses a bridge's claim state before
+  asking `isClaimed()` again (see [Shared claim state](#shared-claim-state-tracker-and-activity)).
+  The activity refresh always asks on-chain and is not affected.
 - `DeveloperMode` (default `false`): enables the developer-mode features of the tracker API. Today
   that is the `flush_cache=true` query parameter of the tx status endpoint, its WebSocket and the
   activity endpoint, a debugging aid that discards the cached state behind the request. With
