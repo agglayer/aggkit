@@ -298,3 +298,74 @@ X-API-Key = ""
 	require.NoError(t, cfg.BridgeServiceFinder.Validate())
 	require.Equal(t, "key-from-the-env", cfg.BridgeServiceFinder.BridgeHeaders[1]["x-api-key"])
 }
+
+func TestLoadFilesBridgeHeadersCaseCollision(t *testing.T) {
+	const valueA, valueB = "value-a-secret", "value-b-secret"
+	load := func(t *testing.T, contents ...string) (*Config, error) {
+		t.Helper()
+		files := make([]string, 0, len(contents))
+		for i, content := range contents {
+			file := filepath.Join(t.TempDir(), fmt.Sprintf("proxy-%d.toml", i))
+			require.NoError(t, os.WriteFile(file, []byte(content), 0600))
+			files = append(files, file)
+		}
+		return LoadFiles(files)
+	}
+	const urls = "[BridgeServiceFinder.BridgeURLs]\n1 = \"https://bridge.example.com/prefix\"\n"
+
+	testCases := []struct {
+		name    string
+		content string
+		wantErr string
+	}{
+		{
+			name: "same header twice in one table, different case",
+			content: urls + "[BridgeServiceFinder.BridgeHeaders.1]\n" +
+				"X-API-Key = \"" + valueA + "\"\nx-api-key = \"" + valueB + "\"\n",
+			wantErr: `network 1 sets HTTP header "X-Api-Key" 2 times (as X-API-Key, x-api-key)`,
+		},
+		{
+			name: "same header under two spellings of the table",
+			content: urls + "[BridgeServiceFinder.BridgeHeaders.1]\nX-API-Key = \"" + valueA + "\"\n" +
+				"[bridgeservicefinder.bridgeheaders.1]\nX-API-Key = \"" + valueB + "\"\n",
+			wantErr: `network 1 sets HTTP header "X-Api-Key" 2 times (as X-API-Key, X-API-Key)`,
+		},
+		{
+			name: "inline table",
+			content: urls + "[BridgeServiceFinder.BridgeHeaders]\n" +
+				"1 = { X-API-Key = \"" + valueA + "\", X-Api-Key = \"" + valueB + "\" }\n",
+			wantErr: `network 1 sets HTTP header "X-Api-Key" 2 times`,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := load(t, tc.content)
+			require.ErrorContains(t, err, tc.wantErr)
+			require.NotContains(t, err.Error(), valueA, "the error must not carry a header value")
+			require.NotContains(t, err.Error(), valueB, "the error must not carry a header value")
+		})
+	}
+
+	t.Run("the same header for two networks is not a collision", func(t *testing.T) {
+		cfg, err := load(t, urls+"2 = \"https://other.example.com\"\n"+
+			"[BridgeServiceFinder.BridgeHeaders.1]\nX-API-Key = \""+valueA+"\"\n"+
+			"[BridgeServiceFinder.BridgeHeaders.2]\nx-api-key = \""+valueB+"\"\n")
+		require.NoError(t, err)
+		require.Equal(t, valueA, cfg.BridgeServiceFinder.BridgeHeaders[1]["x-api-key"])
+		require.Equal(t, valueB, cfg.BridgeServiceFinder.BridgeHeaders[2]["x-api-key"])
+	})
+
+	t.Run("a later file overrides a header of an earlier one, whatever its case", func(t *testing.T) {
+		cfg, err := load(t,
+			urls+"[BridgeServiceFinder.BridgeHeaders.1]\nX-API-Key = \""+valueA+"\"\n",
+			"[BridgeServiceFinder.BridgeHeaders.1]\nx-api-key = \""+valueB+"\"\n")
+		require.NoError(t, err)
+		require.Equal(t, map[uint32]aggkitcommon.HTTPHeaders{1: {"x-api-key": valueB}},
+			cfg.BridgeServiceFinder.BridgeHeaders)
+	})
+
+	t.Run("a file that is not valid TOML is reported by the loader", func(t *testing.T) {
+		_, err := load(t, "[BridgeServiceFinder.BridgeHeaders.1\n")
+		require.ErrorContains(t, err, "error merging config file")
+	})
+}

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"sort"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/agglayer/aggkit/prometheus"
 	"github.com/agglayer/aggkit/proxy"
 	"github.com/mitchellh/mapstructure"
+	"github.com/pelletier/go-toml/v2"
 	"github.com/spf13/viper"
 	"github.com/urfave/cli/v2"
 )
@@ -136,6 +138,9 @@ func LoadFiles(configFiles []string) (*Config, error) {
 		if err != nil {
 			return nil, fmt.Errorf("error reading config file %s: %w", file, err)
 		}
+		if err := checkBridgeHeadersCollisions(content); err != nil {
+			return nil, fmt.Errorf("error in config file %s: %w", file, err)
+		}
 		if err := v.MergeConfig(bytes.NewBuffer(content)); err != nil {
 			return nil, fmt.Errorf("error merging config file %s: %w", file, err)
 		}
@@ -153,4 +158,64 @@ func LoadFiles(configFiles []string) (*Config, error) {
 		return nil, fmt.Errorf("error unmarshalling config: %w", err)
 	}
 	return cfg, nil
+}
+
+// checkBridgeHeadersCollisions rejects a config file that sets the same HTTP header of the same
+// network more than once under [BridgeServiceFinder.BridgeHeaders], spelled with a different case
+// (e.g. X-API-Key and x-api-key, or under two spellings of a table name). Header names are
+// case-insensitive, and so are the keys of the config: viper lower-cases them all when it reads the
+// file, which silently merges such entries and keeps one of the values at random. The check has to
+// read the file itself, before viper does. It only looks within one file: a later file (or an
+// environment variable) overriding a header of an earlier one is the intended way to provide it.
+// The error names the header, never a value. A file that is not valid TOML is left for viper to
+// report
+func checkBridgeHeadersCollisions(content []byte) error {
+	var root map[string]any
+	if err := toml.Unmarshal(content, &root); err != nil {
+		return nil //nolint:nilerr // viper reports the syntax error of the file
+	}
+
+	type header struct{ network, name string }
+	spellings := make(map[header][]string)
+	for _, finder := range tablesNamed(root, "BridgeServiceFinder") {
+		for _, bridgeHeaders := range tablesNamed(finder, "BridgeHeaders") {
+			for network, rawHeaders := range bridgeHeaders {
+				headers, ok := rawHeaders.(map[string]any)
+				if !ok {
+					continue
+				}
+				for name := range headers {
+					key := header{network: network, name: http.CanonicalHeaderKey(name)}
+					spellings[key] = append(spellings[key], name)
+				}
+			}
+		}
+	}
+
+	collisions := make([]string, 0)
+	for key, names := range spellings {
+		if len(names) > 1 {
+			sort.Strings(names)
+			collisions = append(collisions, fmt.Sprintf(
+				"BridgeServiceFinder.BridgeHeaders of network %s sets HTTP header %q %d times (as %s): "+
+					"header names are case-insensitive", key.network, key.name, len(names), strings.Join(names, ", ")))
+		}
+	}
+	if len(collisions) == 0 {
+		return nil
+	}
+	sort.Strings(collisions)
+	return fmt.Errorf("%s", strings.Join(collisions, "; "))
+}
+
+// tablesNamed returns the sub-tables of table whose key is name in any case: viper treats them
+// all as the same table
+func tablesNamed(table map[string]any, name string) []map[string]any {
+	var tables []map[string]any
+	for key, value := range table {
+		if sub, ok := value.(map[string]any); ok && strings.EqualFold(key, name) {
+			tables = append(tables, sub)
+		}
+	}
+	return tables
 }
