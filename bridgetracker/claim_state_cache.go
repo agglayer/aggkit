@@ -113,6 +113,10 @@ type claimStateEntry struct {
 	// result is only written if it started after the one already stored
 	checkedAt  time.Time
 	checkedSeq uint64
+	// invalidated is set by InvalidateBridge and cleared by the next stored result: while set,
+	// checkedSeq was advanced by the invalidation, not by a newer observation, so claimed is not
+	// newer than the answer of a call that started before it
+	invalidated bool
 	// fromAddress is the sender of the bridge, when the activity engine has told it
 	fromAddress common.Address
 	// inflight is the latest call started for this key that has not finished, nil if none
@@ -210,6 +214,7 @@ func (c *ClaimStateCache) InvalidateBridge(bridge *BridgeInfo) {
 		entry.inflight = nil
 		// every call started so far has seq <= c.seq: none of them can write any more
 		entry.checkedSeq = c.seq
+		entry.invalidated = true
 	}
 }
 
@@ -276,12 +281,16 @@ func (c *ClaimStateCache) run(
 		}
 		entry.known, entry.claimed = true, claimed
 		entry.checkedAt, entry.checkedSeq = started, seq
-	case entry.known:
-		// a call that started after this one has already stored its answer (or the entry was
-		// invalidated after this one started): this older one is discarded, and its callers get
-		// the stored value instead, so a stale answer never drives either engine (it would be
-		// neither notified nor corrected until the next cycle)
+		entry.invalidated = false
+	case entry.known && !entry.invalidated:
+		// a call that started after this one has already stored its answer: this older one is
+		// discarded, and its callers get the newer stored value instead, so a stale answer never
+		// drives either engine (it would be neither notified nor corrected until the next cycle)
 		claimed = entry.claimed
+	default:
+		// the entry was invalidated after this call started, and nothing newer has been stored:
+		// the answer is not written (it may predate the flush), but it is still the latest one
+		// known, so its callers get it rather than the value the invalidation kept
 	}
 	flight.claimed, flight.err = claimed, err
 	close(flight.done)

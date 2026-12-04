@@ -579,3 +579,44 @@ func TestClaimStateCacheInvalidateBlocksEarlierCalls(t *testing.T) {
 	f.next(t).reply <- claimStateReply{claimed: true} // a new on-chain call, not the pre-flush answer
 	require.True(t, <-readDone)
 }
+
+// TestClaimStateCacheInvalidateKeepsEarlierCallersAnswer pins that an invalidation is not itself a
+// newer observation: a call started before it and finishing after it, with nothing newer stored,
+// still gives its own answer to its callers (here false, while the invalidated entry kept true),
+// without writing it; the next tracker read still goes on-chain
+func TestClaimStateCacheInvalidateKeepsEarlierCallersAnswer(t *testing.T) {
+	f := newBlockingFetcher()
+	cache, clock := newTestClaimStateCache(f.fetch)
+	bridge := &BridgeInfo{NetworkID: testClaimKey.SourceNetwork, DestinationNetwork: testClaimKey.DestinationNetwork,
+		DepositCount: testClaimKey.DepositCount}
+
+	// known: claimed
+	go func() { _, _ = cache.CheckFresh(context.Background(), testClaimKey, testClaimFrom) }()
+	f.next(t).reply <- claimStateReply{claimed: true}
+	require.Eventually(t, func() bool {
+		cache.mu.Lock()
+		defer cache.mu.Unlock()
+		return cache.entries[testClaimKey].known
+	}, 5*time.Second, time.Millisecond)
+
+	// an activity call A starts, the bridge is invalidated, A's RPC answers false (a reorg)
+	*clock = clock.Add(time.Minute)
+	activityDone := make(chan bool, 1)
+	go func() {
+		claimed, _ := cache.CheckFresh(context.Background(), testClaimKey, testClaimFrom)
+		activityDone <- claimed
+	}()
+	a := f.next(t)
+	cache.InvalidateBridge(bridge)
+	a.reply <- claimStateReply{claimed: false}
+	require.False(t, <-activityDone, "A gets its own answer, not the value the invalidation kept")
+
+	// not written: the next tracker read goes on-chain
+	readDone := make(chan bool, 1)
+	go func() {
+		claimed, _ := cache.IsClaimed(context.Background(), testClaimKey)
+		readDone <- claimed
+	}()
+	f.next(t).reply <- claimStateReply{claimed: false}
+	require.False(t, <-readDone)
+}
