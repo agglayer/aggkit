@@ -79,6 +79,31 @@ initial resolution itself, failed terminally), or `finished` (claimed, and the c
 final: `claim_status` `claimed_finalized`). A bridge claimed with a claim that is not final yet is
 still `running`, with `claim_status` `claimed`.
 
+### Bridges already claimed: skipped steps
+
+The tracker advances step by step on what its own sources report, and some of them lag behind the
+chain: a bridge service that only indexes finalized blocks reports a GER injection (and the claim
+itself) well after a claimer working on the latest block has used it. So the tracker also asks the
+destination bridge contract directly, `isClaimed()`, the same call the activity endpoint uses, in
+two cases, for a current step before `Claimed`:
+
+- the step **failed** (a real error, new or recorded): asked every time the step is evaluated;
+- the step is only **pending** (its milestone has not happened yet for the tracker's sources):
+  asked once the step has been pending for 1 minute, then at most once per minute per bridge
+  (`domain.DefaultPendingClaimCheckAfter` / `domain.DefaultPendingClaimCheckInterval`, not
+  configurable). Not at `WaitingClaim`, which needs no extra call: `isClaimed()` is its own check.
+
+If the bridge is claimed, every step from the current one up to `WaitingClaim` gets `status`
+`"skipped"` (no `end_date`; the step that failed keeps its `error`, a step that was only pending
+has none) and `Claimed` becomes the current step. `Claimed` is never skipped: it completes when the
+destination's bridge service lists the claim (`GET /bridge/v1/claims`), and until then it is
+`inProgress` and `claim_status` stays `pending`. If the bridge is not claimed, or the call fails,
+nothing changes: a failed call is never recorded as an error of the pending step.
+
+Skipped steps were only inferred from the claim, so a claim removed by a reorg reopens them (see
+[Reorgs](#reorgs-re-evaluation-and-backward-transitions)); a reopened step has to be pending for
+1 minute again before the next check.
+
 ### Step dates
 
 Each step's `start_date`/`end_date` prefer a deterministic on-chain fact (the block the step's
@@ -148,6 +173,8 @@ at `readyToClaim`, one `injected-l1-info-leaf` and one `l1-info-tree-index` requ
 route, and only until they report it final: the injection on L1 → L2 and L2 → L2, the leaf itself
 on L2 → L1 (then none). Against a bridge service that never reports `block_finalized`, an L2 → L1
 tracking keeps making both requests on every tick until its claim is final;
+while a step before `WaitingClaim` has been pending for more than 1 minute, one `isClaimed()` call
+per minute at most (see [Bridges already claimed](#bridges-already-claimed-skipped-steps));
 once claimed, one `isClaimed()` call and one `GET /bridge/v1/claims` (the finality resolver costs
 no call when the bridge service reports `block_finalized`, otherwise one receipt once the claim's
 block is at or below the finalized head, which is fetched at most once every 5 s per network). A
