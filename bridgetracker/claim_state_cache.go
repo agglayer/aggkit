@@ -20,6 +20,10 @@ const (
 	claimStateEvictAfter = 30 * time.Minute
 	// claimStateSweepInterval is the minimum time between two sweeps of idle entries
 	claimStateSweepInterval = time.Minute
+	// DefaultClaimStateFetchTimeout bounds one on-chain isClaimed() call of the cache. The call
+	// runs under its own context, not the one of the caller that started it (several callers may
+	// share it, and each one stops waiting when its own context ends, see ClaimStateCache)
+	DefaultClaimStateFetchTimeout = 30 * time.Second
 	// claimStateChangesBuffer is the capacity of each subscriber's change channel. A change that
 	// does not fit is dropped: the subscriber's own regular cycle still picks it up
 	claimStateChangesBuffer = 256
@@ -86,6 +90,8 @@ type ClaimStateFetcher func(ctx context.Context, key ClaimStateKey) (bool, error
 type ClaimStateCache struct {
 	ttl   time.Duration
 	fetch ClaimStateFetcher
+	// fetchTimeout bounds each call of fetch (DefaultClaimStateFetchTimeout), injectable for tests
+	fetchTimeout time.Duration
 	// now is the clock, injectable for tests
 	now func() time.Time
 
@@ -135,10 +141,11 @@ func NewClaimStateCache(ttl time.Duration, fetch ClaimStateFetcher) *ClaimStateC
 		ttl = DefaultClaimStateTTL
 	}
 	return &ClaimStateCache{
-		ttl:     ttl,
-		fetch:   fetch,
-		now:     time.Now,
-		entries: make(map[ClaimStateKey]*claimStateEntry),
+		ttl:          ttl,
+		fetch:        fetch,
+		fetchTimeout: DefaultClaimStateFetchTimeout,
+		now:          time.Now,
+		entries:      make(map[ClaimStateKey]*claimStateEntry),
 	}
 }
 
@@ -157,10 +164,10 @@ func (c *ClaimStateCache) IsClaimed(ctx context.Context, key ClaimStateKey) (boo
 		c.mu.Unlock()
 		return waitClaimStateFlight(ctx, flight)
 	}
-	flight, seq := c.startLocked(entry)
+	flight := c.startLocked(key, entry, now, ClaimStateOriginTracker)
 	c.mu.Unlock()
 
-	return c.run(ctx, key, entry, flight, seq, now, ClaimStateOriginTracker)
+	return waitClaimStateFlight(ctx, flight)
 }
 
 // CheckFresh is the activity engine's read: it always makes its own on-chain call, whatever the
@@ -176,15 +183,17 @@ func (c *ClaimStateCache) CheckFresh(
 	if fromAddress != (common.Address{}) {
 		entry.fromAddress = fromAddress
 	}
-	flight, seq := c.startLocked(entry)
+	flight := c.startLocked(key, entry, now, ClaimStateOriginActivity)
 	c.mu.Unlock()
 
-	return c.run(ctx, key, entry, flight, seq, now, ClaimStateOriginActivity)
+	return waitClaimStateFlight(ctx, flight)
 }
 
 // InvalidateBridge forgets how fresh the known claim state of bridge is, so the next tracker read
 // asks on-chain again instead of reusing it within the TTL, and does not join a call that started
-// before. The value itself is kept, so the next check still notifies a change. Used by the tracker
+// before. A call that started before is not allowed to write its result any more either (it would
+// bring back a pre-flush value and timestamp). The value itself is kept, so the next check still
+// notifies a change. Used by the tracker
 // endpoints' flush_cache (developer mode), which must force a fresh isClaimed() check
 func (c *ClaimStateCache) InvalidateBridge(bridge *BridgeInfo) {
 	if bridge == nil {
@@ -199,6 +208,8 @@ func (c *ClaimStateCache) InvalidateBridge(bridge *BridgeInfo) {
 	if entry, ok := c.entries[key]; ok {
 		entry.checkedAt = time.Time{}
 		entry.inflight = nil
+		// every call started so far has seq <= c.seq: none of them can write any more
+		entry.checkedSeq = c.seq
 	}
 }
 
@@ -223,22 +234,30 @@ func (c *ClaimStateCache) entryLocked(key ClaimStateKey, now time.Time) *claimSt
 	return entry
 }
 
-// startLocked registers a new call for entry as its latest in-flight one. c.mu must be held
-func (c *ClaimStateCache) startLocked(entry *claimStateEntry) (*claimStateFlight, uint64) {
+// startLocked starts a new call for key as entry's latest in-flight one and returns it. The call
+// runs in its own goroutine under its own context, bounded by fetchTimeout: it is shared by every
+// caller that joins it, so no caller's context (cancelled when its own work ends) may cut it short
+// for the others. c.mu must be held
+func (c *ClaimStateCache) startLocked(
+	key ClaimStateKey, entry *claimStateEntry, started time.Time, origin ClaimStateOrigin,
+) *claimStateFlight {
 	c.seq++
 	flight := &claimStateFlight{done: make(chan struct{})}
 	entry.inflight = flight
 	entry.running++
-	return flight, c.seq
+	go c.run(key, entry, flight, c.seq, started, origin)
+	return flight
 }
 
 // run makes the call of flight, writes its result if no newer one is stored and notifies a
 // change. started/seq are when and in which order the call started
 func (c *ClaimStateCache) run(
-	ctx context.Context, key ClaimStateKey, entry *claimStateEntry, flight *claimStateFlight,
+	key ClaimStateKey, entry *claimStateEntry, flight *claimStateFlight,
 	seq uint64, started time.Time, origin ClaimStateOrigin,
-) (bool, error) {
+) {
+	ctx, cancel := context.WithTimeout(context.Background(), c.fetchTimeout)
 	claimed, err := c.fetch(ctx, key)
+	cancel()
 
 	var change *ClaimStateChange
 	c.mu.Lock()
@@ -257,10 +276,11 @@ func (c *ClaimStateCache) run(
 		}
 		entry.known, entry.claimed = true, claimed
 		entry.checkedAt, entry.checkedSeq = started, seq
-	default:
-		// a call that started after this one has already stored its answer: this older one is
-		// discarded, and its callers get the newer stored value instead, so a stale answer never
-		// drives either engine (it would be neither notified nor corrected until the next cycle)
+	case entry.known:
+		// a call that started after this one has already stored its answer (or the entry was
+		// invalidated after this one started): this older one is discarded, and its callers get
+		// the stored value instead, so a stale answer never drives either engine (it would be
+		// neither notified nor corrected until the next cycle)
 		claimed = entry.claimed
 	}
 	flight.claimed, flight.err = claimed, err
@@ -270,7 +290,6 @@ func (c *ClaimStateCache) run(
 	if change != nil {
 		c.notify(*change)
 	}
-	return claimed, err
 }
 
 // notify sends change, without blocking, to every subscriber of another origin

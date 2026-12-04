@@ -480,3 +480,102 @@ func TestClaimStateCacheInvalidateBridge(t *testing.T) {
 	require.Equal(t, int32(2), f.calls.Load(), "invalidated: asked on-chain within the TTL")
 	require.True(t, requireChange(t, activityChanges).Claimed)
 }
+
+// TestClaimStateCacheInitiatorContextDoesNotCancelJoiners pins that the shared call does not run
+// under the context of the caller that started it: that caller's context ending stops only its
+// own wait, and a caller that joined the call still gets the result
+func TestClaimStateCacheInitiatorContextDoesNotCancelJoiners(t *testing.T) {
+	f := newBlockingFetcher()
+	cache, _ := newTestClaimStateCache(f.fetch)
+
+	initiatorCtx, cancelInitiator := context.WithCancel(context.Background())
+	initiatorErr := make(chan error, 1)
+	go func() {
+		_, err := cache.IsClaimed(initiatorCtx, testClaimKey)
+		initiatorErr <- err
+	}()
+	call := f.next(t)
+
+	joinerDone := make(chan claimStateReply, 1)
+	go func() {
+		claimed, err := cache.IsClaimed(context.Background(), testClaimKey)
+		joinerDone <- claimStateReply{claimed: claimed, err: err}
+	}()
+	f.requireNoCall(t) // joined the initiator's call
+
+	cancelInitiator()
+	require.ErrorIs(t, <-initiatorErr, context.Canceled, "the initiator stops waiting on its own context")
+	call.reply <- claimStateReply{claimed: true}
+	joined := <-joinerDone
+	require.NoError(t, joined.err, "the initiator's cancellation never reaches a joined caller")
+	require.True(t, joined.claimed)
+
+	// a joined caller whose own context ends gets its own error, the others are unaffected
+	f2 := newBlockingFetcher()
+	cache2, _ := newTestClaimStateCache(f2.fetch)
+	first := make(chan claimStateReply, 1)
+	go func() {
+		claimed, err := cache2.IsClaimed(context.Background(), testClaimKey)
+		first <- claimStateReply{claimed: claimed, err: err}
+	}()
+	call2 := f2.next(t)
+	shortCtx, cancelShort := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancelShort()
+	_, err := cache2.IsClaimed(shortCtx, testClaimKey)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	call2.reply <- claimStateReply{claimed: true}
+	got := <-first
+	require.NoError(t, got.err)
+	require.True(t, got.claimed)
+}
+
+// TestClaimStateCacheFetchHasItsOwnTimeout pins that a hanging on-chain call is bounded by the
+// cache's own fetch timeout, not by whoever started it
+func TestClaimStateCacheFetchHasItsOwnTimeout(t *testing.T) {
+	f := newBlockingFetcher()
+	cache, _ := newTestClaimStateCache(f.fetch)
+	cache.fetchTimeout = 20 * time.Millisecond
+
+	_, err := cache.IsClaimed(context.Background(), testClaimKey)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	f.next(t) // the call was made and never answered
+}
+
+// TestClaimStateCacheInvalidateBlocksEarlierCalls pins that a call started before
+// InvalidateBridge and finishing after it cannot repopulate the entry: the next tracker read
+// still goes on-chain
+func TestClaimStateCacheInvalidateBlocksEarlierCalls(t *testing.T) {
+	f := newBlockingFetcher()
+	cache, clock := newTestClaimStateCache(f.fetch)
+	bridge := &BridgeInfo{NetworkID: testClaimKey.SourceNetwork, DestinationNetwork: testClaimKey.DestinationNetwork,
+		DepositCount: testClaimKey.DepositCount}
+
+	// known: unclaimed
+	go func() { _, _ = cache.CheckFresh(context.Background(), testClaimKey, testClaimFrom) }()
+	f.next(t).reply <- claimStateReply{claimed: false}
+	require.Eventually(t, func() bool {
+		cache.mu.Lock()
+		defer cache.mu.Unlock()
+		return cache.entries[testClaimKey].known
+	}, 5*time.Second, time.Millisecond)
+
+	// a call starts before the flush and finishes after it
+	*clock = clock.Add(time.Minute)
+	preFlushDone := make(chan struct{})
+	go func() {
+		defer close(preFlushDone)
+		_, _ = cache.IsClaimed(context.Background(), testClaimKey)
+	}()
+	preFlush := f.next(t)
+	cache.InvalidateBridge(bridge)
+	preFlush.reply <- claimStateReply{claimed: false}
+	<-preFlushDone
+
+	readDone := make(chan bool, 1)
+	go func() {
+		claimed, _ := cache.IsClaimed(context.Background(), testClaimKey)
+		readDone <- claimed
+	}()
+	f.next(t).reply <- claimStateReply{claimed: true} // a new on-chain call, not the pre-flush answer
+	require.True(t, <-readDone)
+}
