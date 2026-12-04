@@ -1,0 +1,358 @@
+#!/usr/bin/env bash
+# Audits the repository and organization settings that gate releases.
+# Read-only: only GET calls are made through the GitHub CLI.
+# Branch rules are read from rulesets only; classic branch protection is not checked.
+#
+# Usage: check_release_settings.sh [--repo owner/name] [--components list] [--json]
+#   --repo        repository to check (same as the REPO variable)
+#   --components  comma separated list of what to check, the same option and values
+#                 as apply_release_settings.sh; only `legacy` (environment `release`,
+#                 tags `v*`) and `sdk` (the npm environment `release-sdk`: reviewed by
+#                 the npm approvers team, at most six reviewers, deploys from tags
+#                 `sdk/v*` and the default branch) are supported yet. Default: legacy
+# Env:   REPO (agglayer/aggkit), ORG (owner of REPO), APPROVERS_TEAM
+#        (release-approvers), RELEASE_TEAM (release-manager), ENVIRONMENT (release),
+#        NPM_APPROVERS_TEAM (npm-publish-approvers), NPM_ENVIRONMENT (release-sdk),
+#        IMAGE_VARIABLE (RELEASE_IMAGE_AGGKIT, the repository variable that names the
+#        production image of the legacy environment)
+# For `legacy` it also checks the release target: the repository variables that
+# name the Google Artifact Registry image and the workload identity (the same
+# fail-closed check as the release workflow), and that the release environment
+# holds no secrets and no variables of its own. Images are published with GitHub
+# OIDC, so no registry credential must exist.
+# Besides the controls of the components, it checks that immutable releases are
+# enabled: releases start the release workflows.
+# Output: one line per control: PASS|FAIL|MANUAL <control>: <detail>
+# Exit:   1 when any control FAILs, otherwise 0.
+set -uo pipefail
+
+REPO="${REPO:-agglayer/aggkit}"
+APPROVERS_TEAM="${APPROVERS_TEAM:-release-approvers}"
+RELEASE_TEAM="${RELEASE_TEAM:-release-manager}"
+ENVIRONMENT="${ENVIRONMENT:-release}"
+NPM_APPROVERS_TEAM="${NPM_APPROVERS_TEAM:-npm-publish-approvers}"
+NPM_ENVIRONMENT="${NPM_ENVIRONMENT:-release-sdk}"
+MAX_ENV_REVIEWERS=6
+IMAGE_VARIABLE="${IMAGE_VARIABLE:-RELEASE_IMAGE_AGGKIT}"
+TARGET_CHECK="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/check_release_target.sh"
+TAG_PATTERN='v*'
+
+JSON=0
+COMPONENTS=legacy
+usage() { echo "usage: $0 [--repo owner/name] [--components legacy,sdk] [--json]" >&2; exit 2; }
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --json) JSON=1; shift ;;
+    --repo) [ $# -ge 2 ] || usage; REPO="$2"; shift 2 ;;
+    --repo=*) REPO="${1#--repo=}"; shift ;;
+    --components) [ $# -ge 2 ] || usage; COMPONENTS="$2"; shift 2 ;;
+    --components=*) COMPONENTS="${1#--components=}"; shift ;;
+    *) usage ;;
+  esac
+done
+ORG="${ORG:-${REPO%%/*}}"
+CHECK_LEGACY=0
+CHECK_NPM=0
+IFS=',' read -r -a _requested <<<"$COMPONENTS"
+for c in "${_requested[@]}"; do
+  case "${c// /}" in
+    legacy) CHECK_LEGACY=1 ;;
+    sdk) CHECK_NPM=1 ;;
+    *) echo "unsupported --components '$COMPONENTS': only legacy and sdk are checked yet" >&2; exit 2 ;;
+  esac
+done
+[ "$CHECK_LEGACY$CHECK_NPM" != 00 ] || { echo "--components needs at least one value" >&2; exit 2; }
+
+for tool in gh jq; do
+  command -v "$tool" >/dev/null 2>&1 || { echo "missing required tool: $tool" >&2; exit 2; }
+done
+
+RESULTS=()
+FAILED=0
+
+report() { # status control detail
+  RESULTS+=("$(jq -cn --arg s "$1" --arg c "$2" --arg d "$3" '{status:$s,control:$c,detail:$d}')")
+  [ "$1" = FAIL ] && FAILED=1
+  [ "$JSON" -eq 1 ] || printf '%s %s: %s\n' "$1" "$2" "$3"
+}
+
+# api PATH: on success stores the body in API_BODY. On failure sets API_STATUS
+# to the HTTP status (or "error") and returns 1. Never call it in a subshell.
+API_STATUS=""
+API_BODY=""
+# api PATH [paginate]: with a second argument the endpoint is a JSON array that
+# is fetched page by page and merged into one array.
+api() {
+  local err raw
+  err="$(mktemp)"
+  API_BODY=""
+  if raw="$(gh api ${2:+--paginate} "$1" 2>"$err")"; then
+    if [ -n "${2:-}" ]; then
+      raw="$(jq -s 'add // []' <<<"$raw")" || { rm -f "$err"; API_STATUS=error; return 1; }
+    fi
+    API_BODY="$raw"
+    rm -f "$err"; API_STATUS=200; return 0
+  fi
+  API_STATUS="$(grep -o 'HTTP [0-9]*' "$err" | head -n1 | cut -d' ' -f2)"
+  API_STATUS="${API_STATUS:-error}"
+  rm -f "$err"
+  return 1
+}
+
+# ruleset_detail ID SOURCE_TYPE ORG: the detail of a ruleset that applies to REPO,
+# stored in API_BODY. The repository endpoint serves rulesets inherited from the
+# organization to anyone with read access; the organization endpoint needs more
+# rights and is only the fallback.
+ruleset_detail() {
+  api "repos/$REPO/rulesets/$1" && return 0
+  [ "$2" = Organization ] || return 1
+  api "orgs/$3/rulesets/$1"
+}
+
+# --- 4 (done first: the tag ruleset check needs the release team id) -------
+TEAM_ID=""
+check_teams() {
+  local slug body missing=""
+  local slugs=("$RELEASE_TEAM" "$APPROVERS_TEAM")
+  [ "$CHECK_NPM" -eq 0 ] || slugs+=("$NPM_APPROVERS_TEAM")
+  for slug in "${slugs[@]}"; do
+    if api "orgs/$ORG/teams/$slug"; then body="$API_BODY"
+      [ "$slug" = "$RELEASE_TEAM" ] && TEAM_ID="$(jq -r '.id' <<<"$body")"
+    elif [ "$API_STATUS" = 404 ] || [ "$API_STATUS" = 403 ]; then
+      missing="$missing $slug($API_STATUS)"
+    else
+      missing="$missing $slug(error)"
+    fi
+  done
+  if [ -z "$missing" ]; then
+    report PASS teams "${slugs[*]} exist in $ORG"
+  else
+    report MANUAL teams "could not read:$missing; the API answers 404 for a missing team and also for a team the token cannot see, so grant the token org read (read:org) or check https://github.com/orgs/$ORG/teams"
+  fi
+}
+
+# --- 1 ---------------------------------------------------------------------
+check_tag_ruleset() {
+  local list ids id summary src detail found=0 best="" ok
+  if ! api "repos/$REPO/rulesets?targets=tag&includes_parents=true" paginate; then
+    report MANUAL tag-ruleset "cannot read rulesets (HTTP $API_STATUS); check https://github.com/$REPO/settings/rules"
+    return
+  fi
+  list="$API_BODY"
+  ids="$(jq -r '.[] | "\(.id)\t\(.source_type // "Repository")\t\(.source // "")"' <<<"$list")"
+  while IFS=$'\t' read -r id summary src; do
+    [ -n "$id" ] || continue
+    ruleset_detail "$id" "$summary" "${src:-$ORG}" || continue
+    detail="$API_BODY"
+    ok="$(jq -r --arg pat "refs/tags/$TAG_PATTERN" '
+      def covers: ((.conditions.ref_name.include // []) | any(. == $pat or . == "~ALL" or . == "refs/tags/**" or . == "refs/tags/*"))
+                  and (((.conditions.ref_name.exclude // []) | any(. == $pat)) | not);
+      ([.rules[].type] ) as $t
+      | if (.enforcement == "active") and covers
+           and ($t | index("creation")) and ($t | index("update"))
+           and ($t | index("deletion")) and ($t | index("non_fast_forward"))
+        then "yes" else "no" end' <<<"$detail")"
+    if [ "$ok" = yes ]; then found=1; best="$detail"; break; fi
+  done <<<"$ids"
+  if [ "$found" -eq 0 ]; then
+    report FAIL tag-ruleset "no active tag ruleset covers refs/tags/$TAG_PATTERN with creation, update, deletion and non_fast_forward rules"
+    return
+  fi
+  # Organization admins may bypass the tag ruleset on purpose: that use is
+  # recorded in the organization audit log. Any other actor is a failure.
+  local name actors bad
+  name="$(jq -r '.name' <<<"$best")"
+  actors="$(jq -r '[.bypass_actors[]? | "\(.actor_type)#\(.actor_id // "-")(\(.bypass_mode // "always"))"] | if length == 0 then "none" else join(", ") end' <<<"$best")"
+  if [ -z "$TEAM_ID" ]; then
+    report MANUAL tag-ruleset "ruleset '$name' has the required rules; bypass actors: $actors; the id of team $RELEASE_TEAM is not readable, so verify the bypass list by hand"
+    return
+  fi
+  bad="$(jq -r --argjson tid "$TEAM_ID" '[.bypass_actors[]? | select((.actor_type == "Team" and .actor_id == $tid) or .actor_type == "OrganizationAdmin" | not) | "\(.actor_type)#\(.actor_id // "-")"] | join(", ")' <<<"$best")"
+  if ! jq -e --argjson tid "$TEAM_ID" 'any(.bypass_actors[]?; .actor_type == "Team" and .actor_id == $tid)' <<<"$best" >/dev/null; then
+    report FAIL tag-ruleset "ruleset '$name' bypass actors: $actors; $RELEASE_TEAM is not among them"
+  elif [ -n "$bad" ]; then
+    report FAIL tag-ruleset "ruleset '$name' bypass is broader than $RELEASE_TEAM and org admins: $bad (all: $actors)"
+  else
+    report PASS tag-ruleset "ruleset '$name' is active on refs/tags/$TAG_PATTERN with creation, update, deletion, non_fast_forward; bypass actors: $actors"
+  fi
+}
+
+# --- 2 ---------------------------------------------------------------------
+# check_environment CONTROL ENVIRONMENT REVIEWER_TEAM TAG_PATTERN [default-branch]
+# The environment must be reviewed by the team, prevent self review, not let
+# administrators bypass, and deploy only from the tag pattern (plus the default
+# branch when asked for).
+check_environment() {
+  local control="$1" env_name="$2" team="$3" pattern="$4" with_branch="${5:-}" env pols problems="" want_branch="" where
+  if ! api "repos/$REPO/environments/$env_name"; then
+    report FAIL "$control" "environment $env_name not readable (HTTP $API_STATUS)"
+    return
+  fi
+  env="$API_BODY"
+  jq -e --arg t "$team" 'any(.protection_rules[]?; .type == "required_reviewers" and any(.reviewers[]?; .type == "Team" and (.reviewer.slug == $t or .reviewer.name == $t)))' <<<"$env" >/dev/null \
+    || problems="$problems required reviewers do not include team $team;"
+  jq -e --argjson max "$MAX_ENV_REVIEWERS" '([.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[]?] | length) <= $max' <<<"$env" >/dev/null \
+    || problems="$problems more than $MAX_ENV_REVIEWERS required reviewers;"
+  jq -e 'any(.protection_rules[]?; .type == "required_reviewers" and .prevent_self_review == true)' <<<"$env" >/dev/null \
+    || problems="$problems prevent_self_review is not enabled;"
+  jq -e '.can_admins_bypass == false' <<<"$env" >/dev/null \
+    || problems="$problems administrators can bypass the environment protection rules (can_admins_bypass is not false);"
+  if [ -n "$with_branch" ]; then
+    if api "repos/$REPO"; then want_branch="$(jq -r '.default_branch' <<<"$API_BODY")"; else want_branch=develop; fi
+  fi
+  if jq -e '.deployment_branch_policy.custom_branch_policies == true' <<<"$env" >/dev/null; then
+    if api "repos/$REPO/environments/$env_name/deployment-branch-policies"; then pols="$API_BODY"
+      jq -e --arg p "$pattern" --arg b "$want_branch" '(.branch_policies | length) > 0
+        and all(.branch_policies[]; (.type == "tag" and .name == $p) or ($b != "" and .type == "branch" and .name == $b))' <<<"$pols" >/dev/null \
+        || problems="$problems deployment policies are not restricted to tags $pattern${want_branch:+ and branch $want_branch} ($(jq -r '[.branch_policies[]? | "\(.type):\(.name)"] | join(",")' <<<"$pols"));"
+    else
+      problems="$problems cannot read deployment policies (HTTP $API_STATUS);"
+    fi
+  else
+    problems="$problems no custom deployment policy;"
+  fi
+  where="tags $pattern${want_branch:+ and branch $want_branch}"
+  if [ -z "$problems" ]; then
+    report PASS "$control" "$env_name requires $team, prevents self review, admins cannot bypass, deploys only from $where"
+  else
+    report FAIL "$control" "$env_name:${problems%;}"
+  fi
+}
+
+# The images are published with GitHub OIDC and Workload Identity Federation,
+# so the release environment needs no credential, and its variables would
+# shadow the repository variables that name the release target. Secret values
+# are never readable; only the names are.
+check_environment_credentials() {
+  local secrets variables found=""
+  if ! api "repos/$REPO/environments/$ENVIRONMENT/secrets"; then
+    report MANUAL environment-credentials "cannot read the secrets of environment $ENVIRONMENT (HTTP $API_STATUS); check https://github.com/$REPO/settings/environments that it has no secrets and no variables"
+    return
+  fi
+  secrets="$(jq -r '[.secrets[]?.name] | join(", ")' <<<"$API_BODY")"
+  if ! api "repos/$REPO/environments/$ENVIRONMENT/variables"; then
+    report MANUAL environment-credentials "cannot read the variables of environment $ENVIRONMENT (HTTP $API_STATUS); check https://github.com/$REPO/settings/environments that it has no secrets and no variables"
+    return
+  fi
+  variables="$(jq -r '[.variables[]?.name] | join(", ")' <<<"$API_BODY")"
+  [ -z "$secrets" ] || found="$found secrets: $secrets;"
+  [ -z "$variables" ] || found="$found variables: $variables;"
+  if [ -z "$found" ]; then
+    report PASS environment-credentials "environment $ENVIRONMENT has no secrets and no variables; the publish job authenticates with OIDC and reads the repository variables"
+  else
+    report FAIL environment-credentials "environment $ENVIRONMENT must have no secrets and no variables (the publish job needs no credential, and environment variables would shadow the repository variables):${found%;}"
+  fi
+}
+
+# The release target is named only by repository variables. Their values go
+# through the same check as the release workflow runs before publishing, so a
+# missing variable, a registry that is not the project's own Artifact Registry
+# or a service account of another project fails here too.
+check_release_target() {
+  local name value out rc
+  local -A vars=()
+  for name in RELEASE_GCP_PROJECT_ID RELEASE_GCP_LOCATION RELEASE_GCP_WORKLOAD_IDENTITY_PROVIDER RELEASE_GCP_SERVICE_ACCOUNT "$IMAGE_VARIABLE"; do
+    if api "repos/$REPO/actions/variables/$name"; then
+      value="$(jq -r '.value // ""' <<<"$API_BODY")"
+    elif [ "$API_STATUS" = 404 ]; then
+      value=""
+    else
+      report MANUAL release-target "cannot read the repository variable $name (HTTP $API_STATUS); check https://github.com/$REPO/settings/variables/actions"
+      return
+    fi
+    vars[$name]="$value"
+  done
+  out="$(env -i PATH="$PATH" IMAGE_VARIABLE="$IMAGE_VARIABLE" \
+    RELEASE_GCP_PROJECT_ID="${vars[RELEASE_GCP_PROJECT_ID]}" \
+    RELEASE_GCP_LOCATION="${vars[RELEASE_GCP_LOCATION]}" \
+    RELEASE_GCP_WORKLOAD_IDENTITY_PROVIDER="${vars[RELEASE_GCP_WORKLOAD_IDENTITY_PROVIDER]}" \
+    RELEASE_GCP_SERVICE_ACCOUNT="${vars[RELEASE_GCP_SERVICE_ACCOUNT]}" \
+    RELEASE_IMAGE="${vars[$IMAGE_VARIABLE]}" \
+    "$TARGET_CHECK" 2>&1)"
+  rc=$?
+  if [ "$rc" -eq 0 ]; then
+    report PASS release-target "the repository variables name the release image $out and its workload identity; publication is limited to it"
+  else
+    out="${out//::error::/}"
+    report FAIL release-target "${out//$'\n'/; }"
+  fi
+}
+
+# --- 3 ---------------------------------------------------------------------
+# Only rulesets are inspected (rules/branches returns ruleset rules); classic
+# branch protection is not read and is reported as missing rules.
+check_branch_rules() {
+  local branch rules refs problems rid rsrc rbody bypass hidden branches=()
+  if api "repos/$REPO/git/matching-refs/heads/release/" paginate; then refs="$API_BODY"
+    while IFS= read -r branch; do
+      [ -n "$branch" ] && branches+=("$branch")
+    done < <(jq -r '.[].ref | sub("^refs/heads/"; "")' <<<"$refs" | sort -V)
+  fi
+  [ "${#branches[@]}" -gt 0 ] || report MANUAL branch-rules "no release/* branch found to check"
+  for branch in develop "${branches[@]}"; do
+    if ! api "repos/$REPO/rules/branches/$branch" paginate; then
+      report MANUAL "branch-rules[$branch]" "cannot read effective rules (HTTP $API_STATUS)"
+      continue
+    fi
+    rules="$API_BODY"
+    problems=""
+    hidden=""
+    jq -e 'any(.[]; .type == "pull_request" and (.parameters.required_approving_review_count // 0) >= 1)' <<<"$rules" >/dev/null \
+      || problems="$problems pull_request with at least 1 approval missing (found $(jq -r '[.[] | select(.type == "pull_request") | .parameters.required_approving_review_count] | if length == 0 then "no pull_request rule" else join(",") end' <<<"$rules"));"
+    jq -e 'any(.[]; .type == "deletion")' <<<"$rules" >/dev/null || problems="$problems deletion not forbidden;"
+    jq -e 'any(.[]; .type == "non_fast_forward")' <<<"$rules" >/dev/null || problems="$problems force push not forbidden;"
+    # Bypass actors of every ruleset that contributes a rule to this branch.
+    while IFS=$'\t' read -r rid rsrc; do
+      [ -n "$rid" ] || continue
+      ruleset_detail "$rid" "$rsrc" "$ORG" || { problems="$problems cannot read bypass actors of ruleset $rid (HTTP $API_STATUS);"; continue; }
+      rbody="$API_BODY"
+      if jq -e '.bypass_actors == null' <<<"$rbody" >/dev/null; then
+        hidden="$hidden '$(jq -r '.name' <<<"$rbody")'"
+        continue
+      fi
+      bypass="$(jq -r '[.bypass_actors[]? | "\(.actor_type)#\(.actor_id // "-")"] | join(", ")' <<<"$rbody")"
+      [ -z "$bypass" ] || problems="$problems ruleset '$(jq -r '.name' <<<"$rbody")' has bypass actors: $bypass;"
+    done < <(jq -r '[.[] | select(.ruleset_id != null) | "\(.ruleset_id)\t\(.ruleset_source_type // "Repository")"] | unique | .[]' <<<"$rules")
+    if [ -z "$problems" ] && [ -n "$hidden" ]; then
+      report MANUAL "branch-rules[$branch]" "pull_request with at least 1 approval, deletion and force push forbidden; the bypass actors of the organization ruleset$hidden are not visible with this token (they need organization admin), so confirm that list is empty at https://github.com/organizations/$ORG/settings/rules"
+    elif [ -z "$problems" ]; then
+      report PASS "branch-rules[$branch]" "pull_request with at least 1 approval, deletion and force push forbidden, no bypass actors"
+    else
+      problems="${problems# }"; report FAIL "branch-rules[$branch]" "${problems%;}"
+    fi
+  done
+}
+
+# Releases start the release workflows, so a published release must stay as it
+# was published. 404 is what the API answers when the setting is off.
+check_immutable_releases() {
+  if api "repos/$REPO/immutable-releases"; then
+    if [ "$(jq -r '.enabled' <<<"$API_BODY")" = true ]; then
+      report PASS immutable-releases "immutable releases are enabled on $REPO"
+    else
+      report FAIL immutable-releases "immutable releases are not enabled on $REPO (Settings -> General -> Releases, or: gh api -X PUT repos/$REPO/immutable-releases)"
+    fi
+  elif [ "$API_STATUS" = 404 ]; then
+    report FAIL immutable-releases "immutable releases are not enabled on $REPO (Settings -> General -> Releases, or: gh api -X PUT repos/$REPO/immutable-releases)"
+  else
+    report MANUAL immutable-releases "cannot read the setting (HTTP $API_STATUS); check https://github.com/$REPO/settings that immutable releases are enabled"
+  fi
+}
+
+check_teams
+check_tag_ruleset
+if [ "$CHECK_LEGACY" -eq 1 ]; then
+  check_environment environment "$ENVIRONMENT" "$APPROVERS_TEAM" "$TAG_PATTERN"
+  check_environment_credentials
+  check_release_target
+fi
+if [ "$CHECK_NPM" -eq 1 ]; then
+  check_environment environment-npm "$NPM_ENVIRONMENT" "$NPM_APPROVERS_TEAM" 'sdk/v*' default-branch
+fi
+check_branch_rules
+check_immutable_releases
+
+if [ "$JSON" -eq 1 ]; then
+  printf '%s\n' "${RESULTS[@]}" | jq -s '.'
+fi
+exit "$FAILED"
