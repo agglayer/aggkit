@@ -15,14 +15,17 @@ import (
 // inheritPendingBridges gives the run a claimer starts with, when it comes from the archive layout without
 // step-pending-l2-bridges.json (a delta run never has one), the pending pre-certificate bridges follow mode
 // would hold had it started on the last earlier run of the same source that has the file and followed up to
-// this one: that run's list, filtered by carryPending through every run after it (each of their
-// certificates may cover some of them), this one included. /health says where the list comes from
-// (RunInfo.PendingBridgesFromHeight), as in follow mode.
+// this one: that run's list, filtered once by carryPending against this run. /health says where the list
+// comes from (RunInfo.PendingBridgesFromHeight), as in follow mode.
 //
-// It walks back one height at a time reading only manifests; it then downloads the pending bridges of the
-// run found and, of every run in between, the certificate and local exit tree carryPending needs, into a
-// temporary directory of cfg.RunDataDir removed on return. No earlier run with the file (the walk stops at
-// the first height not archived, or at height 0) leaves the run without pending bridges, as before.
+// One carryPending is enough: every run of a source serves the full certificate, so its first deposit count
+// (certificateFirstDepositCount: leaf count minus the certificate's exits) is the same at every height, and
+// filtering through each run in between gives the same list.
+//
+// It walks back one height at a time reading only manifests, then downloads only the pending bridges of the
+// run found, into a temporary directory of cfg.RunDataDir removed on return. No earlier run with the file
+// (the walk stops at the first height not archived, or at height 0) leaves the run without pending bridges,
+// as before.
 func inheritPendingBridges(
 	ctx context.Context, cfg *Config, run *servedRun, open archiveOpener, logger *log.Logger,
 ) error {
@@ -68,12 +71,6 @@ func inheritPendingBridges(
 		return err
 	}
 	loaded := len(pending)
-	for h := from + 1; h < ref.Height && len(pending) > 0; h++ {
-		if pending, err = carryThroughArchivedRun(ctx, store, ref.Base.Run(ref.NetworkID, h), tmp, pending,
-			logger); err != nil {
-			return fmt.Errorf("pending bridges of the run of height %d through the run of height %d: %w", from, h, err)
-		}
-	}
 	if len(pending) > 0 {
 		if pending, err = carryPending(pending, run.claimer); err != nil {
 			return err
@@ -81,7 +78,7 @@ func inheritPendingBridges(
 	}
 	if len(pending) == 0 {
 		logger.Infof("the %d pending pre-certificate bridges of the run of height %d are all covered by the "+
-			"certificates after it: serving none", loaded, from)
+			"certificate of the run served: serving none", loaded, from)
 		return nil
 	}
 	run.claimer.WithPendingBridges(pending)
@@ -89,7 +86,7 @@ func inheritPendingBridges(
 		run.info.PendingBridgesFromHeight = &from
 	}
 	logger.Infof("the run of height %d has no %s: serving %d of the %d pending pre-certificate bridges of the "+
-		"run of height %d (the others are covered by the certificates in between)",
+		"run of height %d (the others are covered by the certificate of the run served)",
 		ref.Height, exitcertificate.FileStepPendingBridges, len(pending), loaded, from)
 	return nil
 }
@@ -136,39 +133,4 @@ func downloadPendingBridges(
 		return nil, fmt.Errorf("download the pending bridges of %s: %w", loc, err)
 	}
 	return LoadPendingBridges(filepath.Join(dir, exitcertificate.FileStepPendingBridges))
-}
-
-// carryThroughArchivedRun applies carryPending to pending for the run archived at loc, as follow mode does
-// when it switches to it: it downloads the run (certificate and local exit tree) into tmp, and removes it.
-func carryThroughArchivedRun(
-	ctx context.Context, store runarchive.ObjectStore, loc runarchive.Location, tmp string,
-	pending []exitcertificate.PendingBridge, logger *log.Logger,
-) ([]exitcertificate.PendingBridge, error) {
-	files, err := fetchRun(ctx, store, loc, tmp, logger)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		if err := os.RemoveAll(files.Dir); err != nil {
-			logger.Warnf("remove %s: %v", files.Dir, err)
-		}
-	}()
-	if files.PendingBridges != "" {
-		// lastRunWithPendingBridges stops at the last run with the file: none in between has it.
-		return nil, fmt.Errorf("%s has %s", loc, exitcertificate.FileStepPendingBridges)
-	}
-	cert, err := LoadCertificate(files.Certificate)
-	if err != nil {
-		return nil, err
-	}
-	tree, err := OpenLocalExitTree(ctx, files.LocalExitTreeDB, logger)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		if err := tree.Close(); err != nil {
-			logger.Warnf("closing local exit tree: %v", err)
-		}
-	}()
-	return carryPending(pending, &Claimer{cert: cert, localTree: tree})
 }
