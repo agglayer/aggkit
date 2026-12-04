@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/agglayer/aggkit/config/types"
 	"github.com/agglayer/aggkit/log"
 	"github.com/stretchr/testify/require"
 )
@@ -42,8 +43,10 @@ func TestHTTPHealthChecker_IgnoresResponseBody(t *testing.T) {
 			}))
 			defer server.Close()
 
-			checker := newHTTPHealthChecker(nil, "/health", time.Second, log.WithFields("test", "health"))
-			require.True(t, checker.IsHealthy(t.Context(), server.URL))
+			checker := newHTTPHealthChecker(nil,
+				Config{HealthCheckPath: "/health", HealthCheckTimeout: types.Duration{Duration: time.Second}},
+				log.WithFields("test", "health"))
+			require.True(t, checker.IsHealthy(t.Context(), 1, server.URL))
 		})
 	}
 }
