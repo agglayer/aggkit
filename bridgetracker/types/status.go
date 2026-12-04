@@ -169,7 +169,10 @@ const (
 	// (Transient/Permanent) and description, so a genuine unresolved error stays distinguishable
 	// from a step that was simply never attempted; any other step skipped alongside it (never
 	// itself attempted), and a step skipped while it was only pending, carries no Error at all,
-	// since it has no real error to report
+	// since it has no real error to report. StepWaitingClaim is never skipped (the claim seen
+	// on-chain is its own check: it becomes Done), and StepWaitingGERInjection /
+	// StepWaitingL1InfoLeafAvailable are backfilled to Done while the claim is not final, once the
+	// tracker's sources report them (see domain.BackfillSkippedSteps)
 	StepStatusSkipped
 )
 

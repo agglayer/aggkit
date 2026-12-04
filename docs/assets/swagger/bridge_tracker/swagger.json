@@ -577,7 +577,7 @@
                     "type": "string"
                 },
                 "status": {
-                    "description": "Status is the string representation of the step's status (e.g. \"done\")",
+                    "description": "Status is the string representation of the step's status (e.g. \"done\"): \"pending\",\n\"inProgress\", \"done\", \"error\" or \"skipped\". \"skipped\" is a step before Claimed that the\ntracker had not verified when the bridge was found claimed on-chain; WaitingGERInjection and\nWaitingL1InfoLeafAvailable are filled in later (\"skipped\" -\u003e \"done\") while the claim is not\nfinal, as the destination's bridge service reports them, and WaitingClaim is \"done\" as soon\nas the claim is seen",
                     "type": "string"
                 },
                 "step_index": {

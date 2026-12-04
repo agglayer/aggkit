@@ -1054,10 +1054,13 @@ func TestEngineClaimedWhileStepPending(t *testing.T) {
 	tracking := mustGet(t, store, id)
 	require.Equal(t, types.StepClaimed, current().Step)
 	require.Equal(t, types.StepStatusInProgress, current().Status, "waiting for the claim record")
-	for _, sp := range tracking.AllSteps()[1 : len(tracking.AllSteps())-1] {
+	for _, sp := range tracking.AllSteps()[1 : len(tracking.AllSteps())-2] {
 		require.Equal(t, types.StepStatusSkipped, sp.Status, "%s", sp.Step)
 		require.Nil(t, sp.Error, "%s", sp.Step)
 	}
+	waiting := tracking.AllSteps()[len(tracking.AllSteps())-2]
+	require.Equal(t, types.StepWaitingClaim, waiting.Step)
+	require.Equal(t, types.StepStatusDone, waiting.Status, "isClaimed() is its whole check")
 	require.Equal(t, types.TrackingStatusRunning, tracking.TrackingStatus())
 	require.Equal(t, types.TrackerClaimStatusClaimed, tracking.ClaimStatus(),
 		"claimed as soon as isClaimed() says so, before the claim record is indexed")
@@ -1476,4 +1479,98 @@ func TestEnginePendingClaimCheckHangingDestinationDoesNotHoldTheRound(t *testing
 	for _, sp := range stuckTracking.AllSteps() {
 		require.Nil(t, sp.Error, "%s: a timed-out opportunistic check is not a step error", sp.Step)
 	}
+}
+
+// skippedWhileInjectionPending drives an L1 -> L2 bridge to the #2020 state: claimed on-chain
+// while the GER injection is not indexed, so the injection and the leaf are skipped, WaitingClaim
+// is Done and Claimed waits for its record
+func skippedWhileInjectionPending(t *testing.T) (*Engine, *memoryRegistry, *fakeSources, TrackingID) {
+	t.Helper()
+	id := TrackingID{NetworkID: 0, TxHash: testHash}
+	f := &fakeSources{bridge: &BridgeInfo{
+		NetworkID: 0, LeafType: types.BridgeLeafTypeAsset, DestinationNetwork: 1, BlockNumber: 500, LogIndex: 1,
+	}}
+	engine, store, clock := newTestEngine(t, f)
+	mustRegister(t, store, id)
+	ger := common.HexToHash("0x0a")
+	blockNumber := uint64(10)
+	f.originGER = &types.GERData{NetworkID: 0, GER: &ger, BlockNumber: &blockNumber, LERType: types.LERTypeMainnet}
+	f.claimed = true
+	engine.tick(t.Context())
+	*clock = clock.Add(10 * time.Second)
+
+	tracking := mustGet(t, store, id)
+	require.Equal(t, types.StepClaimed, tracking.AllSteps()[*tracking.StepIndex()].Step)
+	require.Equal(t, types.StepStatusSkipped, stepStatus(tracking, types.StepWaitingGERInjection))
+	require.Equal(t, types.StepStatusSkipped, stepStatus(tracking, types.StepWaitingL1InfoLeafAvailable))
+	require.Equal(t, types.StepStatusDone, stepStatus(tracking, types.StepWaitingClaim))
+	return engine, store, f, id
+}
+
+func stepStatus(tracking *domain.TrackingData, step types.BridgeStep) types.StepStatus {
+	for _, sp := range tracking.AllSteps() {
+		if sp.Step == step {
+			return sp.Status
+		}
+	}
+	return types.StepStatusPending
+}
+
+func injectedAtL2(f *fakeSources) {
+	ger := common.HexToHash("0x0b")
+	l2Block, l2Timestamp := uint64(600), uint64(1700000600)
+	f.injectedGERAtIndex = &types.GERData{
+		NetworkID: 1, GER: &ger, LERType: types.LERTypeNA, L2BlockNumber: &l2Block, L2BlockTimestamp: &l2Timestamp,
+	}
+	leaf := uint32(3)
+	f.l1InfoTreeIndexForBridge = &leaf
+}
+
+// TestEngineBackfillsSkippedStepsWhileClaimed pins that the skipped steps are filled in on a
+// later tick, while the claim record is still not indexed, with step_index kept at Claimed
+func TestEngineBackfillsSkippedStepsWhileClaimed(t *testing.T) {
+	engine, store, f, id := skippedWhileInjectionPending(t)
+
+	injectedAtL2(f)
+	engine.tick(t.Context())
+	tracking := mustGet(t, store, id)
+	require.Equal(t, types.StepStatusDone, stepStatus(tracking, types.StepWaitingGERInjection))
+	require.Equal(t, types.StepStatusDone, stepStatus(tracking, types.StepWaitingL1InfoLeafAvailable))
+	require.Equal(t, types.StepClaimed, tracking.AllSteps()[*tracking.StepIndex()].Step)
+	require.Equal(t, types.TrackerClaimStatusClaimed, tracking.ClaimStatus())
+	require.Equal(t, types.TrackingStatusRunning, tracking.TrackingStatus())
+}
+
+// TestEngineBackfillBeforeTheClaimIsFinal pins the finality race: the GER injection and the claim
+// record become visible in the same tick, and the tick backfills before closing the tracking
+func TestEngineBackfillBeforeTheClaimIsFinal(t *testing.T) {
+	engine, store, f, id := skippedWhileInjectionPending(t)
+
+	injectedAtL2(f)
+	f.claim = &types.ClaimResult{ClaimTx: common.HexToHash("0x0c"), BlockNumber: 700} // final (finalReorgPorts)
+	engine.tick(t.Context())
+	tracking := mustGet(t, store, id)
+	require.Equal(t, types.TrackingStatusFinished, tracking.TrackingStatus())
+	require.Equal(t, types.TrackerClaimStatusClaimedFinalized, tracking.ClaimStatus())
+	require.Equal(t, types.StepStatusDone, stepStatus(tracking, types.StepWaitingGERInjection),
+		"backfilled in the same tick the claim became final")
+	require.Equal(t, types.StepStatusDone, stepStatus(tracking, types.StepWaitingL1InfoLeafAvailable))
+}
+
+// TestEngineNoBackfillAfterFinal pins that whatever is still skipped when the claim is final stays
+// skipped: a final tracking is never looked at again
+func TestEngineNoBackfillAfterFinal(t *testing.T) {
+	engine, store, f, id := skippedWhileInjectionPending(t)
+
+	f.claim = &types.ClaimResult{ClaimTx: common.HexToHash("0x0c"), BlockNumber: 700}
+	engine.tick(t.Context())
+	tracking := mustGet(t, store, id)
+	require.Equal(t, types.TrackingStatusFinished, tracking.TrackingStatus())
+	require.Equal(t, types.StepStatusSkipped, stepStatus(tracking, types.StepWaitingGERInjection))
+
+	injectedAtL2(f)
+	engine.tick(t.Context())
+	tracking = mustGet(t, store, id)
+	require.Equal(t, types.StepStatusSkipped, stepStatus(tracking, types.StepWaitingGERInjection))
+	require.Equal(t, types.StepStatusSkipped, stepStatus(tracking, types.StepWaitingL1InfoLeafAvailable))
 }

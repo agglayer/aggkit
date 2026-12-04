@@ -631,10 +631,12 @@ func TestResolveStepsOnTerminalStepErrorIsRescuedWhenClaimed(t *testing.T) {
 		"WaitingClaim's own resolver is skipped over too, never called: it falls inside the skipped range")
 
 	steps := result.AllSteps()
-	for _, stepID := range []types.BridgeStep{types.StepWaitL1SettledGER, types.StepWaitingL1InfoLeafAvailable, types.StepWaitingClaim} {
+	for _, stepID := range []types.BridgeStep{types.StepWaitL1SettledGER, types.StepWaitingL1InfoLeafAvailable} {
 		sp := steps[indexOfStep(steps, stepID)]
 		require.Equal(t, types.StepStatusSkipped, sp.Status, "%s", stepID)
 	}
+	require.Equal(t, types.StepStatusDone, steps[indexOfStep(steps, types.StepWaitingClaim)].Status,
+		"WaitingClaim's check is isClaimed() itself: Done, not skipped")
 	settledGERStep := steps[indexOfStep(steps, types.StepWaitL1SettledGER)]
 	require.Equal(t, types.StepErrorPermanent, settledGERStep.Error.ErrorType,
 		"the step that actually failed keeps its own real error type, not StepErrorSkipped")
@@ -692,7 +694,10 @@ func TestResolveStepsSkipsOnAlreadyClaimed(t *testing.T) {
 		"index 0's StartDate is the bridge's own creation moment (seeded by PendingPath), not a stale chained value — kept even when this step itself never verified its own milestone")
 	require.Nil(t, gerUpdate.EndDate, "Skipped means never actually verified, so no real completion instant to report")
 
-	for _, stepID := range []types.BridgeStep{types.StepWaitingGERInjection, types.StepWaitingL1InfoLeafAvailable, types.StepWaitingClaim} {
+	waitingClaim := steps[indexOfStep(steps, types.StepWaitingClaim)]
+	require.Equal(t, types.StepStatusDone, waitingClaim.Status, "WaitingClaim's check is isClaimed() itself")
+	require.Nil(t, waitingClaim.EndDate, "the claim's own time belongs to StepClaimed")
+	for _, stepID := range []types.BridgeStep{types.StepWaitingGERInjection, types.StepWaitingL1InfoLeafAvailable} {
 		sp := steps[indexOfStep(steps, stepID)]
 		require.Equal(t, types.StepStatusSkipped, sp.Status, "%s: never attempted, skipped alongside the failing step", stepID)
 		require.Nil(t, sp.Error, "%s: never attempted, so no real error of its own to report", stepID)
@@ -1752,8 +1757,10 @@ func TestResolveStepsPendingStepSkipsOnAlreadyClaimed(t *testing.T) {
 
 		steps := result.AllSteps()
 		require.Equal(t, tracking.AllSteps()[0], steps[0], "a step already Done is left untouched")
+		require.Equal(t, types.StepStatusDone, steps[indexOfStep(steps, types.StepWaitingClaim)].Status,
+			"WaitingClaim's check is isClaimed() itself")
 		for _, stepID := range []types.BridgeStep{
-			types.StepWaitingGERInjection, types.StepWaitingL1InfoLeafAvailable, types.StepWaitingClaim,
+			types.StepWaitingGERInjection, types.StepWaitingL1InfoLeafAvailable,
 		} {
 			sp := steps[indexOfStep(steps, stepID)]
 			require.Equal(t, types.StepStatusSkipped, sp.Status, "%s", stepID)

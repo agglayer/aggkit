@@ -374,7 +374,9 @@ func (e *Engine) tick(ctx context.Context) {
 //     leaf, moving the tracking back when one is gone.
 //
 // A claim found by the forward resolution is checked for finality right away
-// (domain.FinalizeClaim). A backward move is persisted and published like any other change
+// (domain.FinalizeClaim). The steps the claimed-bridge fallback skipped are backfilled
+// (domain.BackfillSkippedSteps) before each point where the claim can be found final. A backward
+// move is persisted and published like any other change
 func (e *Engine) resolveBridgeStep(ctx context.Context, tracking *domain.TrackingData) error {
 	ctx, cancel := context.WithTimeout(ctx, e.cfg.ResolveTimeout)
 	defer cancel()
@@ -399,6 +401,10 @@ func (e *Engine) resolveBridgeStep(ctx context.Context, tracking *domain.Trackin
 		resolved = domain.OriginFinality(ctx, e.logger, e.checkers, resolved)
 	}
 
+	// the steps the claimed-bridge fallback skipped are filled in as the sources catch up, before
+	// anything can decide the claim is final (ReverifySteps re-checks a Done claim's finality):
+	// once final, whatever is still skipped stays so
+	resolved = domain.BackfillSkippedSteps(ctx, e.logger, e.resolvers, resolved)
 	checked := domain.ReverifySteps(ctx, e.logger, e.checkers, resolved, e.now())
 	claimedBefore := checked.ClaimDone()
 
@@ -408,6 +414,9 @@ func (e *Engine) resolveBridgeStep(ctx context.Context, tracking *domain.Trackin
 		return err
 	}
 	if !claimedBefore && stepped.ClaimDone() {
+		// the claim was found this tick, possibly right after skipping steps: one more backfill
+		// attempt before FinalizeClaim, which may close the tracking for good
+		stepped = domain.BackfillSkippedSteps(ctx, e.logger, e.resolvers, stepped)
 		stepped = domain.FinalizeClaim(ctx, e.logger, e.checkers, stepped)
 	}
 
@@ -499,5 +508,6 @@ func (e *Engine) persistResolveFailure(id TrackingID, tx domain.TrackingBridgeTx
 func (e *Engine) computeAllSteps(
 	ctx context.Context, tracking *domain.TrackingData,
 ) (*domain.TrackingData, error) {
-	return domain.ResolveSteps(ctx, e.logger, e.resolvers, e.sources.ClaimChecker, e.cfg.PendingClaimCheckTimeout, tracking, e.now())
+	return domain.ResolveSteps(
+		ctx, e.logger, e.resolvers, e.sources.ClaimChecker, e.cfg.PendingClaimCheckTimeout, tracking, e.now())
 }

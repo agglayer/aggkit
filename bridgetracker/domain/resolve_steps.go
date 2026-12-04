@@ -257,7 +257,10 @@ func trySkipToClaimed(
 	return skipToClaimed(tracking, idx, idxError, now), true
 }
 
-// skipToClaimed marks every step from idx up to (excluding) StepClaimed as StepStatusSkipped —
+// skipToClaimed marks every step from idx up to (excluding) StepClaimed as StepStatusSkipped, except
+// StepWaitingClaim, which becomes Done: its whole check is the isClaimed() call that just reported
+// the claim (no EndDate: the claim's own time is StepClaimed's). The skipped readiness steps are
+// filled in later, when the tracker's sources report them (see BackfillSkippedSteps).
 // idx itself carries idxError as its own (the failure that triggered the fallback), ErrorType
 // included, so a genuine Transient/Permanent error is not relabeled as StepErrorSkipped just
 // because the tracker gave up chasing it: the two remain distinguishable on the wire. idxError
@@ -281,12 +284,19 @@ func skipToClaimed(tracking *TrackingData, idx int, idxError *types.ErrorStep, n
 
 	for i := idx; i < claimedIdx; i++ {
 		sp := newSteps[i]
-		sp.Status = types.StepStatusSkipped
 		sp.Error = nil
+		sp.EndDate = nil
+		if sp.Step == types.StepWaitingClaim {
+			// its whole check is isClaimed(), which just reported the claim: verified, not
+			// skipped. No EndDate of its own: the claim's time belongs to StepClaimed
+			sp.Status = types.StepStatusDone
+			newSteps[i] = sp
+			continue
+		}
+		sp.Status = types.StepStatusSkipped
 		if i > 0 {
 			sp.StartDate = nil
 		}
-		sp.EndDate = nil
 		if i == idx {
 			sp.Error = idxError
 		}

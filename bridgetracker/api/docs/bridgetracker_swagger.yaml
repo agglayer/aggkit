@@ -260,8 +260,13 @@ definitions:
       start_date:
         type: string
       status:
-        description: Status is the string representation of the step's status (e.g.
-          "done")
+        description: |-
+          Status is the string representation of the step's status (e.g. "done"): "pending",
+          "inProgress", "done", "error" or "skipped". "skipped" is a step before Claimed that the
+          tracker had not verified when the bridge was found claimed on-chain; WaitingGERInjection and
+          WaitingL1InfoLeafAvailable are filled in later ("skipped" -> "done") while the claim is not
+          final, as the destination's bridge service reports them, and WaitingClaim is "done" as soon
+          as the claim is seen
         type: string
       step_index:
         description: StepIndex is this step's position within the parent TrackingData.AllSteps
