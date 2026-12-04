@@ -348,14 +348,14 @@ func TestFinder_BridgeHeadersEndToEnd(t *testing.T) {
 	defer cancel()
 	require.NoError(t, f.Start(ctx), "both networks must be healthy: RequireAllHealthyOnStart is set")
 
-	urls, err := f.GetURL(authNetwork)
+	authURLs, err := f.GetURL(authNetwork)
 	require.NoError(t, err)
-	require.Equal(t, authenticated.baseURL(), urls.BridgeURL)
-	require.Equal(t, aggkitcommon.HTTPHeaders{"x-api-key": testAPIKey}, urls.BridgeHeaders)
+	require.Equal(t, authenticated.baseURL(), authURLs.BridgeURL)
+	require.Equal(t, aggkitcommon.HTTPHeaders{"x-api-key": testAPIKey}, authURLs.BridgeHeaders)
 
-	urls, err = f.GetURL(plainNetwork)
+	plainURLs, err := f.GetURL(plainNetwork)
 	require.NoError(t, err)
-	require.Equal(t, NetworkURLs{BridgeURL: plain.Server.URL}, urls, "a network without headers gets none")
+	require.Equal(t, NetworkURLs{BridgeURL: plain.Server.URL}, plainURLs, "a network without headers gets none")
 
 	require.Equal(t,
 		[]probe{{path: "/prefix/bridge/v1/sync-status", apiKey: []string{testAPIKey}}}, authenticated.received())
@@ -369,7 +369,9 @@ func TestFinder_BridgeHeadersEndToEnd(t *testing.T) {
 	require.Contains(t, string(logged), "not HTTPS", "headers sent over plain HTTP are warned about")
 	for _, verb := range []string{"%v", "%+v", "%#v"} {
 		require.NotContains(t, fmt.Sprintf(verb, cfg), testAPIKey)
-		require.NotContains(t, fmt.Sprintf(verb, urls), testAPIKey)
+		printed := fmt.Sprintf(verb, authURLs)
+		require.NotContains(t, printed, testAPIKey)
+		require.Contains(t, printed, "X-Api-Key:"+aggkitcommon.MaskedSecret, "the NetworkURLs that carry the secret")
 	}
 }
 
