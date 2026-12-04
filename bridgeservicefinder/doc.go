@@ -293,6 +293,8 @@
 //     serialized, and this package only ever logs the header names.
 //   - Such a service usually does not answer 2xx on the default health path: set the network's
 //     Config.HealthCheckPaths entry to a path that does (the probe is authenticated, see above).
+//     An unhealthy probe does not stop GetURL from resolving the network (a BridgeURLs entry is
+//     never replaced either): only Config.RequireAllHealthyOnStart turns it into a failed Start.
 //
 // # Public interface
 //

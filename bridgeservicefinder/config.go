@@ -108,7 +108,8 @@ type Config struct {
 	// start with "/"), for a bridge service whose HealthCheckPath does not answer 2xx, e.g. one
 	// served by a reverse proxy that does not route "/". A network without an entry is probed on
 	// HealthCheckPath. The probe carries the network's BridgeHeaders, and the network is only
-	// reported healthy if it answers 2xx.
+	// recorded healthy if it answers 2xx. As for any network, an unhealthy one is still resolved by
+	// GetURL unless RequireAllHealthyOnStart makes Start fail (see the health gating rule in doc.go).
 	HealthCheckPaths map[uint32]string `mapstructure:"HealthCheckPaths"`
 
 	// HealthCheckTimeout is the timeout applied to each health-check HTTP request.

@@ -437,8 +437,9 @@ to the bridge service of network `N`, and on no other request:
 - the bridge service client of the `TRACKER` component (tracker and activity sources);
 - the requests the `PROXY` component forwards for `network_id=N`. A header of the same name sent
   by the client is dropped, so a client can neither override the configured value nor have its own
-  forwarded next to it, and the header is removed from the response should the bridge service echo
-  it. Note that this makes `/bridge/v1/*` of an authenticated bridge service reachable through
+  forwarded next to it. Should the bridge service echo a configured value back in the header it
+  came in, that exact value is removed from the response; any other value of a response header of
+  the same name (say, the bridge service's own `Cache-Control`) is relayed untouched. Note that this makes `/bridge/v1/*` of an authenticated bridge service reachable through
   `aggkit-proxy` by anyone who can reach `aggkit-proxy`: that is the point of the setting, so put
   whatever access control you need in front of `aggkit-proxy` itself.
 
@@ -450,8 +451,11 @@ another scheme or host. A warning is logged at startup when the URL is not `http
 values then travel in clear text. A network without `BridgeHeaders` behaves exactly as before.
 
 **Header names** are case-insensitive, as in HTTP, and are sent in their canonical form
-(`X-API-Key` and `x-api-key` both go out as `X-Api-Key`). Startup fails on an invalid name, on a
-connection-level header (`Host`, `Content-Length`, `Connection`, ...), on a value with control
+(`X-API-Key` and `x-api-key` both go out as `X-Api-Key`). Setting the same header of a network
+twice in one config file under different spellings is rejected at startup; a later `--cfg` file or
+an environment variable overriding it is fine. Startup fails on an invalid name, on a
+connection-level header (`Host`, `Content-Length`, `Connection`, ...), on a `Content-*` header
+(`Content-Type`, `Content-Encoding`, ...: these requests have no body), on a value with control
 characters or surrounding whitespace (typically the trailing newline of a secret file) and on an
 **empty value**, which is what a secret that was not templated in looks like.
 
@@ -473,13 +477,25 @@ wherever the effective configuration is printed or serialized. As a consequence 
 in `config_sha1` of `GET /tracker/v1/health`: two instances that differ only in a header value
 report the same fingerprint.
 
-**Health check.** A network is only served when `GET <BridgeURL><health path>` answers 2xx. The
-probe carries the network's `BridgeHeaders`, so the reverse proxy lets it through, but the path
-must also exist behind it: a reverse proxy that only routes the bridge service API answers `404`
-on the default `HealthCheckPath` (`/`), and the network would be reported unhealthy even with a
-valid key. Set `HealthCheckPaths` for that network to a path that answers 2xx with the key, such as
-`/bridge/v1/sync-status` or `/health`. A missing or wrong key (`401`/`403`) is handled like any
-other unhealthy bridge service.
+**Health check.** The finder probes `GET <BridgeURL><health path>` and records the network as
+healthy only on a 2xx. The probe carries the network's `BridgeHeaders`, so the reverse proxy lets
+it through, but the path must also exist behind it: a reverse proxy that only routes the bridge
+service API answers `404` on the default `HealthCheckPath` (`/`), and the network would be recorded
+unhealthy even with a valid key. Set `HealthCheckPaths` for that network to a path that answers 2xx
+with the key, such as `/bridge/v1/sync-status` or `/health`. A missing or wrong key (`401`/`403`)
+is recorded like any other unhealthy bridge service.
+
+What an unhealthy probe does is the same as for any network, and it is **not** a gate on serving:
+
+- with `RequireAllHealthyOnStart = true`, startup fails;
+- with `RequireAllHealthyOnStart = false` (the default), a warning is logged at startup and the
+  network is **still resolved and used**: the `PROXY` component keeps forwarding to it and the
+  tracker keeps querying it, and each request then gets whatever the bridge service answers
+  (e.g. `401`). The recorded health only decides whether a URL announced later on-chain may
+  replace the current one, which never applies to a URL set in `BridgeURLs`.
+
+So for a network with `BridgeHeaders`, set `RequireAllHealthyOnStart = true` if a wrong key or
+health path must stop the process rather than surface as failing requests.
 
 ## `[Proxy]` configuration
 
