@@ -2,6 +2,7 @@ package force_ger_update
 
 import (
 	"context"
+	"math"
 	"testing"
 	"time"
 
@@ -389,3 +390,20 @@ func TestNewMonitor_Validation(t *testing.T) {
 type testStringError string
 
 func (e testStringError) Error() string { return string(e) }
+
+func TestMonitor_LastGERUpdate_TimestampOutOfRange(t *testing.T) {
+	client := mocks.NewBaseEthereumClienter(t)
+	cfg := testMonitorConfig()
+
+	client.EXPECT().BlockNumber(mock.Anything).Return(uint64(5000), nil).Once()
+	client.EXPECT().FilterLogs(mock.Anything, filterQueryRange(t, 4901, 5000)).
+		Return([]types.Log{gerLog(4950, 0)}, nil).Once()
+	client.EXPECT().CustomHeaderByNumber(mock.Anything, mock.Anything).
+		Return(headerAt(4950, math.MaxUint64), nil).Once()
+
+	m, err := NewMonitor(cfg, client, nil)
+	require.NoError(t, err)
+
+	_, err = m.LastGERUpdate()
+	require.ErrorContains(t, err, "out of range")
+}
