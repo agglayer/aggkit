@@ -65,7 +65,7 @@ jobs:
           {
             echo "VERSION=$(git describe --tags --always)"
             echo "GIT_REV=$(git rev-parse --short HEAD)"
-            echo "GIT_BRANCH=${GITHUB_HEAD_REF:-${GITHUB_REF#refs/heads/}}"
+            echo "GIT_BRANCH=${GITHUB_REF_NAME}"
             echo "BUILD_DATE=$(LANG=US date +'%a, %d %b %Y %X %z')"
           } >> "$GITHUB_OUTPUT"
 
