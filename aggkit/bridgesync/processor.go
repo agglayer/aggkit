@@ -681,14 +681,14 @@ func validateOptionalAddress(name, value string) error {
 	return nil
 }
 
-// buildTokenMappingsFilterClause builds the WHERE clause for the token_mapping table
-// based on the provided originTokenAddress. The value is interpolated in the clause, so only a
-// hex address is accepted; GetTokenMappings rejects any other non-empty value before getting here.
-func (p *processor) buildTokenMappingsFilterClause(originTokenAddress string) string {
+// buildTokenMappingsFilterClause builds the WHERE clause for the token_mapping table based on the provided
+// originTokenAddress, and the arguments of its placeholders. GetTokenMappings rejects any non-empty value that is
+// not a hex address before getting here.
+func (p *processor) buildTokenMappingsFilterClause(originTokenAddress string) (string, []interface{}) {
 	if common.IsHexAddress(originTokenAddress) {
-		return fmt.Sprintf(" WHERE UPPER(origin_token_address) LIKE '%s'", strings.ToUpper(originTokenAddress))
+		return " WHERE UPPER(origin_token_address) LIKE $1", []interface{}{strings.ToUpper(originTokenAddress)}
 	}
-	return ""
+	return "", nil
 }
 
 // GetLegacyTokenMigrations returns the paged legacy token migrations from the database
@@ -758,16 +758,23 @@ func (p *processor) queryBlockRange(
 func (p *processor) queryPaged(ctx context.Context, tx dbtypes.Querier,
 	offset, pageSize uint32,
 	table, orderByClause, whereClause string,
+	whereArgs ...interface{},
 ) (*sql.Rows, error) {
 	// Create a context with database timeout
 	dbCtx, _ := p.withDatabaseTimeout(ctx)
+
+	// whereArgs fill the placeholders of whereClause, which start at $1; pagination takes the next ones
+	nextParam := len(whereArgs) + 1
+	args := make([]interface{}, 0, len(whereArgs)+2) //nolint:mnd
+	args = append(args, whereArgs...)
+	args = append(args, pageSize, offset)
 	rows, err := tx.QueryContext(dbCtx, fmt.Sprintf(`
 		SELECT *
 		FROM %s
 		%s
 		ORDER BY %s
-		LIMIT $1 OFFSET $2;
-	`, table, whereClause, orderByClause), pageSize, offset)
+		LIMIT $%d OFFSET $%d;
+	`, table, whereClause, orderByClause, nextParam, nextParam+1), args...)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, db.ErrNotFound
@@ -1527,23 +1534,7 @@ func (p *processor) handleForwardLETEvent(tx dbtypes.Txer, event *ForwardLET, bl
 
 // GetTotalNumberOfRecords returns the total number of records in the given table
 func (p *processor) GetTotalNumberOfRecords(ctx context.Context, tableName, whereClause string) (int, error) {
-	if !tableNameRegex.MatchString(tableName) {
-		return 0, fmt.Errorf("invalid table name '%s' provided", tableName)
-	}
-
-	// Create a context with database timeout
-	dbCtx, cancel := p.withDatabaseTimeout(ctx)
-	defer cancel()
-
-	count := 0
-	err := p.db.QueryRowContext(dbCtx, fmt.Sprintf(
-		`SELECT COUNT(*) AS count FROM %s%s;`, tableName, whereClause,
-	)).Scan(&count)
-	if err != nil {
-		return 0, err
-	}
-
-	return count, nil
+	return p.GetTotalNumberOfRecordsWithParams(ctx, tableName, whereClause, nil)
 }
 
 // GetTotalNumberOfRecordsWithParams returns the total number of records with parameterized WHERE clause
@@ -1579,8 +1570,8 @@ func (p *processor) GetTokenMappings(ctx context.Context, pageNumber, pageSize u
 		return nil, 0, err
 	}
 
-	whereClause := p.buildTokenMappingsFilterClause(originTokenAddress)
-	totalTokenMappings, err := p.GetTotalNumberOfRecords(ctx, tokenMappingTableName, whereClause)
+	whereClause, whereArgs := p.buildTokenMappingsFilterClause(originTokenAddress)
+	totalTokenMappings, err := p.GetTotalNumberOfRecordsWithParams(ctx, tokenMappingTableName, whereClause, whereArgs)
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to fetch the total number of %s entries: %w", tokenMappingTableName, err)
 	}
@@ -1594,7 +1585,7 @@ func (p *processor) GetTokenMappings(ctx context.Context, pageNumber, pageSize u
 		return nil, 0, fmt.Errorf("failed to calculate offset for pageNumber=%d, pageSize=%d: %w", pageNumber, pageSize, err)
 	}
 
-	tokenMappings, err := p.fetchTokenMappings(ctx, pageSize, offset, whereClause)
+	tokenMappings, err := p.fetchTokenMappings(ctx, pageSize, offset, whereClause, whereArgs)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -1604,10 +1595,11 @@ func (p *processor) GetTokenMappings(ctx context.Context, pageNumber, pageSize u
 
 // fetchTokenMappings fetches token mappings from the database, based on the provided pagination parameters
 func (p *processor) fetchTokenMappings(ctx context.Context, pageSize uint32, offset uint32, whereClause string,
+	whereArgs []interface{},
 ) ([]*TokenMapping, error) {
 	orderByClause := "block_num DESC"
 
-	rows, err := p.queryPaged(ctx, p.db, offset, pageSize, tokenMappingTableName, orderByClause, whereClause)
+	rows, err := p.queryPaged(ctx, p.db, offset, pageSize, tokenMappingTableName, orderByClause, whereClause, whereArgs...)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
 			pageNumber := (offset / pageSize) + 1
