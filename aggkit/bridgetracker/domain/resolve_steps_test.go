@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"testing"
 	"time"
 
@@ -1927,4 +1928,10 @@ func TestResolveStepsRecordedErrorThenPendingChecksClaimOnce(t *testing.T) {
 	injection := result.AllSteps()[1]
 	require.Equal(t, types.StepStatusInProgress, injection.Status, "the retry answered: the recorded error is cleared")
 	require.Nil(t, injection.Error)
+}
+
+func TestBlockTime_NotAResolvedTimestamp(t *testing.T) {
+	require.Nil(t, blockTime(0))
+	require.Nil(t, blockTime(math.MaxInt64+1))
+	require.Equal(t, time.Unix(math.MaxInt64, 0).UTC(), *blockTime(math.MaxInt64))
 }
