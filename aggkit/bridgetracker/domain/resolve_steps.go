@@ -3,6 +3,7 @@ package domain
 import (
 	"context"
 	"errors"
+	"math"
 	"reflect"
 	"time"
 
@@ -84,9 +85,10 @@ type StepResolver interface {
 // blockTime converts a block's unix-second timestamp to *time.Time, or nil when ts is zero — the
 // sentinel every non-pointer BlockTimestamp field in this package effectively uses for "not
 // resolved yet" (e.g. types.GERUpdateResult.BlockTimestamp), since a real on-chain block at
-// exactly the unix epoch does not happen in practice
+// exactly the unix epoch does not happen in practice. A timestamp that does not fit an int64 is not a
+// real block time either, so it is nil too.
 func blockTime(ts uint64) *time.Time {
-	if ts == 0 {
+	if ts == 0 || ts > math.MaxInt64 {
 		return nil
 	}
 	t := time.Unix(int64(ts), 0).UTC()
