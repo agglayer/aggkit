@@ -3,6 +3,7 @@ package force_ger_update
 import (
 	"context"
 	"fmt"
+	"math"
 	"math/big"
 	"sort"
 	"time"
@@ -277,6 +278,9 @@ func (m *Monitor) blockTimestamp(ctx context.Context, blockNumber uint64) (time.
 	header, err := m.l1Client.CustomHeaderByNumber(ctx, aggkittypes.NewBlockNumber(blockNumber))
 	if err != nil {
 		return time.Time{}, fmt.Errorf("get header for block %d: %w", blockNumber, err)
+	}
+	if header.Time > math.MaxInt64 {
+		return time.Time{}, fmt.Errorf("timestamp %d of block %d is out of range", header.Time, blockNumber)
 	}
 	return time.Unix(int64(header.Time), 0).UTC(), nil
 }
