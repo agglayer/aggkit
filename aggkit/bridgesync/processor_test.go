@@ -2048,7 +2048,7 @@ func TestProcessor_DatabaseConnectionErrors(t *testing.T) {
 
 		// Now test with an offset that would cause a database error
 		p.db.Close()
-		_, err := p.fetchTokenMappings(context.Background(), 5, 0, "")
+		_, err := p.fetchTokenMappings(context.Background(), 5, 0, "", nil)
 		require.Error(t, err)
 	})
 }
