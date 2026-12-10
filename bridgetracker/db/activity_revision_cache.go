@@ -1,78 +1,84 @@
 package db
 
-import "sync"
+import (
+	"sync"
 
-// activityRevisionCache keeps the revision GetActivityRevision last computed for each address, so
-// a request does not read every activity_bridge row of the address again while none of them
-// changed (the revision is read on every GET, 304s included). Every write to
-// an address's rows invalidates its entry (see invalidate); an entry is only stored if no write to
-// that address happened while it was being computed, which a per-address generation tells: a
-// computation records the generation it started at (begin) and store drops its result if the
-// generation moved meanwhile. Generations come from one counter, so an address forgotten and seen
-// again never reuses one
+	"github.com/agglayer/aggkit/bridgetracker/domain"
+)
+
+// activityRevisionCache keeps the revision GetActivityRevision last computed for each owner (see
+// domain.ActivityOwner: the same address under the two lookup kinds is two entries), so a request
+// does not read every activity_bridge row of the owner again while none of them changed (the
+// revision is read on every GET, 304s included). Every write to an owner's rows invalidates its
+// entry (see invalidate); an entry is only stored if no write to that owner happened while it was
+// being computed, which a per-owner generation tells: a computation records the generation it
+// started at (begin) and store drops its result if the generation moved meanwhile. Generations
+// come from one counter, so an owner forgotten and seen again never reuses one
 type activityRevisionCache struct {
 	mu        sync.Mutex
 	next      uint64
-	gens      map[string]uint64
-	revisions map[string]string
+	gens      map[domain.ActivityOwner]uint64
+	revisions map[domain.ActivityOwner]string
 }
 
 func newActivityRevisionCache() *activityRevisionCache {
-	return &activityRevisionCache{gens: make(map[string]uint64), revisions: make(map[string]string)}
+	return &activityRevisionCache{
+		gens: make(map[domain.ActivityOwner]uint64), revisions: make(map[domain.ActivityOwner]string),
+	}
 }
 
-// get returns addr's cached revision, if any
-func (c *activityRevisionCache) get(addr string) (string, bool) {
+// get returns owner's cached revision, if any
+func (c *activityRevisionCache) get(owner domain.ActivityOwner) (string, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	revision, ok := c.revisions[addr]
+	revision, ok := c.revisions[owner]
 	return revision, ok
 }
 
-// begin returns the generation a computation of addr's revision starts at
-func (c *activityRevisionCache) begin(addr string) uint64 {
+// begin returns the generation a computation of owner's revision starts at
+func (c *activityRevisionCache) begin(owner domain.ActivityOwner) uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	gen, ok := c.gens[addr]
+	gen, ok := c.gens[owner]
 	if !ok {
 		c.next++
 		gen = c.next
-		c.gens[addr] = gen
+		c.gens[owner] = gen
 	}
 	return gen
 }
 
-// store caches revision for addr, computed from generation gen, unless addr was written since
-func (c *activityRevisionCache) store(addr string, gen uint64, revision string) {
+// store caches revision for owner, computed from generation gen, unless owner was written since
+func (c *activityRevisionCache) store(owner domain.ActivityOwner, gen uint64, revision string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if current, ok := c.gens[addr]; ok && current == gen {
-		c.revisions[addr] = revision
+	if current, ok := c.gens[owner]; ok && current == gen {
+		c.revisions[owner] = revision
 	}
 }
 
-// invalidate drops addr's cached revision and moves its generation, so a computation that read
+// invalidate drops owner's cached revision and moves its generation, so a computation that read
 // the rows before the write cannot store its result. Callers invalidate both before and after
-// writing addr's rows
-func (c *activityRevisionCache) invalidate(addr string) {
+// writing owner's rows
+func (c *activityRevisionCache) invalidate(owner domain.ActivityOwner) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.next++
-	c.gens[addr] = c.next
-	delete(c.revisions, addr)
+	c.gens[owner] = c.next
+	delete(c.revisions, owner)
 }
 
-// forget drops addr altogether (its rows are gone), and so does reset for every address
-func (c *activityRevisionCache) forget(addr string) {
+// forget drops owner altogether (its rows are gone), and so does reset for every owner
+func (c *activityRevisionCache) forget(owner domain.ActivityOwner) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	delete(c.gens, addr)
-	delete(c.revisions, addr)
+	delete(c.gens, owner)
+	delete(c.revisions, owner)
 }
 
 func (c *activityRevisionCache) reset() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.gens = make(map[string]uint64)
-	c.revisions = make(map[string]string)
+	c.gens = make(map[domain.ActivityOwner]uint64)
+	c.revisions = make(map[domain.ActivityOwner]string)
 }

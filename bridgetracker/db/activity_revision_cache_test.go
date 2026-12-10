@@ -8,34 +8,36 @@ import (
 	bridgeservicetypes "github.com/agglayer/aggkit/bridgeservice/types"
 	"github.com/agglayer/aggkit/bridgetracker/domain"
 	"github.com/agglayer/aggkit/bridgetracker/types"
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 )
 
 // TestActivityRevisionCacheDropsAComputationRacingAWrite verifies a revision computed while the
 // address was written is never cached, while one computed with no write in between is
 func TestActivityRevisionCacheDropsAComputationRacingAWrite(t *testing.T) {
+	a, b := domain.FromOwner(common.Address{0xa}), domain.FromOwner(common.Address{0xb})
 	c := newActivityRevisionCache()
-	gen := c.begin("a")
-	c.invalidate("a") // a write lands while the revision is being computed
-	c.store("a", gen, "stale")
-	_, ok := c.get("a")
+	gen := c.begin(a)
+	c.invalidate(a) // a write lands while the revision is being computed
+	c.store(a, gen, "stale")
+	_, ok := c.get(a)
 	require.False(t, ok, "a revision read before a write must not be cached")
 
-	gen = c.begin("a")
-	c.store("a", gen, "fresh")
-	got, ok := c.get("a")
+	gen = c.begin(a)
+	c.store(a, gen, "fresh")
+	got, ok := c.get(a)
 	require.True(t, ok)
 	require.Equal(t, "fresh", got)
 
-	gen = c.begin("b")
-	c.forget("b")
-	c.begin("b") // seen again: a new generation, never the forgotten one
-	c.store("b", gen, "stale")
-	_, ok = c.get("b")
+	gen = c.begin(b)
+	c.forget(b)
+	c.begin(b) // seen again: a new generation, never the forgotten one
+	c.store(b, gen, "stale")
+	_, ok = c.get(b)
 	require.False(t, ok)
 
 	c.reset()
-	_, ok = c.get("a")
+	_, ok = c.get(a)
 	require.False(t, ok)
 }
 
@@ -46,7 +48,7 @@ func TestActivityRevisionCacheDropsAComputationRacingAWrite(t *testing.T) {
 func TestSQLiteActivityStoreRevisionIsReadOncePerChange(t *testing.T) {
 	store := newTestSQLiteActivityStore(t, &fakeActivityScanner{}, &fakeActivityClaims{})
 	mustRegisterActivity(t, store, testFromAddress, 0)
-	addr := testFromAddress.Hex()
+	addr := domain.FromOwner(testFromAddress)
 	save := func(i int) *domain.ActivityEntry {
 		t.Helper()
 		bridge := &bridgeservicetypes.BridgeResponse{

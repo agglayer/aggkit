@@ -62,7 +62,7 @@ func newPaginationFixture(t *testing.T) *paginationFixture {
 	t.Helper()
 	store := newTestSQLiteActivityStore(t, &fakeActivityScanner{}, &fakeActivityClaims{})
 	mustRegisterActivity(t, store, testFromAddress, 0)
-	addr := testFromAddress.Hex()
+	addr := domain.FromOwner(testFromAddress)
 
 	statuses := []types.TrackerClaimStatus{
 		types.TrackerClaimStatusPending, types.TrackerClaimStatusReadyToClaim, types.TrackerClaimStatusClaimed,
@@ -245,7 +245,7 @@ func TestSQLiteActivityStoreGetActivityHonorsContext(t *testing.T) {
 func TestSQLiteActivityStorePageQueriesUseThePageIndex(t *testing.T) {
 	f := newPaginationFixture(t)
 	for _, filter := range activityFilters {
-		where, args := activityFilterClause(testFromAddress.Hex(), filter)
+		where, args := activityFilterClause(domain.FromOwner(testFromAddress), filter)
 		count := queryPlan(t, f.store, "SELECT COUNT(*) FROM activity_bridge WHERE "+where, args...)
 		require.Contains(t, count, "USING COVERING INDEX idx_activity_bridge_page", filter.String())
 		page := queryPlan(t, f.store,

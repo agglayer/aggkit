@@ -19,7 +19,7 @@ import (
 func TestSQLiteActivityStoreBackfillsRevisionHashes(t *testing.T) {
 	store := newTestSQLiteActivityStore(t, &fakeActivityScanner{}, &fakeActivityClaims{})
 	mustRegisterActivity(t, store, testFromAddress, 0)
-	addr := testFromAddress.Hex()
+	addr := domain.FromOwner(testFromAddress)
 	const n = revisionBackfillBatch + 7
 	var want domain.ActivityRevision
 	for i := range n {

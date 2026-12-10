@@ -569,7 +569,7 @@ func TestSQLiteActivityStoreForgetIsScopedToTheAddress(t *testing.T) {
 	h.unclaimed(false)
 	h.refresh()
 
-	require.NoError(t, store.forgetBridges(common.HexToAddress("0x2222").Hex(), []domain.BridgeKey{testBridgeKey(1)}))
+	require.NoError(t, store.forgetBridges(domain.FromOwner(common.HexToAddress("0x2222")), []domain.BridgeKey{testBridgeKey(1)}))
 	require.Len(t, h.entries(), 1)
 }
 

@@ -790,7 +790,7 @@ func TestSQLiteActivityStoreRegisterAddressConcurrentSameAddressCountsOnce(t *te
 	for range racers {
 		go func() {
 			defer wg.Done()
-			created, err := store.registerAddress(testFromAddress.Hex(), now)
+			created, err := store.registerAddress(domain.FromOwner(testFromAddress), now)
 			require.NoError(t, err)
 			if created {
 				atomic.AddInt32(&createdCount, 1)
@@ -932,7 +932,7 @@ func TestSQLiteActivityStoreRecordsScanWarnings(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []domain.ActivityWarning{warning}, warnings)
 
-	row, err := store.selectAddressRow(testFromAddress.Hex())
+	row, err := store.selectAddressRow(domain.FromOwner(testFromAddress))
 	require.NoError(t, err)
 	scanState, err := decodeScanState(row.ScanState)
 	require.NoError(t, err)
@@ -1091,7 +1091,7 @@ func TestSQLiteActivityStoreRefreshDoesNotMarkStaleGenerationReady(t *testing.T)
 	close(release)
 	require.NoError(t, <-staleDone)
 
-	require.False(t, store.isRefreshed(testFromAddress.Hex()),
+	require.False(t, store.isRefreshed(domain.FromOwner(testFromAddress)),
 		"a refresh started against the old registration must not mark the NEW registration's row as refreshed")
 }
 
@@ -1109,15 +1109,15 @@ func TestSQLiteActivityStoreStaleSchemaResetReportsCreatedTrue(t *testing.T) {
 
 	mustRegisterActivity(t, store, testFromAddress, 0)
 	require.NoError(t, store.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)))
-	require.True(t, store.isRefreshed(testFromAddress.Hex()), "must be refreshed before the schema bump below")
+	require.True(t, store.isRefreshed(domain.FromOwner(testFromAddress)), "must be refreshed before the schema bump below")
 
 	_, err := store.db.Exec("UPDATE activity_address SET schema_version = ?", activitySchemaVersion+1)
 	require.NoError(t, err)
 
-	created, err := store.registerAddress(testFromAddress.Hex(), store.now())
+	created, err := store.registerAddress(domain.FromOwner(testFromAddress), store.now())
 	require.NoError(t, err)
 	require.True(t, created, "a stale-schema reset is a genuine re-registration and must report created=true")
-	require.False(t, store.isRefreshed(testFromAddress.Hex()), "the reset must have zeroed refreshed")
+	require.False(t, store.isRefreshed(domain.FromOwner(testFromAddress)), "the reset must have zeroed refreshed")
 }
 
 // TestSQLiteActivityStorePruneIdleSkipsAddressWithWaiter verifies PruneIdle never deletes an
@@ -1134,7 +1134,7 @@ func TestSQLiteActivityStorePruneIdleSkipsAddressWithWaiter(t *testing.T) {
 	// register directly at the DB layer (bypassing RegisterAndAwait) so last_access is already
 	// long past olderThan, then add a waiter by hand exactly like RegisterAndAwait would for an
 	// in-flight call with a positive timeout
-	_, err := store.registerAddress(testFromAddress.Hex(), past)
+	_, err := store.registerAddress(domain.FromOwner(testFromAddress), past)
 	require.NoError(t, err)
 
 	ch := make(chan struct{})
@@ -1147,6 +1147,6 @@ func TestSQLiteActivityStorePruneIdleSkipsAddressWithWaiter(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 0, pruned, "an address with an in-flight waiter must never be pruned")
 
-	_, err = store.selectAddressRow(testFromAddress.Hex())
+	_, err = store.selectAddressRow(domain.FromOwner(testFromAddress))
 	require.NoError(t, err, "the row must still exist")
 }
