@@ -217,7 +217,7 @@ func TestRunStepFDeltaPermissive(t *testing.T) {
 }
 
 // With the check disabled and no --permissive the delta pipeline stops before any work: the previous run is
-// not even read (it does not exist here) and the output dir stays empty.
+// not even read (it does not exist here) and the output dir is not even created.
 func TestRunDeltaFailsEarlyWithoutPermissive(t *testing.T) {
 	t.Parallel()
 	for name, run := range map[string]func(cfg *Config) error{
@@ -225,7 +225,8 @@ func TestRunDeltaFailsEarlyWithoutPermissive(t *testing.T) {
 		"runDeltaSteps all":    func(cfg *Config) error { return runDeltaSteps(context.Background(), cfg, "all") },
 		"runDeltaSteps (\"\")": func(cfg *Config) error { return runDeltaSteps(context.Background(), cfg, "") },
 	} {
-		dir := t.TempDir()
+		root := filepath.Join(t.TempDir(), "not-created")
+		dir := filepath.Join(root, "nested", "out")
 		cfg := &Config{L2NetworkID: deltaTestNetworkID, Options: Options{
 			DeltaMode: true, OutputDir: dir, AgglayerAdminURL: forbiddenAdminRPC(t).URL,
 			PreviousRun:    filepath.Join(t.TempDir(), "missing-previous-run"),
@@ -233,9 +234,7 @@ func TestRunDeltaFailsEarlyWithoutPermissive(t *testing.T) {
 		}}
 		err := run(cfg)
 		require.ErrorIs(t, err, errDeltaStepFCheckRequired, name)
-		entries, readErr := os.ReadDir(dir)
-		require.NoError(t, readErr, name)
-		require.Empty(t, entries, name)
+		require.NoDirExists(t, root, name)
 
 		// With --permissive (or with the check enabled) the guard lets the run through: it now fails on
 		// the previous run, the first thing the pipeline reads.
@@ -319,4 +318,116 @@ func TestDeltaManifestAgglayerBalanceCheckSkipped(t *testing.T) {
 	var old DeltaManifest
 	require.NoError(t, json.Unmarshal([]byte(checkedJSON), &old))
 	require.False(t, old.AgglayerBalanceCheckSkipped)
+}
+
+// Through Run (the CLI entry point): a delta run refused for lack of --permissive must not create the output
+// dir, not even its parents; the steps that do not run Step F are not refused.
+func TestRunDeltaWithoutPermissiveCreatesNoOutputDir(t *testing.T) {
+	t.Parallel()
+	newContext := func(t *testing.T, args ...string) *cli.Context {
+		t.Helper()
+		fs := flag.NewFlagSet("test", flag.ContinueOnError)
+		fs.String("config", "", "")
+		fs.String("step", "", "")
+		fs.Bool("verbose", false, "")
+		fs.Bool(FlagDryRun, false, "")
+		fs.Bool(FlagPermissive, false, "")
+		fs.Bool(FlagPendingClaimMessages, false, "")
+		require.NoError(t, fs.Parse(args))
+		return cli.NewContext(nil, fs, nil)
+	}
+	writeConfig := func(t *testing.T, outputDir string) string {
+		t.Helper()
+		content := `{"l2RpcUrl":"http://127.0.0.1:1","l2BridgeAddress":"0x2a3DD3EB832aF982ec71669E178424b10Dca2EDe",` +
+			`"targetBlock":"100","options":{"useAgglayerAdminToStepFCheck":false,"deltaMode":true,` +
+			`"previousRun":"missing-previous-run","deltaExitsFile":"missing-exits.json","outputDir":"` + outputDir + `"}}`
+		path := filepath.Join(t.TempDir(), "config.json")
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+		return path
+	}
+
+	for _, stepArgs := range [][]string{nil, {"--step", "all"}} {
+		root := filepath.Join(t.TempDir(), "not-created")
+		outputDir := filepath.Join(root, "nested", "out")
+		config := writeConfig(t, outputDir)
+
+		err := Run(newContext(t, append([]string{"--config", config}, stepArgs...)...))
+		require.ErrorIs(t, err, errDeltaStepFCheckRequired, stepArgs)
+		require.NoDirExists(t, root, stepArgs)
+
+		// --dry-run does not change that.
+		err = Run(newContext(t, append([]string{"--config", config, "--" + FlagDryRun}, stepArgs...)...))
+		require.ErrorIs(t, err, errDeltaStepFCheckRequired, stepArgs)
+		require.NoDirExists(t, root, stepArgs)
+
+		// With --permissive the run goes on (and fails on the previous run, which does not exist).
+		err = Run(newContext(t, append([]string{"--config", config, "--" + FlagPermissive}, stepArgs...)...))
+		require.Error(t, err, stepArgs)
+		require.NotErrorIs(t, err, errDeltaStepFCheckRequired, stepArgs)
+		require.DirExists(t, outputDir, stepArgs)
+	}
+
+	// A step that does not run Step F is not refused: sign fails on its own (no certificate to sign).
+	outputDir := filepath.Join(t.TempDir(), "nested", "out")
+	err := Run(newContext(t, "--config", writeConfig(t, outputDir), "--step", "sign"))
+	require.Error(t, err)
+	require.NotErrorIs(t, err, errDeltaStepFCheckRequired)
+}
+
+// A skipped check removes the agglayer files an earlier attempt left in the same output dir (one that ran the
+// check, passed Step F and failed later): they would be archived next to outputs that declare the skip.
+func TestRunDeltaStepFSkipRemovesStaleAgglayerFiles(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	stale := []string{fileStepFTokenBalances, fileStepFAgglayerLBT}
+
+	// First attempt: check enabled, the three Step F files are written.
+	srv, calls := countingAdminRPC(t, "1000")
+	cfg := &Config{L2NetworkID: deltaTestNetworkID, Options: Options{
+		UseAgglayerAdminToStepFCheck: true, AgglayerAdminURL: srv.URL, OutputDir: dir,
+	}}
+	cert := permissiveTestCertificate()
+	cert.BridgeExits = cert.BridgeExits[:2]
+	_, err := runDeltaStepF(context.Background(), cfg, dir, cert)
+	require.NoError(t, err)
+	require.Equal(t, int32(1), calls.Load())
+	for _, name := range append([]string{fileStepFChecks}, stale...) {
+		require.FileExists(t, filepath.Join(dir, name))
+	}
+	// A file Step F does not own is left alone.
+	require.NoError(t, os.WriteFile(filepath.Join(dir, fileStepCheckResult), []byte("{}"), 0o600))
+
+	// Second attempt on the same dir, check disabled with --permissive.
+	cfg.Options.UseAgglayerAdminToStepFCheck = false
+	cfg.Options.Permissive = true
+	cfg.Options.AgglayerAdminURL = forbiddenAdminRPC(t).URL
+	res, err := runDeltaStepF(context.Background(), cfg, dir, cert)
+	require.NoError(t, err)
+	require.True(t, res.AgglayerBalanceCheckSkipped)
+	for _, name := range stale {
+		require.NoFileExists(t, filepath.Join(dir, name), name)
+	}
+	require.FileExists(t, filepath.Join(dir, fileStepCheckResult))
+	raw, err := os.ReadFile(filepath.Join(dir, fileStepFChecks))
+	require.NoError(t, err)
+	require.Contains(t, string(raw), `"`+jsonSkippedField+`": true`)
+	require.NotContains(t, string(raw), `"agglayerAmount": "1000"`, "the checks of the first attempt are replaced")
+
+	// With the check enabled nothing is removed: the files are rewritten as before.
+	cfg.Options.UseAgglayerAdminToStepFCheck = true
+	cfg.Options.AgglayerAdminURL = srv.URL
+	_, err = runDeltaStepF(context.Background(), cfg, dir, cert)
+	require.NoError(t, err)
+	for _, name := range stale {
+		require.FileExists(t, filepath.Join(dir, name), name)
+	}
+
+	// An error other than not-exist is reported, and the checks file is not rewritten as skipped: here the
+	// stale "file" is a non-empty directory, which os.Remove refuses.
+	cfg.Options.UseAgglayerAdminToStepFCheck = false
+	blocked := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(blocked, fileStepFAgglayerLBT, "sub"), 0o700))
+	_, err = runDeltaStepF(context.Background(), cfg, blocked, cert)
+	require.ErrorContains(t, err, "step F: remove stale "+fileStepFAgglayerLBT)
+	require.NoFileExists(t, filepath.Join(blocked, fileStepFChecks))
 }

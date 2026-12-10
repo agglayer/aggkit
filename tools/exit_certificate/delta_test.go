@@ -754,7 +754,9 @@ func TestDeltaStepList(t *testing.T) {
 func TestRunDeltaRejectsSameOutputAndPreviousDir(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	err := runDelta(context.Background(), &Config{Options: Options{OutputDir: dir, PreviousRun: dir}})
+	err := runDelta(context.Background(), &Config{Options: Options{
+		OutputDir: dir, PreviousRun: dir, UseAgglayerAdminToStepFCheck: true,
+	}})
 	require.ErrorContains(t, err, "must be different directories")
 }
 

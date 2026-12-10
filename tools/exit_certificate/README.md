@@ -357,7 +357,7 @@ enabled**. For now it affects a single check, the Step F of [delta mode](#delta-
 | `useAgglayerAdminToStepFCheck` | `--permissive` | Delta Step F |
 | :---: | :---: | --- |
 | `true` (default) | no / yes | The agglayer balance check runs (`admin_getTokenBalance`, needs `agglayerAdminURL`). The flag changes nothing. |
-| `false` | no | Error, before Step CHECK or any other work: `step F (delta) requires the agglayer admin balance check: set options.useAgglayerAdminToStepFCheck=true and agglayerAdminURL, or pass --permissive to skip it`. Nothing is written. |
+| `false` | no | Error, before the output dir is created, the previous run is read or Step CHECK runs: `step F (delta) requires the agglayer admin balance check: set options.useAgglayerAdminToStepFCheck=true and agglayerAdminURL, or pass --permissive to skip it`. Nothing is written. |
 | `false` | yes | The check is **skipped**: no `admin_getTokenBalance` call and `agglayerAdminURL` is not needed. The rest of the pipeline (G2, H, I, SIGN) runs as usual. |
 
 It is meant for an operator who has no access to the agglayer admin endpoint. That check is the only point
@@ -368,7 +368,8 @@ BALANCE CHECK SKIPPED` banner and records it in its outputs:
 
 - `step-f-checks.json` still lists the per-token sum of the new exits (`certificateAmount`), each entry with
   `"agglayerBalanceCheckSkipped": true`, an empty `agglayerAmount` and `"match": false` (nothing was compared).
-  `step-f-token-balances.json` and `step-f-agglayer-lbt.json` are not written;
+  `step-f-token-balances.json` and `step-f-agglayer-lbt.json` are not written, and the ones an earlier attempt
+  left in the same output dir (a run with the check enabled that failed after Step F) are deleted;
 - `delta-manifest.json` carries `"agglayerBalanceCheckSkipped": true`.
 
 Neither field appears when the check ran. In the full (non-delta) pipeline the flag has no effect: its offline

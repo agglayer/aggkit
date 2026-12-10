@@ -249,16 +249,17 @@ func validateDeltaMessageExit(be *agglayertypes.BridgeExit, l2NetworkID uint32) 
 // runDelta runs the delta pipeline (CHECK → F → G2 → H → I → SIGN) and writes the delta certificate,
 // the full certificate and the manifest to options.outputDir.
 func runDelta(ctx context.Context, cfg *Config) error {
+	// First of all, before the output dir is created or anything is read (previous run, Step CHECK): Step F
+	// is bound to refuse the run.
+	if err := checkDeltaStepFAllowed(cfg); err != nil {
+		return err
+	}
 	dir := cfg.Options.OutputDir
 	if err := os.MkdirAll(dir, dirPermissions); err != nil {
 		return fmt.Errorf("create output dir: %w", err)
 	}
 	if sameDir(dir, cfg.Options.PreviousRun) {
 		return fmt.Errorf("options.outputDir and options.previousRun must be different directories (%s)", dir)
-	}
-	// Fail before any expensive work (previous run, Step CHECK) when Step F is bound to refuse the run.
-	if err := checkDeltaStepFAllowed(cfg); err != nil {
-		return err
 	}
 
 	prev, err := loadPreviousRun(cfg.Options.PreviousRun)
@@ -355,12 +356,10 @@ func runDelta(ctx context.Context, cfg *Config) error {
 // upload; lists and ranges such as `submit-` too, see deltaStepList) that work off the delta certificate in
 // the output dir. The L2 scan steps do not exist in delta mode.
 func runDeltaSteps(ctx context.Context, cfg *Config, step string) error {
-	wholeDelta := step == "" || step == "all"
-	if wholeDelta {
-		// Before fetching the previous run: the pipeline would only fail later, at Step F.
-		if err := checkDeltaStepFAllowed(cfg); err != nil {
-			return err
-		}
+	wholeDelta := isWholePipeline(step)
+	// Before fetching the previous run: the pipeline would only fail later, at Step F.
+	if err := checkDeltaRunAllowed(cfg, step); err != nil {
+		return err
 	}
 	if wholeDelta || step == stepRecoveries {
 		// Both read options.previousRun: fetch it first when it is an archive URI.
@@ -451,6 +450,33 @@ func checkDeltaStepFAllowed(cfg *Config) error {
 	return nil
 }
 
+// isWholePipeline tells whether the --step value runs the whole pipeline (the default).
+func isWholePipeline(step string) bool {
+	return step == "" || step == "all"
+}
+
+// checkDeltaRunAllowed is checkDeltaStepFAllowed for the --step value of a delta run: only the whole
+// pipeline runs Step F (sign, submit, wait, upload and recoveries do not). Run calls it before creating the
+// output dir, so a refused run leaves nothing behind.
+func checkDeltaRunAllowed(cfg *Config, step string) error {
+	if !isWholePipeline(step) {
+		return nil
+	}
+	return checkDeltaStepFAllowed(cfg)
+}
+
+// removeStaleStepFAgglayerFiles deletes the Step F files that hold agglayer data (token balances and the
+// LBT dump). A skipped check writes neither, so the ones left in the output dir by an earlier attempt (one
+// that ran the check and failed later) would be archived next to outputs that declare the skip.
+func removeStaleStepFAgglayerFiles(dir string) error {
+	for _, name := range []string{fileStepFTokenBalances, fileStepFAgglayerLBT} {
+		if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove stale %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
 // runDeltaStepF runs the delta Step F and persists its outputs. The delta exits are never trimmed, so the
 // certificate is left as it was received.
 func runDeltaStepF(
@@ -459,6 +485,11 @@ func runDeltaStepF(
 	result, err := RunStepFDelta(ctx, cfg, certificate)
 	if err != nil {
 		return nil, fmt.Errorf("step F: %w", err)
+	}
+	if result.AgglayerBalanceCheckSkipped {
+		if err := removeStaleStepFAgglayerFiles(dir); err != nil {
+			return nil, fmt.Errorf("step F: %w", err)
+		}
 	}
 	if result.TokenBalances != nil {
 		if err := saveJSON(dir, fileStepFTokenBalances, result.TokenBalances); err != nil {
