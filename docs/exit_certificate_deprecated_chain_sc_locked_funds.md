@@ -272,7 +272,10 @@ The usual `l2RpcUrl`, `l1RpcUrl`, `agglayerClient` (gRPC), `agglayerAdminURL` an
   token's name/symbol/decimals. Balances are
   never read from it. Today delta mode cannot run without it: if the chain's RPC is gone, restore a node (or an
   archive of the L2 state) before generating the delta.
-- `useAgglayerAdminToStepFCheck` must be `true` (Step F is the only check of the amounts against the agglayer).
+- `useAgglayerAdminToStepFCheck` should stay `true` (Step F is the only check of the amounts against the agglayer).
+  With `false` the delta run is an error unless it is given the `--permissive` CLI flag, which skips that check
+  (for an operator without access to the agglayer admin endpoint; the skip is recorded in `step-f-checks.json`
+  and `delta-manifest.json`).
 - `ignoreLERMismatch` is rejected (the delta is chained on `previousRun` by construction), and
   `ignoreBalanceMismatch`/`capMode` do not apply (an excess always fails).
 - `signerConfig` is needed to get `exit-certificate-signed.json`.
@@ -401,7 +404,7 @@ state first (`agglayer_certificate_status.sh`).
 | `delta exit N (…) is identical to … : identical leaves share a hash` | Identical exit repeated, or equal to a leaf already in the tree | Merge repeated exits of the delta file into one, summing the amounts. If it equals a leaf of a **previous** run or an older L2 bridge (already settled, it cannot be merged), change the amount so the leaf differs (e.g. issue it as two different amounts). |
 | `delta exit N: metadata must be plain hex without the 0x prefix` / `… is not valid hex` | `0x` prefix, odd length or non-hex `metadata` in the delta file | Write the raw metadata as plain even-length hex, or remove the field to derive it from the L2 bridge. Never paste a certificate's `metadata` (it is a hash). |
 | `options.ignoreLERMismatch is not supported with options.deltaMode` | The option is set in a delta config | Remove it. If the settled state differs from `previousRun`, fix `previousRun` instead. |
-| `step F (delta) requires options.useAgglayerAdminToStepFCheck=true` | Admin check disabled | Enable it and set `agglayerAdminURL`: delta mode does not allow skipping Step F. |
+| `step F (delta) requires the agglayer admin balance check: …` | Admin check disabled (`useAgglayerAdminToStepFCheck=false`) without `--permissive` | Enable it and set `agglayerAdminURL`. Only if the admin endpoint is not available, pass `--permissive` to skip the check knowingly: the exits are then not compared against the agglayer balance. |
 | `… already holds the recoveries of an earlier --step recoveries run for this delta` | `--step recoveries` run twice into the same `outputDir` | Delete `<outputDir>/recoveries/` and run it again with the case you want (or use a new `outputDir`). |
 | `options.recoveriesPath …: no recovery-verify.json in it` | The directory does not hold the file (subdirectories are not searched) | Point `recoveriesPath` at the file itself or at the directory that holds it. |
 | `invalid recovery-verify.json` / `missing field: metadata.case_hash` | A kit `.tgz`, a plain `recovery.json` or a legacy-format file | Use the `recovery-verify.json` that the kit's `verify.sh` writes. |
@@ -441,7 +444,8 @@ reject any certificate that exits more than the chain's remaining balance of tha
    leave those files saying more was released than the certificate carries. If the agglayer genuinely cannot cover a
    recovery, stop and decide with the team before changing amounts by hand (and fix the recoveries state too).
 
-Step F cannot be skipped either: `useAgglayerAdminToStepFCheck=false` is an error in delta mode.
+Step F is not skipped by the config alone either: `useAgglayerAdminToStepFCheck=false` is an error in delta mode
+unless the run is given `--permissive` (see the `exit_certificate` README, "Permissive").
 
 ### Step G2: "previous run is inconsistent: its local exit tree root … differs from the … new_local_exit_root"
 
