@@ -69,7 +69,7 @@ func TestSQLiteActivityStoreCountAndPageAreOneSnapshot(t *testing.T) {
 	deadline := time.Now().Add(2 * time.Second)
 	reads := 0
 	for ; time.Now().Before(deadline); reads++ {
-		entries, total, _, err := store.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll,
+		entries, total, _, err := store.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll,
 			domain.ActivityPage{PageNumber: 1, PageSize: 200})
 		require.NoError(t, err)
 		if len(entries) != total {

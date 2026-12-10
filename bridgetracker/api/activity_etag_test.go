@@ -176,7 +176,7 @@ func TestActivityCommandExecute_IfNoneMatchKeepsRequestSideEffects(t *testing.T)
 	require.Equal(t, http.StatusNotModified, code)
 	require.Nil(t, obj)
 	require.Equal(t, []string{"FlushActivity", "RegisterAndAwait", "GetActivityRevision"}, registry.calls)
-	require.Equal(t, testActivityFromAddress, registry.lastFlushAddress)
+	require.Equal(t, domain.FromOwner(testActivityFromAddress), registry.lastFlushOwner)
 	require.True(t, registry.lastRegisterIncludeTracking)
 	require.Equal(t, 5*time.Second, registry.lastRegisterTimeout)
 }

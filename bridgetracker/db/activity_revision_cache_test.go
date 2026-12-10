@@ -62,7 +62,7 @@ func TestSQLiteActivityStoreRevisionIsReadOncePerChange(t *testing.T) {
 	}
 	revision := func() string {
 		t.Helper()
-		got, err := store.GetActivityRevision(t.Context(), testFromAddress)
+		got, err := store.GetActivityRevision(t.Context(), domain.FromOwner(testFromAddress))
 		require.NoError(t, err)
 		return got
 	}
@@ -77,12 +77,12 @@ func TestSQLiteActivityStoreRevisionIsReadOncePerChange(t *testing.T) {
 	three := save(3)
 	_, err = store.db.Exec("UPDATE activity_bridge SET revision_hash = NULL, data = x'00' WHERE deposit_count < 3")
 	require.NoError(t, err)
-	_, err = store.GetActivityRevision(t.Context(), testFromAddress)
+	_, err = store.GetActivityRevision(t.Context(), domain.FromOwner(testFromAddress))
 	require.Error(t, err, "a write invalidates the cache: the (now unreadable) rows are read again")
 	require.NoError(t, store.forgetBridges(addr, []domain.BridgeKey{{NetworkID: 1, DepositCount: 1},
 		{NetworkID: 1, DepositCount: 2}}))
 	require.Equal(t, domain.ActivityRevision{}.Add(domain.HashActivityEntry(three)).String(), revision())
 
-	store.FlushActivity(testFromAddress)
+	store.FlushActivity(domain.FromOwner(testFromAddress))
 	require.Equal(t, domain.EmptyActivityRevision, revision())
 }

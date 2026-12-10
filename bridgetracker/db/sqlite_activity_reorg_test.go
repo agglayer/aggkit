@@ -132,7 +132,7 @@ func runOnBothStores(t *testing.T, scenario func(h *activityHarness)) {
 
 // scan scripts the next BridgesFrom call
 func (h *activityHarness) scan(found []*domain.ScannedBridge, invalidated ...domain.BridgeKey) {
-	h.scanner.EXPECT().BridgesFrom(mock.Anything, testFromAddress, mock.Anything).
+	h.scanner.EXPECT().BridgesFrom(mock.Anything, domain.FromOwner(testFromAddress), mock.Anything).
 		Return(found, invalidated, nil, nil).Once()
 }
 
@@ -152,13 +152,13 @@ func (h *activityHarness) claimed(claim *bridgeservicetypes.ClaimResponse) {
 // the revision the store serves afterwards
 func (h *activityHarness) refresh() []*domain.ActivityEntry {
 	h.t.Helper()
-	require.NoError(h.t, h.store.RefreshAddress(h.t.Context(), testFromAddress))
+	require.NoError(h.t, h.store.RefreshAddress(h.t.Context(), domain.FromOwner(testFromAddress)))
 	return h.entries()
 }
 
 func (h *activityHarness) entries() []*domain.ActivityEntry {
 	h.t.Helper()
-	entries, _, _, err := h.store.GetActivity(h.t.Context(), testFromAddress, false, types.ActivityFilterAll, allActivity)
+	entries, _, _, err := h.store.GetActivity(h.t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll, allActivity)
 	require.NoError(h.t, err)
 	sort.Slice(entries, func(i, j int) bool {
 		return entries[i].Bridge.GlobalIndex.ToBigInt().Cmp(entries[j].Bridge.GlobalIndex.ToBigInt()) < 0
@@ -171,7 +171,7 @@ func (h *activityHarness) revision() string {
 	h.t.Helper()
 	reader, ok := h.store.(domain.ActivityRevisionReader)
 	require.True(h.t, ok, "every activity store serves the revision")
-	revision, err := reader.GetActivityRevision(h.t.Context(), testFromAddress)
+	revision, err := reader.GetActivityRevision(h.t.Context(), domain.FromOwner(testFromAddress))
 	require.NoError(h.t, err)
 	return revision
 }
@@ -297,7 +297,7 @@ func TestActivityReorg_FinalBridgeIsHandedToTheScannerAsFinal(t *testing.T) {
 		before, after := h.lastRevisions()
 		require.Equal(t, before, after, "becoming final does not change the revision")
 
-		h.scanner.EXPECT().BridgesFrom(mock.Anything, testFromAddress,
+		h.scanner.EXPECT().BridgesFrom(mock.Anything, domain.FromOwner(testFromAddress),
 			mock.MatchedBy(func(known map[domain.BridgeKey]domain.KnownBridge) bool {
 				k, ok := known[testBridgeKey(1)]
 				return ok && k.Final && k.BlockNum == 100 && k.DepositCount == 1
@@ -318,20 +318,20 @@ func TestActivityReorg_ScanFailureKeepsState(t *testing.T) {
 		h.unclaimed(true)
 		h.refresh()
 
-		h.scanner.EXPECT().BridgesFrom(mock.Anything, testFromAddress, mock.Anything).
+		h.scanner.EXPECT().BridgesFrom(mock.Anything, domain.FromOwner(testFromAddress), mock.Anything).
 			Return(nil, nil, nil, errors.New("boom")).Once()
 		h.unclaimed(true)
-		require.Error(t, h.store.RefreshAddress(t.Context(), testFromAddress))
+		require.Error(t, h.store.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)))
 		entries := h.entries()
 		require.Len(t, entries, 1)
 		require.Equal(t, types.TrackerClaimStatusReadyToClaim, entries[0].TrackerClaimStatus)
 
 		warning := domain.ActivityWarning{NetworkID: 1, Message: "bridge service for network 1 is temporarily unavailable"}
-		h.scanner.EXPECT().BridgesFrom(mock.Anything, testFromAddress, mock.Anything).
+		h.scanner.EXPECT().BridgesFrom(mock.Anything, domain.FromOwner(testFromAddress), mock.Anything).
 			Return(nil, nil, []domain.ActivityWarning{warning}, nil).Once()
 		h.unclaimed(true)
-		require.NoError(t, h.store.RefreshAddress(t.Context(), testFromAddress))
-		entries, _, warnings, err := h.store.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll, allActivity)
+		require.NoError(t, h.store.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)))
+		entries, _, warnings, err := h.store.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll, allActivity)
 		require.NoError(t, err)
 		require.Len(t, entries, 1)
 		require.Equal(t, []domain.ActivityWarning{warning}, warnings)
@@ -420,7 +420,7 @@ func TestActivityReorg_FinalClaimSettles(t *testing.T) {
 		require.True(t, entries[0].Finalized)
 		settledAt := entries[0].UpdatedAt
 
-		claimedOnly, _, _, err := h.store.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterClaimed, allActivity)
+		claimedOnly, _, _, err := h.store.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterClaimed, allActivity)
 		require.NoError(t, err)
 		require.Len(t, claimedOnly, 1, "filterBridges=claimed includes claimed_finalized")
 
@@ -474,7 +474,7 @@ func TestActivityReorg_RevisionSameAfterRebuild(t *testing.T) {
 		h.unclaimed(true)
 		h.refresh()
 
-		h.store.FlushActivity(testFromAddress)
+		h.store.FlushActivity(domain.FromOwner(testFromAddress))
 		require.Equal(t, domain.EmptyActivityRevision, h.revision())
 		mustRegisterActivity(t, h.store, testFromAddress, 0)
 		h.scan(bridges)
@@ -519,7 +519,7 @@ func TestSQLiteActivityStoreRestartInTheMiddleOfANonFinalState(t *testing.T) {
 	before, after := h.lastRevisions()
 	require.Equal(t, before, after, "same revision after a restart, without persisting it")
 
-	h.scanner.EXPECT().BridgesFrom(mock.Anything, testFromAddress,
+	h.scanner.EXPECT().BridgesFrom(mock.Anything, domain.FromOwner(testFromAddress),
 		mock.MatchedBy(func(known map[domain.BridgeKey]domain.KnownBridge) bool {
 			return known[testBridgeKey(1)].Final
 		})).

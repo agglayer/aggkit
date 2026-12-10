@@ -350,13 +350,13 @@ type sqliteActivityStore struct {
 
 	// trigger carries the from_addresses of freshly registered entries out to ActivityEngine
 	// (see Triggers), mirroring sqliteRegistry.trigger
-	trigger chan common.Address
+	trigger chan domain.ActivityOwner
 
 	// subMu guards waiters, and also serializes registerAddress's "insert row, then register
 	// the caller as a waiter, then signal the trigger" ordering in RegisterAndAwait — so a
 	// caller can never miss the notification its own registration provokes
 	subMu   sync.Mutex
-	waiters map[common.Address]map[chan struct{}]struct{}
+	waiters map[domain.ActivityOwner]map[chan struct{}]struct{}
 
 	// revisions caches each address's revision between writes to its rows (see
 	// GetActivityRevision); every write path below invalidates it
@@ -405,9 +405,9 @@ func NewSQLiteActivityStore(
 		logger:       logger,
 		now:          time.Now,
 		numAddresses: numAddresses,
-		trigger:      make(chan common.Address, triggerBufferSize),
+		trigger:      make(chan domain.ActivityOwner, triggerBufferSize),
 		revisions:    newActivityRevisionCache(),
-		waiters:      make(map[common.Address]map[chan struct{}]struct{}),
+		waiters:      make(map[domain.ActivityOwner]map[chan struct{}]struct{}),
 	}, nil
 }
 
@@ -573,36 +573,39 @@ func (s *sqliteActivityStore) registerAddress(addr string, now time.Time) (creat
 // blocks on) already enriches tracking, instead of the flag only taking effect on the refresh
 // after that
 func (s *sqliteActivityStore) RegisterAndAwait(
-	fromAddress common.Address, includeTracking bool, timeout time.Duration,
+	owner domain.ActivityOwner, includeTracking bool, timeout time.Duration,
 ) (bool, error) {
-	addr := fromAddress.Hex()
+	if owner.Kind != domain.ActivityLookupFrom {
+		return false, fmt.Errorf("activity lookup kind %q is not supported by the SQLite store", owner.Kind)
+	}
+	addr := owner.Address.Hex()
 	created, err := s.registerAddress(addr, s.now())
 	if err != nil {
 		if errors.Is(err, domain.ErrActivityRegistryFull) {
 			return false, err
 		}
-		return false, fmt.Errorf("registering activity address %s: %w", fromAddress, err)
+		return false, fmt.Errorf("registering activity address %s: %w", owner, err)
 	}
 	if includeTracking {
 		if err := s.setIncludeTracking(context.Background(), addr); err != nil {
-			return false, fmt.Errorf("setting include_tracking for %s: %w", fromAddress, err)
+			return false, fmt.Errorf("setting include_tracking for %s: %w", owner, err)
 		}
 	}
 	if !created {
 		return s.isRefreshed(addr), nil
 	}
 	if timeout <= 0 {
-		s.signalTrigger(fromAddress)
+		s.signalTrigger(owner)
 		return false, nil
 	}
 
 	s.subMu.Lock()
 	ch := make(chan struct{})
-	s.addWaiterLocked(fromAddress, ch)
+	s.addWaiterLocked(owner, ch)
 	s.subMu.Unlock()
-	s.signalTrigger(fromAddress)
+	s.signalTrigger(owner)
 
-	defer s.removeWaiter(fromAddress, ch)
+	defer s.removeWaiter(owner, ch)
 
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
@@ -624,39 +627,39 @@ func (s *sqliteActivityStore) isRefreshed(addr string) bool {
 }
 
 // addWaiterLocked registers ch as a waiter for fromAddress's next refresh. Callers must hold subMu
-func (s *sqliteActivityStore) addWaiterLocked(fromAddress common.Address, ch chan struct{}) {
-	waiters, ok := s.waiters[fromAddress]
+func (s *sqliteActivityStore) addWaiterLocked(owner domain.ActivityOwner, ch chan struct{}) {
+	waiters, ok := s.waiters[owner]
 	if !ok {
 		waiters = make(map[chan struct{}]struct{})
-		s.waiters[fromAddress] = waiters
+		s.waiters[owner] = waiters
 	}
 	waiters[ch] = struct{}{}
 }
 
 // removeWaiter unregisters ch, dropping fromAddress's waiter set entirely once empty
-func (s *sqliteActivityStore) removeWaiter(fromAddress common.Address, ch chan struct{}) {
+func (s *sqliteActivityStore) removeWaiter(owner domain.ActivityOwner, ch chan struct{}) {
 	s.subMu.Lock()
 	defer s.subMu.Unlock()
 
-	waiters, ok := s.waiters[fromAddress]
+	waiters, ok := s.waiters[owner]
 	if !ok {
 		return
 	}
 	delete(waiters, ch)
 	if len(waiters) == 0 {
-		delete(s.waiters, fromAddress)
+		delete(s.waiters, owner)
 	}
 }
 
 // notifyWaiters wakes every RegisterAndAwait call currently blocked on fromAddress
-func (s *sqliteActivityStore) notifyWaiters(fromAddress common.Address) {
+func (s *sqliteActivityStore) notifyWaiters(owner domain.ActivityOwner) {
 	s.subMu.Lock()
 	defer s.subMu.Unlock()
 
-	for ch := range s.waiters[fromAddress] {
+	for ch := range s.waiters[owner] {
 		close(ch)
 	}
-	delete(s.waiters, fromAddress)
+	delete(s.waiters, owner)
 }
 
 // markRefreshed stamps addr's activity_address row as having completed at least one background
@@ -690,34 +693,34 @@ func (s *sqliteActivityStore) setIncludeTracking(ctx context.Context, addr strin
 
 // signalTrigger notifies ActivityEngine that fromAddress was just registered. It never blocks:
 // a full buffer just means this address waits for the next regular poll tick like before
-func (s *sqliteActivityStore) signalTrigger(fromAddress common.Address) {
+func (s *sqliteActivityStore) signalTrigger(owner domain.ActivityOwner) {
 	select {
-	case s.trigger <- fromAddress:
+	case s.trigger <- owner:
 	default:
 	}
 }
 
 // Triggers implements domain.ActivityTriggerable
-func (s *sqliteActivityStore) Triggers() <-chan common.Address {
+func (s *sqliteActivityStore) Triggers() <-chan domain.ActivityOwner {
 	return s.trigger
 }
 
 // GetActiveAddresses implements domain.ActivitySupervisedStore: every currently supervised
 // from_address, for ActivityEngine's poll tick to iterate
-func (s *sqliteActivityStore) GetActiveAddresses() ([]common.Address, error) {
+func (s *sqliteActivityStore) GetActiveAddresses() ([]domain.ActivityOwner, error) {
 	rows, err := s.db.Query("SELECT from_address FROM activity_address")
 	if err != nil {
 		return nil, fmt.Errorf("listing active activity addresses: %w", err)
 	}
 	defer rows.Close()
 
-	var addrs []common.Address
+	var addrs []domain.ActivityOwner
 	for rows.Next() {
 		var addr string
 		if err := rows.Scan(&addr); err != nil {
 			return nil, fmt.Errorf("scanning activity_address row: %w", err)
 		}
-		addrs = append(addrs, common.HexToAddress(addr))
+		addrs = append(addrs, domain.FromOwner(common.HexToAddress(addr)))
 	}
 	return addrs, rows.Err()
 }
@@ -735,8 +738,8 @@ func (s *sqliteActivityStore) GetActiveAddresses() ([]common.Address, error) {
 func (s *sqliteActivityStore) PruneIdle(olderThan time.Time) (int, error) {
 	s.subMu.Lock()
 	excluded := make([]string, 0, len(s.waiters))
-	for addr := range s.waiters {
-		excluded = append(excluded, addr.Hex())
+	for owner := range s.waiters {
+		excluded = append(excluded, owner.Address.Hex())
 	}
 	s.subMu.Unlock()
 
@@ -776,16 +779,19 @@ func (s *sqliteActivityStore) PruneIdle(olderThan time.Time) (int, error) {
 // fromAddress. A failed scan still rechecks the stored entries (keeping them all) before the error
 // is returned. Only ever called by ActivityEngine. A missing address row (not currently
 // registered) is a silent no-op — the regular tick already only iterates GetActiveAddresses
-func (s *sqliteActivityStore) RefreshAddress(ctx context.Context, fromAddress common.Address) error {
-	addr := fromAddress.Hex()
-	defer s.notifyWaiters(fromAddress)
+func (s *sqliteActivityStore) RefreshAddress(ctx context.Context, owner domain.ActivityOwner) error {
+	if owner.Kind != domain.ActivityLookupFrom {
+		return nil // never registered: RegisterAndAwait only accepts from_address lookups
+	}
+	addr := owner.Address.Hex()
+	defer s.notifyWaiters(owner)
 
 	addrRow, err := s.selectAddressRow(addr)
 	if err != nil {
 		if errors.Is(err, aggkitdb.ErrNotFound) {
 			return nil
 		}
-		return fmt.Errorf("loading activity address %s: %w", fromAddress, err)
+		return fmt.Errorf("loading activity address %s: %w", owner, err)
 	}
 	// generation is captured now, before any work: markRefreshed below only takes effect if the
 	// row is still on this same generation once the refresh finishes (see its own doc) — a
@@ -799,7 +805,7 @@ func (s *sqliteActivityStore) RefreshAddress(ctx context.Context, fromAddress co
 
 	cached, err := s.cachedEntries(addr)
 	if err != nil {
-		return fmt.Errorf("listing cached bridges for %s: %w", fromAddress, err)
+		return fmt.Errorf("listing cached bridges for %s: %w", owner, err)
 	}
 	// A stale-schema row is deliberately excluded from known too (see cachedEntries): otherwise
 	// the scanner's own dedup would treat it as already seen and never return it again, leaving
@@ -809,14 +815,14 @@ func (s *sqliteActivityStore) RefreshAddress(ctx context.Context, fromAddress co
 		known[key] = bridgetracker.KnownBridgeOf(entry)
 	}
 
-	found, invalidated, warnings, scanErr := s.scanner.BridgesFrom(ctx, fromAddress, known)
+	found, invalidated, warnings, scanErr := s.scanner.BridgesFrom(ctx, owner, known)
 	if scanErr != nil {
 		// nothing the failed scan returned can be trusted: keep every entry, just recheck them
 		found, invalidated = nil, nil
 	}
 	plan := bridgetracker.PlanActivityRefresh(cached, found, invalidated)
 	if err := s.forgetBridges(addr, plan.Removed); err != nil {
-		return fmt.Errorf("forgetting invalidated bridges for %s: %w", fromAddress, err)
+		return fmt.Errorf("forgetting invalidated bridges for %s: %w", owner, err)
 	}
 	for _, work := range plan.Items {
 		entry := s.refresher.Refresh(ctx, work.Item, work.Existing, includeTracking, s.now())
@@ -825,11 +831,11 @@ func (s *sqliteActivityStore) RefreshAddress(ctx context.Context, fromAddress co
 		}
 	}
 	if scanErr != nil {
-		return fmt.Errorf("scanning bridges from %s: %w", fromAddress, scanErr)
+		return fmt.Errorf("scanning bridges from %s: %w", owner, scanErr)
 	}
 
 	if err := s.recordScanWarnings(addr, warnings, s.now()); err != nil {
-		return fmt.Errorf("recording scan warnings for %s: %w", fromAddress, err)
+		return fmt.Errorf("recording scan warnings for %s: %w", owner, err)
 	}
 	lastWarnings, err := encodeWarnings(warnings)
 	if err != nil {
@@ -838,7 +844,7 @@ func (s *sqliteActivityStore) RefreshAddress(ctx context.Context, fromAddress co
 	if _, err := s.db.Exec(
 		"UPDATE activity_address SET last_warnings = ? WHERE from_address = ?", lastWarnings, addr,
 	); err != nil {
-		return fmt.Errorf("recording last_warnings for %s: %w", fromAddress, err)
+		return fmt.Errorf("recording last_warnings for %s: %w", owner, err)
 	}
 	return nil
 }
@@ -902,12 +908,12 @@ func (s *sqliteActivityStore) forgetBridges(addr string, keys []domain.BridgeKey
 // had never been requested before — mirrors ActivityCache.FlushActivity. Safe to call for an
 // address with nothing cached (no-op); a failure is logged, not propagated, same as
 // registerAddress/sqliteRegistry's own best-effort bookkeeping writes
-func (s *sqliteActivityStore) FlushActivity(fromAddress common.Address) {
-	s.revisions.invalidate(fromAddress.Hex())
-	res, err := s.db.Exec("DELETE FROM activity_address WHERE from_address = ?", fromAddress.Hex())
-	s.revisions.forget(fromAddress.Hex())
+func (s *sqliteActivityStore) FlushActivity(owner domain.ActivityOwner) {
+	s.revisions.invalidate(owner.Address.Hex())
+	res, err := s.db.Exec("DELETE FROM activity_address WHERE from_address = ?", owner.Address.Hex())
+	s.revisions.forget(owner.Address.Hex())
 	if err != nil {
-		s.logger.Warnf("bridgetracker: flushing activity cache for %s: %v", fromAddress, err)
+		s.logger.Warnf("bridgetracker: flushing activity cache for %s: %v", owner, err)
 		return
 	}
 	affected, err := res.RowsAffected()
@@ -1042,28 +1048,28 @@ func activityFilterClause(addr string, filter types.ActivityFilter) (string, []a
 // does not itself fetch anything. An address never registered returns an empty result, not an
 // error
 func (s *sqliteActivityStore) GetActivity(
-	ctx context.Context, fromAddress common.Address, includeTracking bool, filter types.ActivityFilter,
+	ctx context.Context, owner domain.ActivityOwner, includeTracking bool, filter types.ActivityFilter,
 	page domain.ActivityPage,
 ) ([]*domain.ActivityEntry, int, []domain.ActivityWarning, error) {
-	addr := fromAddress.Hex()
+	addr := owner.Address.Hex()
 
 	addrRow, err := s.selectAddressRowContext(ctx, addr)
 	if err != nil {
 		if errors.Is(err, aggkitdb.ErrNotFound) {
 			return []*domain.ActivityEntry{}, 0, nil, nil
 		}
-		return nil, 0, nil, fmt.Errorf("loading activity address %s: %w", fromAddress, err)
+		return nil, 0, nil, fmt.Errorf("loading activity address %s: %w", owner, err)
 	}
 
 	now := s.now()
 	if _, err := s.db.ExecContext(ctx,
 		"UPDATE activity_address SET last_access = ? WHERE from_address = ?", now.Unix(), addr,
 	); err != nil {
-		return nil, 0, nil, fmt.Errorf("touching last_access for %s: %w", fromAddress, err)
+		return nil, 0, nil, fmt.Errorf("touching last_access for %s: %w", owner, err)
 	}
 	if includeTracking {
 		if err := s.setIncludeTracking(ctx, addr); err != nil {
-			return nil, 0, nil, fmt.Errorf("setting include_tracking for %s: %w", fromAddress, err)
+			return nil, 0, nil, fmt.Errorf("setting include_tracking for %s: %w", owner, err)
 		}
 	}
 
@@ -1080,7 +1086,7 @@ func (s *sqliteActivityStore) GetActivity(
 	err = s.readSnapshot(ctx, func(q contextQuerier) error {
 		if err := q.QueryRowContext(ctx, "SELECT COUNT(*) FROM activity_bridge WHERE "+where, args...).
 			Scan(&total); err != nil {
-			return fmt.Errorf("counting cached bridges for %s: %w", fromAddress, err)
+			return fmt.Errorf("counting cached bridges for %s: %w", owner, err)
 		}
 		offset := page.Offset()
 		if offset >= uint64(total) || page.PageSize == 0 {
@@ -1089,7 +1095,7 @@ func (s *sqliteActivityStore) GetActivity(
 		if err := meddler.QueryAll(contextDB{ctx: ctx, db: q}, &rows,
 			"SELECT * FROM activity_bridge WHERE "+where+" ORDER BY "+activityPageOrder+" LIMIT ? OFFSET ?",
 			append(args, page.PageSize, offset)...); err != nil {
-			return fmt.Errorf("listing cached bridges for %s: %w", fromAddress, err)
+			return fmt.Errorf("listing cached bridges for %s: %w", owner, err)
 		}
 		return nil
 	})
@@ -1120,11 +1126,11 @@ func (s *sqliteActivityStore) GetActivity(
 // other row contributes its stored hash without its data being read. Runs under ctx. The result is
 // cached until the next write to the address's rows (see activityRevisionCache): the rows are read
 // once per change, not once per request
-func (s *sqliteActivityStore) GetActivityRevision(ctx context.Context, fromAddress common.Address) (string, error) {
+func (s *sqliteActivityStore) GetActivityRevision(ctx context.Context, owner domain.ActivityOwner) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	addr := fromAddress.Hex()
+	addr := owner.Address.Hex()
 	if revision, ok := s.revisions.get(addr); ok {
 		return revision, nil
 	}
@@ -1136,7 +1142,7 @@ func (s *sqliteActivityStore) GetActivityRevision(ctx context.Context, fromAddre
 			gi_sort, CASE WHEN length(revision_hash) = ? THEN x'' ELSE data END AS data
 		 FROM activity_bridge WHERE from_address = ? AND schema_version = ?`,
 		len(domain.ActivityEntryHash{}), addr, activitySchemaVersion); err != nil {
-		return "", fmt.Errorf("listing cached bridges for %s: %w", fromAddress, err)
+		return "", fmt.Errorf("listing cached bridges for %s: %w", owner, err)
 	}
 	var revision domain.ActivityRevision
 	for _, row := range rows {

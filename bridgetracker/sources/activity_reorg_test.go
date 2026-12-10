@@ -55,7 +55,7 @@ func (f *reorgScanFixture) key(gi int64) domain.BridgeKey {
 
 func (f *reorgScanFixture) scan(t *testing.T) ([]*domain.ScannedBridge, []domain.BridgeKey, []domain.ActivityWarning) {
 	t.Helper()
-	items, invalidated, warnings, err := f.source.BridgesFrom(t.Context(), common.HexToAddress(testFromAddress), f.known)
+	items, invalidated, warnings, err := f.source.BridgesFrom(t.Context(), domain.FromOwner(common.HexToAddress(testFromAddress)), f.known)
 	require.NoError(t, err)
 	return items, invalidated, warnings
 }

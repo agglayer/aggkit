@@ -38,10 +38,11 @@ type fakeActivityRegistry struct {
 	getActivityWarnings   []domain.ActivityWarning
 	getActivityErr        error
 
-	lastRegisterAddress         common.Address
+	lastRegisterOwner           domain.ActivityOwner
 	lastRegisterIncludeTracking bool
 	lastRegisterTimeout         time.Duration
-	lastFlushAddress            common.Address
+	lastFlushOwner              domain.ActivityOwner
+	lastGetOwner                domain.ActivityOwner
 	lastGetIncludeTrack         bool
 	lastGetFilter               types.ActivityFilter
 	lastGetPage                 domain.ActivityPage
@@ -54,27 +55,30 @@ func newFakeActivityRegistry() *fakeActivityRegistry {
 }
 
 func (f *fakeActivityRegistry) RegisterAndAwait(
-	fromAddress common.Address, includeTracking bool, timeout time.Duration,
+	owner domain.ActivityOwner, includeTracking bool, timeout time.Duration,
 ) (bool, error) {
 	f.calls = append(f.calls, "RegisterAndAwait")
-	f.lastRegisterAddress = fromAddress
+	f.lastRegisterOwner = owner
 	f.lastRegisterIncludeTracking = includeTracking
 	f.lastRegisterTimeout = timeout
 	return f.registerAndAwaitReady, f.registerAndAwaitErr
 }
 
-func (f *fakeActivityRegistry) GetActiveAddresses() ([]common.Address, error) { return nil, nil }
+func (f *fakeActivityRegistry) GetActiveAddresses() ([]domain.ActivityOwner, error) { return nil, nil }
 
-func (f *fakeActivityRegistry) RefreshAddress(context.Context, common.Address) error { return nil }
+func (f *fakeActivityRegistry) RefreshAddress(context.Context, domain.ActivityOwner) error {
+	return nil
+}
 
 func (f *fakeActivityRegistry) PruneIdle(time.Time) (int, error) { return 0, nil }
 
 // GetActivity serves page of getActivityEntries the way every store does, through the shared
 // domain.SelectActivityPage (the stores' own paging is covered by their tests)
 func (f *fakeActivityRegistry) GetActivity(
-	_ context.Context, _ common.Address, includeTracking bool, filter types.ActivityFilter, page domain.ActivityPage,
+	_ context.Context, owner domain.ActivityOwner, includeTracking bool, filter types.ActivityFilter, page domain.ActivityPage,
 ) ([]*domain.ActivityEntry, int, []domain.ActivityWarning, error) {
 	f.calls = append(f.calls, "GetActivity")
+	f.lastGetOwner = owner
 	f.lastGetIncludeTrack = includeTracking
 	f.lastGetFilter = filter
 	f.lastGetPage = page
@@ -85,9 +89,9 @@ func (f *fakeActivityRegistry) GetActivity(
 	return entries, total, f.getActivityWarnings, nil
 }
 
-func (f *fakeActivityRegistry) FlushActivity(fromAddress common.Address) {
+func (f *fakeActivityRegistry) FlushActivity(owner domain.ActivityOwner) {
 	f.calls = append(f.calls, "FlushActivity")
-	f.lastFlushAddress = fromAddress
+	f.lastFlushOwner = owner
 }
 
 var testActivityFromAddress = common.HexToAddress("0x1111111111111111111111111111111111111111")
@@ -120,7 +124,7 @@ func TestActivityCommandExecute_RegistersBeforeReading(t *testing.T) {
 	require.Empty(t, body.Bridges)
 
 	require.Equal(t, []string{"RegisterAndAwait", "GetActivity"}, registry.calls)
-	require.Equal(t, testActivityFromAddress, registry.lastRegisterAddress)
+	require.Equal(t, domain.FromOwner(testActivityFromAddress), registry.lastRegisterOwner)
 	require.Equal(t, 5*time.Second, registry.lastRegisterTimeout)
 }
 
@@ -136,7 +140,7 @@ func TestActivityCommandExecute_FlushCacheRunsBeforeRegister(t *testing.T) {
 	require.Equal(t, http.StatusOK, code)
 
 	require.Equal(t, []string{"FlushActivity", "RegisterAndAwait", "GetActivity"}, registry.calls)
-	require.Equal(t, testActivityFromAddress, registry.lastFlushAddress)
+	require.Equal(t, domain.FromOwner(testActivityFromAddress), registry.lastFlushOwner)
 }
 
 // TestActivityCommandExecute_InvalidFilterRejectedBeforeFlush verifies an invalid filterBridges

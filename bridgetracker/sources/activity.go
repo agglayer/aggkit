@@ -329,8 +329,12 @@ func invalidatedBridges(
 // Every network whose scan detected a reorg (a known bridge corrected or invalidated) counts it
 // in the activity reorg metrics (see bridgetracker/metrics).
 func (s *ActivitySource) BridgesFrom(
-	ctx context.Context, fromAddress common.Address, known map[domain.BridgeKey]domain.KnownBridge,
+	ctx context.Context, owner domain.ActivityOwner, known map[domain.BridgeKey]domain.KnownBridge,
 ) ([]*domain.ScannedBridge, []domain.BridgeKey, []domain.ActivityWarning, error) {
+	if owner.Kind != domain.ActivityLookupFrom {
+		return nil, nil, nil, fmt.Errorf("activity lookup kind %q is not supported", owner.Kind)
+	}
+	fromAddress := owner.Address
 	addr := fromAddress.Hex()
 
 	networkIDs := s.finder.NetworkIDs()
@@ -765,15 +769,19 @@ func (l *bridgeListScan) removedEntries() []domain.BridgeKey {
 // (bridgetracker.ClaimStateCache.CheckFresh), which stores the result and tells the tracker when
 // it changed. The on-chain sourceBridgeNetwork argument is bridge.NetworkID — the network the
 // bridge-creating tx was actually sent to — never bridge.Bridge.OriginNetwork, which can differ
-// for a re-bridged asset (see domain.ScannedBridge). The bridge's sender, when the bridge service
-// reports it, is passed along so a change seen by the tracker can refresh this activity address
+// for a re-bridged asset (see domain.ScannedBridge). The bridge's from_address and txn_sender, when
+// known, are passed along so a change seen by the tracker can refresh the activity owners of both
+// lookups (see bridgetracker.ActivityEngine's nudge)
 func (s *ActivitySource) IsClaimed(ctx context.Context, bridge *domain.ScannedBridge) (bool, error) {
-	var from common.Address
+	var from, txnSender common.Address
 	if bridge.Bridge.FromAddress != nil {
 		from = common.HexToAddress(string(*bridge.Bridge.FromAddress))
 	}
+	if common.IsHexAddress(string(bridge.Bridge.TxnSender)) {
+		txnSender = common.HexToAddress(string(bridge.Bridge.TxnSender))
+	}
 	key := ClaimStateKeyOf(bridge.Bridge.DestinationNetwork, bridge.NetworkID, bridge.Bridge.DepositCount)
-	return s.claimStates.CheckFresh(ctx, key, from)
+	return s.claimStates.CheckFresh(ctx, key, from, txnSender)
 }
 
 // ClaimInfo implements bridgetracker.ActivityClaimChecker: it asks bridge's destination

@@ -5,10 +5,7 @@ package mocks
 import (
 	context "context"
 
-	common "github.com/ethereum/go-ethereum/common"
-
 	domain "github.com/agglayer/aggkit/bridgetracker/domain"
-
 	mock "github.com/stretchr/testify/mock"
 )
 
@@ -25,9 +22,9 @@ func (_m *ActivityBridgeScanner) EXPECT() *ActivityBridgeScanner_Expecter {
 	return &ActivityBridgeScanner_Expecter{mock: &_m.Mock}
 }
 
-// BridgesFrom provides a mock function with given fields: ctx, fromAddress, known
-func (_m *ActivityBridgeScanner) BridgesFrom(ctx context.Context, fromAddress common.Address, known map[domain.BridgeKey]domain.KnownBridge) ([]*domain.ScannedBridge, []domain.BridgeKey, []domain.ActivityWarning, error) {
-	ret := _m.Called(ctx, fromAddress, known)
+// BridgesFrom provides a mock function with given fields: ctx, owner, known
+func (_m *ActivityBridgeScanner) BridgesFrom(ctx context.Context, owner domain.ActivityOwner, known map[domain.BridgeKey]domain.KnownBridge) ([]*domain.ScannedBridge, []domain.BridgeKey, []domain.ActivityWarning, error) {
+	ret := _m.Called(ctx, owner, known)
 
 	if len(ret) == 0 {
 		panic("no return value specified for BridgesFrom")
@@ -37,35 +34,35 @@ func (_m *ActivityBridgeScanner) BridgesFrom(ctx context.Context, fromAddress co
 	var r1 []domain.BridgeKey
 	var r2 []domain.ActivityWarning
 	var r3 error
-	if rf, ok := ret.Get(0).(func(context.Context, common.Address, map[domain.BridgeKey]domain.KnownBridge) ([]*domain.ScannedBridge, []domain.BridgeKey, []domain.ActivityWarning, error)); ok {
-		return rf(ctx, fromAddress, known)
+	if rf, ok := ret.Get(0).(func(context.Context, domain.ActivityOwner, map[domain.BridgeKey]domain.KnownBridge) ([]*domain.ScannedBridge, []domain.BridgeKey, []domain.ActivityWarning, error)); ok {
+		return rf(ctx, owner, known)
 	}
-	if rf, ok := ret.Get(0).(func(context.Context, common.Address, map[domain.BridgeKey]domain.KnownBridge) []*domain.ScannedBridge); ok {
-		r0 = rf(ctx, fromAddress, known)
+	if rf, ok := ret.Get(0).(func(context.Context, domain.ActivityOwner, map[domain.BridgeKey]domain.KnownBridge) []*domain.ScannedBridge); ok {
+		r0 = rf(ctx, owner, known)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).([]*domain.ScannedBridge)
 		}
 	}
 
-	if rf, ok := ret.Get(1).(func(context.Context, common.Address, map[domain.BridgeKey]domain.KnownBridge) []domain.BridgeKey); ok {
-		r1 = rf(ctx, fromAddress, known)
+	if rf, ok := ret.Get(1).(func(context.Context, domain.ActivityOwner, map[domain.BridgeKey]domain.KnownBridge) []domain.BridgeKey); ok {
+		r1 = rf(ctx, owner, known)
 	} else {
 		if ret.Get(1) != nil {
 			r1 = ret.Get(1).([]domain.BridgeKey)
 		}
 	}
 
-	if rf, ok := ret.Get(2).(func(context.Context, common.Address, map[domain.BridgeKey]domain.KnownBridge) []domain.ActivityWarning); ok {
-		r2 = rf(ctx, fromAddress, known)
+	if rf, ok := ret.Get(2).(func(context.Context, domain.ActivityOwner, map[domain.BridgeKey]domain.KnownBridge) []domain.ActivityWarning); ok {
+		r2 = rf(ctx, owner, known)
 	} else {
 		if ret.Get(2) != nil {
 			r2 = ret.Get(2).([]domain.ActivityWarning)
 		}
 	}
 
-	if rf, ok := ret.Get(3).(func(context.Context, common.Address, map[domain.BridgeKey]domain.KnownBridge) error); ok {
-		r3 = rf(ctx, fromAddress, known)
+	if rf, ok := ret.Get(3).(func(context.Context, domain.ActivityOwner, map[domain.BridgeKey]domain.KnownBridge) error); ok {
+		r3 = rf(ctx, owner, known)
 	} else {
 		r3 = ret.Error(3)
 	}
@@ -80,15 +77,15 @@ type ActivityBridgeScanner_BridgesFrom_Call struct {
 
 // BridgesFrom is a helper method to define mock.On call
 //   - ctx context.Context
-//   - fromAddress common.Address
+//   - owner domain.ActivityOwner
 //   - known map[domain.BridgeKey]domain.KnownBridge
-func (_e *ActivityBridgeScanner_Expecter) BridgesFrom(ctx interface{}, fromAddress interface{}, known interface{}) *ActivityBridgeScanner_BridgesFrom_Call {
-	return &ActivityBridgeScanner_BridgesFrom_Call{Call: _e.mock.On("BridgesFrom", ctx, fromAddress, known)}
+func (_e *ActivityBridgeScanner_Expecter) BridgesFrom(ctx interface{}, owner interface{}, known interface{}) *ActivityBridgeScanner_BridgesFrom_Call {
+	return &ActivityBridgeScanner_BridgesFrom_Call{Call: _e.mock.On("BridgesFrom", ctx, owner, known)}
 }
 
-func (_c *ActivityBridgeScanner_BridgesFrom_Call) Run(run func(ctx context.Context, fromAddress common.Address, known map[domain.BridgeKey]domain.KnownBridge)) *ActivityBridgeScanner_BridgesFrom_Call {
+func (_c *ActivityBridgeScanner_BridgesFrom_Call) Run(run func(ctx context.Context, owner domain.ActivityOwner, known map[domain.BridgeKey]domain.KnownBridge)) *ActivityBridgeScanner_BridgesFrom_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(context.Context), args[1].(common.Address), args[2].(map[domain.BridgeKey]domain.KnownBridge))
+		run(args[0].(context.Context), args[1].(domain.ActivityOwner), args[2].(map[domain.BridgeKey]domain.KnownBridge))
 	})
 	return _c
 }
@@ -98,7 +95,7 @@ func (_c *ActivityBridgeScanner_BridgesFrom_Call) Return(found []*domain.Scanned
 	return _c
 }
 
-func (_c *ActivityBridgeScanner_BridgesFrom_Call) RunAndReturn(run func(context.Context, common.Address, map[domain.BridgeKey]domain.KnownBridge) ([]*domain.ScannedBridge, []domain.BridgeKey, []domain.ActivityWarning, error)) *ActivityBridgeScanner_BridgesFrom_Call {
+func (_c *ActivityBridgeScanner_BridgesFrom_Call) RunAndReturn(run func(context.Context, domain.ActivityOwner, map[domain.BridgeKey]domain.KnownBridge) ([]*domain.ScannedBridge, []domain.BridgeKey, []domain.ActivityWarning, error)) *ActivityBridgeScanner_BridgesFrom_Call {
 	_c.Call.Return(run)
 	return _c
 }

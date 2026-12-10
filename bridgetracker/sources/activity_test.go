@@ -248,7 +248,7 @@ func TestActivitySource_BridgesFrom_PaginatesAndScansEveryNetwork(t *testing.T) 
 
 	source := mustNewActivitySource(t, lister, nil, testLogger)
 
-	items, _, warnings, err := source.BridgesFrom(t.Context(), common.HexToAddress(testFromAddress), nil)
+	items, _, warnings, err := source.BridgesFrom(t.Context(), domain.FromOwner(common.HexToAddress(testFromAddress)), nil)
 	require.NoError(t, err)
 	require.Empty(t, warnings)
 	require.Len(t, items, 4)
@@ -277,7 +277,7 @@ func TestActivitySource_BridgesFrom_SkipsSyncStatusWhenRPCDisabled(t *testing.T)
 	lister := fakeNetworkLister{networkIDs: []uint32{1}, url: url}
 	source := mustNewActivitySource(t, lister, nil, testLogger)
 
-	_, _, warnings, err := source.BridgesFrom(t.Context(), common.HexToAddress(testFromAddress), nil)
+	_, _, warnings, err := source.BridgesFrom(t.Context(), domain.FromOwner(common.HexToAddress(testFromAddress)), nil)
 	require.NoError(t, err)
 	require.Empty(t, warnings)
 	require.Equal(t, int32(0), svc.syncStatusCalls.Load())
@@ -301,7 +301,7 @@ func TestActivitySource_BridgesFrom_SkipsUnreachableNetworkAndWarns(t *testing.T
 
 	source := mustNewActivitySource(t, lister, nil, testLogger)
 
-	items, _, warnings, err := source.BridgesFrom(t.Context(), common.HexToAddress(testFromAddress), nil)
+	items, _, warnings, err := source.BridgesFrom(t.Context(), domain.FromOwner(common.HexToAddress(testFromAddress)), nil)
 	require.NoError(t, err)
 	require.Len(t, items, 1)
 	require.Equal(t, int64(1), items[0].Bridge.GlobalIndex.ToBigInt().Int64())
@@ -368,7 +368,7 @@ func TestActivitySource_BridgesFrom_BoundsConcurrentNetworkScans(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		_, _, _, _ = source.BridgesFrom(context.Background(), common.HexToAddress(testFromAddress), nil)
+		_, _, _, _ = source.BridgesFrom(context.Background(), domain.FromOwner(common.HexToAddress(testFromAddress)), nil)
 		close(done)
 	}()
 
@@ -767,7 +767,7 @@ func TestActivitySource_BridgesFrom_RPCMerge(t *testing.T) {
 		}}
 		source := activitySourceWithRPC(lister, rpc)
 
-		items, _, warnings, err := source.BridgesFrom(t.Context(), common.HexToAddress(testFromAddress), nil)
+		items, _, warnings, err := source.BridgesFrom(t.Context(), domain.FromOwner(common.HexToAddress(testFromAddress)), nil)
 		require.NoError(t, err)
 		require.Empty(t, warnings)
 		sourceByGlobalIndex := make(map[int64]domain.ActivitySourceKind, len(items))
@@ -794,7 +794,7 @@ func TestActivitySource_BridgesFrom_RPCMerge(t *testing.T) {
 		}}
 		source := activitySourceWithRPC(lister, rpc)
 
-		items, _, warnings, err := source.BridgesFrom(t.Context(), common.HexToAddress(testFromAddress), nil)
+		items, _, warnings, err := source.BridgesFrom(t.Context(), domain.FromOwner(common.HexToAddress(testFromAddress)), nil)
 		require.NoError(t, err)
 		require.Len(t, items, 2)
 		require.Len(t, warnings, 1)
@@ -817,7 +817,7 @@ func TestActivitySource_BridgesFrom_RPCMerge(t *testing.T) {
 		}}
 		source := activitySourceWithRPC(lister, rpc)
 
-		items, _, warnings, err := source.BridgesFrom(t.Context(), common.HexToAddress(testFromAddress), nil)
+		items, _, warnings, err := source.BridgesFrom(t.Context(), domain.FromOwner(common.HexToAddress(testFromAddress)), nil)
 		require.NoError(t, err)
 		require.Len(t, items, 1)
 		require.Empty(t, warnings)
@@ -835,7 +835,7 @@ func TestActivitySource_BridgesFrom_RPCMerge(t *testing.T) {
 		source := activitySourceWithRPC(lister, stubRPCScanner{}) // RPC finds nothing new this time
 		known := map[domain.BridgeKey]domain.KnownBridge{{NetworkID: 1}: {Source: domain.ActivitySourceRPC, NetworkID: 1}}
 
-		items, _, warnings, err := source.BridgesFrom(t.Context(), common.HexToAddress(testFromAddress), known)
+		items, _, warnings, err := source.BridgesFrom(t.Context(), domain.FromOwner(common.HexToAddress(testFromAddress)), known)
 		require.NoError(t, err)
 		require.Empty(t, warnings)
 		require.Len(t, items, 1)
@@ -863,7 +863,7 @@ func TestActivitySource_BridgesFrom_RPCMerge(t *testing.T) {
 			keyOf(moved): {TxHash: moved.TxHash, BlockNum: 100, NetworkID: 1, DepositCount: moved.DepositCount},
 		}
 
-		items, _, warnings, err := source.BridgesFrom(t.Context(), common.HexToAddress(testFromAddress), known)
+		items, _, warnings, err := source.BridgesFrom(t.Context(), domain.FromOwner(common.HexToAddress(testFromAddress)), known)
 		require.NoError(t, err)
 		require.Len(t, items, 2) // the REST bridge (index 1) plus the reconciled, moved one (index 2)
 		var reconciled *domain.ScannedBridge
@@ -886,7 +886,7 @@ func TestActivitySource_BridgesFrom_RPCMerge(t *testing.T) {
 		}}
 		source := activitySourceWithRPC(lister, rpc)
 
-		items, _, warnings, err := source.BridgesFrom(t.Context(), common.HexToAddress(testFromAddress), nil)
+		items, _, warnings, err := source.BridgesFrom(t.Context(), domain.FromOwner(common.HexToAddress(testFromAddress)), nil)
 		require.NoError(t, err)
 		require.Len(t, items, 1)
 		require.Equal(t, int64(3), items[0].Bridge.GlobalIndex.ToBigInt().Int64())
@@ -910,7 +910,7 @@ func TestActivitySource_BridgesFrom_RPCMerge(t *testing.T) {
 		// still reports it at
 		known := map[domain.BridgeKey]domain.KnownBridge{keyOf(unchanged): knownBridge(unchanged, "", false)}
 
-		items, _, warnings, err := source.BridgesFrom(t.Context(), common.HexToAddress(testFromAddress), known)
+		items, _, warnings, err := source.BridgesFrom(t.Context(), domain.FromOwner(common.HexToAddress(testFromAddress)), known)
 		require.NoError(t, err)
 		require.Len(t, items, 1)
 		require.Equal(t, int64(4), items[0].Bridge.GlobalIndex.ToBigInt().Int64())
@@ -930,7 +930,7 @@ func TestActivitySource_BridgesFrom_RPCMerge(t *testing.T) {
 			keyOf(moved): {TxHash: moved.TxHash, BlockNum: 100, NetworkID: 2, DepositCount: moved.DepositCount},
 		}
 
-		items, _, warnings, err := source.BridgesFrom(t.Context(), common.HexToAddress(testFromAddress), known)
+		items, _, warnings, err := source.BridgesFrom(t.Context(), domain.FromOwner(common.HexToAddress(testFromAddress)), known)
 		require.NoError(t, err)
 		require.Len(t, items, 1, "the moved bridge must be re-surfaced so ActivityCache overwrites the stale cached BlockNum")
 		require.Equal(t, uint64(200), items[0].Bridge.BlockNum)
@@ -942,7 +942,7 @@ func TestActivitySource_BridgesFrom_RPCMerge(t *testing.T) {
 		rpc := stubRPCScanner{err: errors.New("rpc down")}
 		source := activitySourceWithRPC(lister, rpc)
 
-		items, _, warnings, err := source.BridgesFrom(t.Context(), common.HexToAddress(testFromAddress), nil)
+		items, _, warnings, err := source.BridgesFrom(t.Context(), domain.FromOwner(common.HexToAddress(testFromAddress)), nil)
 		require.NoError(t, err)
 		require.Empty(t, items)
 		require.Len(t, warnings, 1)
@@ -961,7 +961,7 @@ func TestActivitySource_BridgesFrom_RPCMerge(t *testing.T) {
 		rpc := stubRPCScanner{err: errors.New("rpc down")}
 		source := activitySourceWithRPC(lister, rpc)
 
-		items, _, warnings, err := source.BridgesFrom(t.Context(), common.HexToAddress(testFromAddress), nil)
+		items, _, warnings, err := source.BridgesFrom(t.Context(), domain.FromOwner(common.HexToAddress(testFromAddress)), nil)
 		require.NoError(t, err)
 		require.Len(t, items, 1) // other's bridge was already filtered server-side by from_address
 		require.Empty(t, warnings)
@@ -980,7 +980,7 @@ func TestActivitySource_BridgesFrom_RPCMerge(t *testing.T) {
 			gone: {NetworkID: 2, DepositCount: 9, Source: domain.ActivitySourceRPC, BlockNum: 150},
 		}
 
-		items, invalidated, _, err := source.BridgesFrom(t.Context(), common.HexToAddress(testFromAddress), known)
+		items, invalidated, _, err := source.BridgesFrom(t.Context(), domain.FromOwner(common.HexToAddress(testFromAddress)), known)
 		require.NoError(t, err)
 		require.Empty(t, items)
 		require.Equal(t, []domain.BridgeKey{gone}, invalidated)
@@ -995,7 +995,7 @@ func TestActivitySource_BridgesFrom_RPCMerge(t *testing.T) {
 			{NetworkID: 2, DepositCount: 9}: {NetworkID: 2, DepositCount: 9, Source: domain.ActivitySourceRPC, BlockNum: 150},
 		}
 
-		_, invalidated, _, err := source.BridgesFrom(t.Context(), common.HexToAddress(testFromAddress), known)
+		_, invalidated, _, err := source.BridgesFrom(t.Context(), domain.FromOwner(common.HexToAddress(testFromAddress)), known)
 		require.NoError(t, err)
 		require.Empty(t, invalidated, "aging out of the window is expected, not a sign the bridge was reorged away")
 	})
@@ -1160,7 +1160,7 @@ func TestActivitySource_BridgesFrom_MalformedNetworkDoesNotAffectHealthyOne(t *t
 		keyOf(cached): knownBridge(cached, domain.ActivitySourceBridgeService, false),
 	}
 
-	items, invalidated, warnings, err := source.BridgesFrom(t.Context(), common.HexToAddress(testFromAddress), known)
+	items, invalidated, warnings, err := source.BridgesFrom(t.Context(), domain.FromOwner(common.HexToAddress(testFromAddress)), known)
 	require.NoError(t, err)
 
 	require.Len(t, items, 1, "the healthy network's bridge is returned")

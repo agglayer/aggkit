@@ -297,6 +297,7 @@ func (cmd *activityCommand) Execute(c *gin.Context) (int, any, *types.ErrorData)
 		return 0, nil, &types.ErrorData{Code: http.StatusBadRequest, Message: "invalid from_address parameter"}
 	}
 	fromAddress := common.HexToAddress(addrStr)
+	owner := domain.FromOwner(fromAddress)
 	includeTracking := c.Query(includeTrackingQueryParam) == queryValueTrue
 
 	// Validate before mutating anything: a bad filterBridges/page_number/page_size value must
@@ -314,7 +315,7 @@ func (cmd *activityCommand) Execute(c *gin.Context) (int, any, *types.ErrorData)
 	}
 
 	if flushCacheRequested(c, cmd.developerMode) {
-		cmd.registry.FlushActivity(fromAddress)
+		cmd.registry.FlushActivity(owner)
 	}
 
 	// includeTracking is threaded into RegisterAndAwait itself, not only the GetActivity call
@@ -324,7 +325,7 @@ func (cmd *activityCommand) Execute(c *gin.Context) (int, any, *types.ErrorData)
 	// flush_cache=true (the natural "give me fresh data including tracking" call) could never
 	// observe Tracking: the flush above resets the flag, and GetActivity only sets it again after
 	// this refresh has already run with tracking disabled.
-	ready, err := cmd.registry.RegisterAndAwait(fromAddress, includeTracking, cmd.resolveTimeout)
+	ready, err := cmd.registry.RegisterAndAwait(owner, includeTracking, cmd.resolveTimeout)
 	if err != nil {
 		if errors.Is(err, domain.ErrActivityRegistryFull) {
 			return 0, nil, &types.ErrorData{
@@ -348,7 +349,7 @@ func (cmd *activityCommand) Execute(c *gin.Context) (int, any, *types.ErrorData)
 
 	// the revision is read BEFORE the entries (see domain.ActivityRevisionReader): a refresh landing
 	// in between can only make the entries newer than the revision reported, never older
-	revision, hasRevision, err := cmd.activityRevision(c.Request.Context(), fromAddress)
+	revision, hasRevision, err := cmd.activityRevision(c.Request.Context(), owner)
 	if err != nil {
 		return 0, nil, &types.ErrorData{Code: http.StatusInternalServerError, Message: aggkitcommon.RedactError(err)}
 	}
@@ -361,7 +362,7 @@ func (cmd *activityCommand) Execute(c *gin.Context) (int, any, *types.ErrorData)
 
 	// the store applies the page itself: it returns only this page, in order,
 	// plus the total number of matching bridges
-	entries, total, warnings, err := cmd.registry.GetActivity(c.Request.Context(), fromAddress, includeTracking,
+	entries, total, warnings, err := cmd.registry.GetActivity(c.Request.Context(), owner, includeTracking,
 		filter, domain.ActivityPage{PageNumber: pageNumber, PageSize: pageSize})
 	if err != nil {
 		return 0, nil, &types.ErrorData{Code: http.StatusInternalServerError, Message: aggkitcommon.RedactError(err)}
@@ -380,17 +381,17 @@ func (cmd *activityCommand) Execute(c *gin.Context) (int, any, *types.ErrorData)
 	}, nil
 }
 
-// activityRevision is fromAddress's revision as served by the registry when it implements
+// activityRevision is owner's revision as served by the registry when it implements
 // domain.ActivityRevisionReader (kept true), and domain.EmptyActivityRevision with kept false
 // when it does not: that constant says nothing about the address's activity
 func (cmd *activityCommand) activityRevision(
-	ctx context.Context, fromAddress common.Address,
+	ctx context.Context, owner domain.ActivityOwner,
 ) (revision string, kept bool, err error) {
 	reader, ok := cmd.registry.(domain.ActivityRevisionReader)
 	if !ok {
 		return domain.EmptyActivityRevision, false, nil
 	}
-	revision, err = reader.GetActivityRevision(ctx, fromAddress)
+	revision, err = reader.GetActivityRevision(ctx, owner)
 	return revision, true, err
 }
 

@@ -19,20 +19,20 @@ var otherFromAddress = common.HexToAddress("0x2222222222222222222222222222222222
 
 // scanFor scripts the next BridgesFrom call for addr
 func (h *activityHarness) scanFor(addr common.Address, found []*domain.ScannedBridge, invalidated ...domain.BridgeKey) {
-	h.scanner.EXPECT().BridgesFrom(mock.Anything, addr, mock.Anything).Return(found, invalidated, nil, nil).Once()
+	h.scanner.EXPECT().BridgesFrom(mock.Anything, domain.FromOwner(addr), mock.Anything).Return(found, invalidated, nil, nil).Once()
 }
 
 // entriesOf refreshes nothing: it returns what the store serves for addr
 func (h *activityHarness) entriesOf(addr common.Address) []*domain.ActivityEntry {
 	h.t.Helper()
-	entries, _, _, err := h.store.GetActivity(h.t.Context(), addr, false, types.ActivityFilterAll, allActivity)
+	entries, _, _, err := h.store.GetActivity(h.t.Context(), domain.FromOwner(addr), false, types.ActivityFilterAll, allActivity)
 	require.NoError(h.t, err)
 	return entries
 }
 
 func (h *activityHarness) refreshOf(addr common.Address) []*domain.ActivityEntry {
 	h.t.Helper()
-	require.NoError(h.t, h.store.RefreshAddress(h.t.Context(), addr))
+	require.NoError(h.t, h.store.RefreshAddress(h.t.Context(), domain.FromOwner(addr)))
 	return h.entriesOf(addr)
 }
 
@@ -87,7 +87,7 @@ func TestActivityIdentity_SameBridgeOfTwoAddressesStaysSeparate(t *testing.T) {
 			require.Equal(t, revisionA, h.revision(), "B's changes never touch A's revision")
 
 			// flushing B cascades to B only
-			h.store.FlushActivity(otherFromAddress)
+			h.store.FlushActivity(domain.FromOwner(otherFromAddress))
 			require.Len(t, h.entries(), 1)
 		})
 	}

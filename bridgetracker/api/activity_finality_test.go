@@ -10,7 +10,6 @@ import (
 	bridgeservicetypes "github.com/agglayer/aggkit/bridgeservice/types"
 	"github.com/agglayer/aggkit/bridgetracker/domain"
 	"github.com/agglayer/aggkit/bridgetracker/types"
-	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 )
 
@@ -23,7 +22,7 @@ type fakeRevisionActivityRegistry struct {
 	revisionErr error
 }
 
-func (f *fakeRevisionActivityRegistry) GetActivityRevision(context.Context, common.Address) (string, error) {
+func (f *fakeRevisionActivityRegistry) GetActivityRevision(context.Context, domain.ActivityOwner) (string, error) {
 	f.calls = append(f.calls, "GetActivityRevision")
 	return f.revision, f.revisionErr
 }

@@ -35,7 +35,7 @@ func TestSQLiteActivityStoreBackfillsRevisionHashes(t *testing.T) {
 			entry))
 		want = want.Add(domain.HashActivityEntry(entry))
 	}
-	got, err := store.GetActivityRevision(t.Context(), testFromAddress)
+	got, err := store.GetActivityRevision(t.Context(), domain.FromOwner(testFromAddress))
 	require.NoError(t, err)
 	require.Equal(t, want.String(), got)
 
@@ -55,7 +55,7 @@ func TestSQLiteActivityStoreBackfillsRevisionHashes(t *testing.T) {
 	_, err = store.db.Exec("UPDATE activity_bridge SET data = x'00'") // nothing may be decoded any more
 	require.NoError(t, err)
 	store.revisions.reset() // the rows were changed behind the store's back
-	got, err = store.GetActivityRevision(t.Context(), testFromAddress)
+	got, err = store.GetActivityRevision(t.Context(), domain.FromOwner(testFromAddress))
 	require.NoError(t, err)
 	var wantWithout3 domain.ActivityRevision
 	for i := range n {
