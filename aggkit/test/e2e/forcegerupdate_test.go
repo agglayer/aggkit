@@ -317,12 +317,12 @@ func TestForceGERUpdateE2E(t *testing.T) {
 	// L1<->L2 bridge health check that TestMain runs (see testmain_test.go), which can then time out
 	// even though this test's own assertions pass. Rather than skipping unconditionally, this test
 	// only runs when explicitly opted into via RUN_FORCE_GER_UPDATE_E2E=true — the dedicated CI job
-	// (see workflow test-go-e2e.yml / make test-e2e-force_ger_update) sets that AND
+	// (see workflow aggkit-test-go-e2e.yml / make test-e2e-force_ger_update) sets that AND
 	// E2E_SKIP_POSTTEST_BRIDGE_CHECK=true (see testmain_test.go) so it runs in isolation without
 	// perturbing the main e2e suite. The normal `make test-e2e` run (no env vars) still skips here.
 	if os.Getenv("RUN_FORCE_GER_UPDATE_E2E") != "true" {
 		t.Skip("set RUN_FORCE_GER_UPDATE_E2E=true to run this isolated e2e " +
-			"(see workflow test-go-e2e.yml / make test-e2e-force_ger_update)")
+			"(see workflow aggkit-test-go-e2e.yml / make test-e2e-force_ger_update)")
 	}
 	testForceGERUpdateE2E(t)
 }

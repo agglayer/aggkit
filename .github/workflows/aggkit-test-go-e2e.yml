@@ -1,15 +1,12 @@
 name: Go E2E Tests
 
 on:
-  pull_request: {}
+  # ci-gate runs it when aggkit changes
+  workflow_call: {}
   workflow_dispatch: {}
   # Uncomment to run on schedule (e.g., nightly)
   # schedule:
   #   - cron: "0 2 * * *"  # Run at 2 AM UTC daily
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
 
 permissions: {}
 
@@ -27,7 +24,7 @@ jobs:
           persist-credentials: false
 
       - name: Build Docker image
-        run: make build-docker
+        run: make -C aggkit build-docker
 
       - name: Save Docker image
         run: docker save aggkit:local -o /tmp/aggkit-image.tar
@@ -53,14 +50,14 @@ jobs:
 
       - name: Pull Docker images from compose files
         run: |
-          cd test/e2e/envs/anvil-2chains
+          cd aggkit/test/e2e/envs/anvil-2chains
           # Digest-pinned kurtosis-cdk anvil snapshot images. The aggkit services
           # deliberately use the locally built aggkit:local image and are excluded.
           docker compose pull anvil-001 l2-anvil-001 l2-anvil-002 agglayer
 
       - name: Save pulled Docker images
         run: |
-          mapfile -t imgs < <(cd test/e2e/envs/anvil-2chains && \
+          mapfile -t imgs < <(cd aggkit/test/e2e/envs/anvil-2chains && \
             docker compose config --images | grep -v 'aggkit:local' | sort -u)
           docker save "${imgs[@]}" -o /tmp/docker-images.tar
 
@@ -207,7 +204,7 @@ jobs:
       - name: Run E2E tests
         env:
           AGGKIT_E2E_ENV: ${{ matrix.env }}
-        run: make test-e2e TEST_RUN="${{ matrix.run }}"
+        run: make -C aggkit test-e2e TEST_RUN="${{ matrix.run }}"
 
       - name: Upload test results
         if: always()
@@ -217,8 +214,8 @@ jobs:
           # actions/upload-artifact@v4 requires unique artifact names within a workflow run.
           name: e2e-test-results-${{ matrix.env }}-${{ matrix.group }}
           path: |
-            test/e2e/*.log
-            test/e2e/envs/**/logs/
+            aggkit/test/e2e/*.log
+            aggkit/test/e2e/envs/**/logs/
           if-no-files-found: ignore
 
   test-go-e2e-force-ger-update:
@@ -264,7 +261,7 @@ jobs:
       - name: Run force_ger_update E2E test
         env:
           AGGKIT_E2E_ENV: anvil-2chains
-        run: make test-e2e-force_ger_update
+        run: make -C aggkit test-e2e-force_ger_update
 
       - name: Upload test results
         if: always()
@@ -272,6 +269,6 @@ jobs:
         with:
           name: e2e-test-results-force-ger-update
           path: |
-            test/e2e/*.log
-            test/e2e/envs/**/logs/
+            aggkit/test/e2e/*.log
+            aggkit/test/e2e/envs/**/logs/
           if-no-files-found: ignore

@@ -56,7 +56,18 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          fetch-depth: 0  # the version of the image comes from git describe
           persist-credentials: false
+
+      - name: Set build information
+        id: info
+        run: |
+          {
+            echo "VERSION=$(git describe --tags --always)"
+            echo "GIT_REV=$(git rev-parse --short HEAD)"
+            echo "GIT_BRANCH=${GITHUB_HEAD_REF:-${GITHUB_REF#refs/heads/}}"
+            echo "BUILD_DATE=$(LANG=US date +'%a, %d %b %Y %X %z')"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Docker meta (prod)
         id: meta_prod
@@ -112,7 +123,7 @@ jobs:
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
         with:
-          context: .
+          context: aggkit
           push: false
           platforms: ${{ matrix.platform }}
           labels: ${{ (matrix.variant.suffix == '') && steps.meta_prod.outputs.labels || steps.meta_dev.outputs.labels }}
@@ -120,6 +131,10 @@ jobs:
           cache-to: type=gha,mode=max
           build-args: |
             INCLUDE_SHELL=${{ matrix.variant.include_shell }}
+            VERSION=${{ steps.info.outputs.VERSION }}
+            GIT_REV=${{ steps.info.outputs.GIT_REV }}
+            GIT_BRANCH=${{ steps.info.outputs.GIT_BRANCH }}
+            BUILD_DATE=${{ steps.info.outputs.BUILD_DATE }}
           outputs: type=image,name=${{ (matrix.variant.suffix == '') && steps.image_builder_prod.outputs.IMAGE || steps.image_builder_dev.outputs.IMAGE }},push-by-digest=true,push=true
 
       - name: Verify version in image

@@ -3,27 +3,9 @@ name: Test GER Validator Signer Image
 # ger_validator_signer is its own Go module and has its own docker image, separate from the aggkit one
 
 on:
-  push:
-    branches:
-      - main
-      - develop
-      - 'release/**'
-    paths:
-      - 'tools/ger_validator_signer/**'
-      - 'Makefile'
-      - 'version.mk'
-      - '.github/workflows/test-ger-validator-signer-image.yml'
-  pull_request:
-    paths:
-      - 'tools/ger_validator_signer/**'
-      - 'Makefile'
-      - 'version.mk'
-      - '.github/workflows/test-ger-validator-signer-image.yml'
+  # ci-gate runs it when ger_validator_signer changes
+  workflow_call: {}
   workflow_dispatch: {}
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
 
 permissions: {}
 
@@ -45,7 +27,7 @@ jobs:
           persist-credentials: false
 
       - name: Build the image
-        run: make build-docker-ger_validator_signer
+        run: make -C ger_validator_signer build-docker
 
       - name: Verify version in image
         run: |

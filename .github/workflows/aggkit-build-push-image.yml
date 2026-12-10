@@ -40,7 +40,18 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          fetch-depth: 0  # the version of the image comes from git describe
           persist-credentials: false
+
+      - name: Set build information
+        id: info
+        run: |
+          {
+            echo "VERSION=$(git describe --tags --always)"
+            echo "GIT_REV=$(git rev-parse --short HEAD)"
+            echo "GIT_BRANCH=${GITHUB_HEAD_REF:-${GITHUB_REF#refs/heads/}}"
+            echo "BUILD_DATE=$(LANG=US date +'%a, %d %b %Y %X %z')"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Prepare platform-safe variable
         id: platform_vars
@@ -86,13 +97,17 @@ jobs:
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
         with:
-          context: .
+          context: aggkit
           platforms: ${{ matrix.platform }}
           push: true
           cache-from: type=gha,scope=${{ matrix.variant.description }}
           cache-to: type=gha,mode=max,scope=${{ matrix.variant.description }}
           build-args: |
             INCLUDE_SHELL=${{ matrix.variant.include_shell }}
+            VERSION=${{ steps.info.outputs.VERSION }}
+            GIT_REV=${{ steps.info.outputs.GIT_REV }}
+            GIT_BRANCH=${{ steps.info.outputs.GIT_BRANCH }}
+            BUILD_DATE=${{ steps.info.outputs.BUILD_DATE }}
           outputs: type=image,name=${{ env.REGISTRY_IMAGE }},push-by-digest=true
 
       - name: Verify version in image

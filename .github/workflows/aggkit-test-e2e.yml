@@ -1,28 +1,30 @@
 # This workflow runs the Bats E2E tests for aggkit.
-# - Every job and every event (push, schedule, workflow_dispatch) uses the same pinned kurtosis-cdk commit
+# - Every job and every event (ci-gate, schedule, workflow_dispatch) uses the same pinned kurtosis-cdk commit
 #   (KURTOSIS_CDK_COMMIT), so the nightly run tests the commit the other runs use
 # - On schedule: runs every test and sends a Slack notification
 name: Bats E2E Tests
 
 on:
-  push:
-    branches:
-      - "**"
+  # ci-gate runs it when aggkit changes
+  workflow_call:
+    secrets:
+      DATADOG_API_KEY_GHA_RECORD_E2E_TEST_RUN:
+        description: "Datadog API key used to record the test runs"
+        required: false
+      SLACK_APP_TOKEN_AGGLAYER_NOTIFY_GENERIC:
+        description: "Token to notify the nightly results in Slack, used by the nightly run only"
+        required: false
   schedule:
     # Run every 24 hours at 00:00 UTC
     - cron: "0 0 * * *"
   workflow_dispatch: {}
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
 
 permissions: {}
 
 env:
   AGGKIT_REPORT_CHANNEL: "C092K6Z0EUT"
   # The kurtosis-cdk commit of every e2e job: the merge commit of 0xPolygon/kurtosis-cdk#1044 in main, which has the
-  # AggOracle committee v2. The kurtosis CLI pinned in test-e2e-multi-chains.yml must match the version it expects
+  # AggOracle committee v2. The kurtosis CLI pinned in aggkit-test-e2e-multi-chains.yml must match the version it expects
   KURTOSIS_CDK_COMMIT: "85fcdea024297e62328f1af7aa42ff2807988c5e"
   # The commit of agglayer/agglayer-contracts (tag v13.0.0-rc.0) that the job of the committee v2 builds its
   # agglayer-contracts image from, while no image with the AggOracleCommittee v2 is published
@@ -54,7 +56,7 @@ jobs:
   build-aggkit-image:
     permissions:
       contents: read
-    uses: ./.github/workflows/build-aggkit-image.yml
+    uses: ./.github/workflows/aggkit-build-image.yml
     with:
       go-version: 1.27.4
       docker-image-name: aggkit
@@ -183,7 +185,7 @@ jobs:
         run: docker load --input /tmp/aggkit.tar
 
       - name: Build the GER validator signer image
-        run: make build-docker-ger_validator_signer
+        run: make -C ger_validator_signer build-docker
 
       # TEMPORARY, until an image of agglayer-contracts with the AggOracleCommittee v2 is published: an image without a
       # registry in the args (no "/") is built here from AGGLAYER_CONTRACTS_COMMITTEE_V2_COMMIT and travels in the archive.
@@ -209,7 +211,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: /tmp/agglayer-contracts.tar.gz
-          key: agglayer-contracts-${{ steps.contracts.outputs.image }}-${{ env.AGGLAYER_CONTRACTS_COMMITTEE_V2_COMMIT }}-${{ hashFiles('test/e2e/kurtosis/agglayer-contracts-committee-v2.Dockerfile') }}
+          key: agglayer-contracts-${{ steps.contracts.outputs.image }}-${{ env.AGGLAYER_CONTRACTS_COMMITTEE_V2_COMMIT }}-${{ hashFiles('aggkit/test/e2e/kurtosis/agglayer-contracts-committee-v2.Dockerfile') }}
 
       - name: Checkout agglayer-contracts
         if: steps.contracts.outputs.local == 'true' && steps.contracts-cache.outputs.cache-hit != 'true'
@@ -232,7 +234,7 @@ jobs:
             bash -c 'npm install --global npm@10.9.0 && npm install && npx hardhat compile && chown -R "$OWNER" .'
           mkdir /tmp/empty-context
           docker build --tag "$CONTRACTS_IMAGE" --build-context contracts="$PWD/agglayer-contracts" \
-            --file test/e2e/kurtosis/agglayer-contracts-committee-v2.Dockerfile /tmp/empty-context
+            --file aggkit/test/e2e/kurtosis/agglayer-contracts-committee-v2.Dockerfile /tmp/empty-context
           docker save "$CONTRACTS_IMAGE" | gzip -1 > /tmp/agglayer-contracts.tar.gz
 
       - name: Load the agglayer-contracts image
@@ -271,13 +273,13 @@ jobs:
         with:
           go-version: 1.27.4
       - name: Build Aggsender Find Imported Bridge
-        run: make build-tools
+        run: make -C aggkit build-tools
       - name: Upload Binary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: aggsender_find_imported_bridge
-          path: ./target/aggsender_find_imported_bridge
-      # aggkit owns the kurtosis e2e config templates (test/e2e/kurtosis/). They
+          path: ./aggkit/target/aggsender_find_imported_bridge
+      # aggkit owns the kurtosis e2e config templates (aggkit/test/e2e/kurtosis/). They
       # are uploaded here and overlaid on kurtosis-cdk's static_files by the
       # agglayer/e2e reusable workflows (input: aggkit-config-artifact), so a
       # config change ships in the same PR as the code — no kurtosis-cdk PR.
@@ -285,7 +287,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: aggkit-e2e-config
-          path: ./test/e2e/kurtosis/*.template.toml
+          path: ./aggkit/test/e2e/kurtosis/*.template.toml
 
   test-single-l2-network-op-pessimistic:
     permissions:
@@ -419,7 +421,7 @@ jobs:
       - build-tools
       - read-aggkit-args
       - get-kurtosis-cdk-commit
-    uses: ./.github/workflows/test-e2e-multi-chains.yml
+    uses: ./.github/workflows/aggkit-test-e2e-multi-chains.yml
     secrets:
       DATADOG_API_KEY: ${{ secrets.DATADOG_API_KEY_GHA_RECORD_E2E_TEST_RUN }}
     with:
@@ -452,7 +454,7 @@ jobs:
       - build-tools
       - read-aggkit-args
       - get-kurtosis-cdk-commit
-    uses: ./.github/workflows/test-e2e-multi-chains.yml
+    uses: ./.github/workflows/aggkit-test-e2e-multi-chains.yml
     secrets:
       DATADOG_API_KEY: ${{ secrets.DATADOG_API_KEY_GHA_RECORD_E2E_TEST_RUN }}
     with:
