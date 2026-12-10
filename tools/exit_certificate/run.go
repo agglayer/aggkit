@@ -99,10 +99,24 @@ var ErrDryRunInconclusive = errors.New("dry-run inconclusive")
 // after it depend on (Step SUBMIT: the certificate was not sent, so wait cannot run).
 var ErrDryRun = errors.New("dry-run")
 
+// FlagPermissive is the global CLI flag that lets the run go ahead past a safety check the config knowingly
+// skips. For now it only affects the delta Step F: with options.useAgglayerAdminToStepFCheck=false the
+// agglayer balance check is skipped (without the flag, that is an error). It never disables an enabled check.
+const FlagPermissive = "permissive"
+
+// permissiveHasEffect tells whether --permissive changes anything in this run: only a delta run whose
+// agglayer balance check is disabled in the config.
+func permissiveHasEffect(cfg *Config) bool {
+	return cfg.Options.DeltaMode && deltaStepFCheckSkipped(cfg)
+}
+
 // applyCLIOverrides applies the CLI flags that override config options, only when they are given.
 func applyCLIOverrides(c *cli.Context, cfg *Config) {
 	if c.Bool(FlagDryRun) {
 		cfg.Options.DryRun = true
+	}
+	if c.Bool(FlagPermissive) {
+		cfg.Options.Permissive = true
 	}
 	if c.IsSet(FlagPendingClaimMessages) {
 		cfg.Options.PendingClaimMessages = c.Bool(FlagPendingClaimMessages)
@@ -132,6 +146,10 @@ func Run(c *cli.Context) error {
 	printStartupBanner(cfg)
 	if cfg.Options.DryRun {
 		logDryRunBanner()
+	}
+	if cfg.Options.Permissive && !permissiveHasEffect(cfg) {
+		log.Info("--" + FlagPermissive + " has no effect on this run: it only skips the delta Step F agglayer " +
+			"balance check when options.useAgglayerAdminToStepFCheck=false")
 	}
 
 	step := c.String("step")

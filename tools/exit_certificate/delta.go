@@ -73,6 +73,9 @@ type DeltaManifest struct {
 	// DeltaExitCount is the number of exits added; TotalExitCount the exits in exit-certificate-full.json.
 	DeltaExitCount int `json:"deltaExitCount"`
 	TotalExitCount int `json:"totalExitCount"`
+	// AgglayerBalanceCheckSkipped is true when Step F did not compare the delta exits against the agglayer
+	// balance (options.useAgglayerAdminToStepFCheck=false with --permissive). Absent when the check ran.
+	AgglayerBalanceCheckSkipped bool `json:"agglayerBalanceCheckSkipped,omitempty"`
 }
 
 // previousRun is the state of the settled run a delta is chained on.
@@ -253,6 +256,10 @@ func runDelta(ctx context.Context, cfg *Config) error {
 	if sameDir(dir, cfg.Options.PreviousRun) {
 		return fmt.Errorf("options.outputDir and options.previousRun must be different directories (%s)", dir)
 	}
+	// Fail before any expensive work (previous run, Step CHECK) when Step F is bound to refuse the run.
+	if err := checkDeltaStepFAllowed(cfg); err != nil {
+		return err
+	}
 
 	prev, err := loadPreviousRun(cfg.Options.PreviousRun)
 	if err != nil {
@@ -277,7 +284,7 @@ func runDelta(ctx context.Context, cfg *Config) error {
 	}
 
 	certificate := &agglayertypes.Certificate{NetworkID: cfg.L2NetworkID, BridgeExits: exits}
-	certificate, err = runDeltaStepF(ctx, cfg, dir, certificate)
+	fResult, err := runDeltaStepF(ctx, cfg, dir, certificate)
 	if err != nil {
 		return err
 	}
@@ -324,7 +331,7 @@ func runDelta(ctx context.Context, cfg *Config) error {
 		submittable = signed
 	}
 
-	full, manifest := buildFullCertificate(cfg, prev, submittable, gResult)
+	full, manifest := buildFullCertificate(cfg, prev, submittable, gResult, fResult)
 	if err := saveJSON(dir, fileFullCertificate, full); err != nil {
 		return err
 	}
@@ -349,6 +356,12 @@ func runDelta(ctx context.Context, cfg *Config) error {
 // the output dir. The L2 scan steps do not exist in delta mode.
 func runDeltaSteps(ctx context.Context, cfg *Config, step string) error {
 	wholeDelta := step == "" || step == "all"
+	if wholeDelta {
+		// Before fetching the previous run: the pipeline would only fail later, at Step F.
+		if err := checkDeltaStepFAllowed(cfg); err != nil {
+			return err
+		}
+	}
 	if wholeDelta || step == stepRecoveries {
 		// Both read options.previousRun: fetch it first when it is an archive URI.
 		if err := resolvePreviousRun(ctx, cfg, runarchive.Open, newAgglayerClient); err != nil {
@@ -379,9 +392,10 @@ func sameDir(a, b string) bool {
 
 // buildFullCertificate assembles the full certificate (every exit: previous runs + delta, with the
 // final new_local_exit_root) and the manifest. The delta certificate's exits already carry their
-// metadata hash, the same form the previous exits have.
+// metadata hash, the same form the previous exits have. fResult is the delta Step F result: the manifest
+// records whether its agglayer balance check was skipped.
 func buildFullCertificate(
-	cfg *Config, prev *previousRun, delta *agglayertypes.Certificate, gResult *StepGResult,
+	cfg *Config, prev *previousRun, delta *agglayertypes.Certificate, gResult *StepGResult, fResult *StepFResult,
 ) (*agglayertypes.Certificate, *DeltaManifest) {
 	all := make([]*agglayertypes.BridgeExit, 0, len(prev.Certificate.BridgeExits)+len(delta.BridgeExits))
 	all = append(all, prev.Certificate.BridgeExits...)
@@ -410,17 +424,38 @@ func buildFullCertificate(
 		LastDepositCount:                 gResult.FirstDepositCount + uint32(len(delta.BridgeExits)) - 1,
 		DeltaExitCount:                   len(delta.BridgeExits),
 		TotalExitCount:                   len(all),
+		AgglayerBalanceCheckSkipped:      fResult != nil && fResult.AgglayerBalanceCheckSkipped,
 	}
 	return full, manifest
 }
 
 // --- Step F (delta) ---
 
+// errDeltaStepFCheckRequired is returned in delta mode when options.useAgglayerAdminToStepFCheck=false and
+// --permissive was not given: the agglayer balance check is only skipped on an explicit request.
+var errDeltaStepFCheckRequired = errors.New("step F (delta) requires the agglayer admin balance check: set " +
+	"options.useAgglayerAdminToStepFCheck=true and agglayerAdminURL, or pass --" + FlagPermissive + " to skip it")
+
+// deltaStepFCheckSkipped tells whether the delta Step F skips the agglayer balance check: the check is
+// disabled in the config AND --permissive was given. --permissive alone never disables an enabled check.
+func deltaStepFCheckSkipped(cfg *Config) bool {
+	return !cfg.Options.UseAgglayerAdminToStepFCheck && cfg.Options.Permissive
+}
+
+// checkDeltaStepFAllowed returns errDeltaStepFCheckRequired when the delta Step F would refuse to run: the
+// agglayer balance check is disabled without --permissive.
+func checkDeltaStepFAllowed(cfg *Config) error {
+	if !cfg.Options.UseAgglayerAdminToStepFCheck && !cfg.Options.Permissive {
+		return errDeltaStepFCheckRequired
+	}
+	return nil
+}
+
 // runDeltaStepF runs the delta Step F and persists its outputs. The delta exits are never trimmed, so the
-// certificate it returns is the one it received.
+// certificate is left as it was received.
 func runDeltaStepF(
 	ctx context.Context, cfg *Config, dir string, certificate *agglayertypes.Certificate,
-) (*agglayertypes.Certificate, error) {
+) (*StepFResult, error) {
 	result, err := RunStepFDelta(ctx, cfg, certificate)
 	if err != nil {
 		return nil, fmt.Errorf("step F: %w", err)
@@ -433,15 +468,20 @@ func runDeltaStepF(
 	if err := saveJSON(dir, fileStepFChecks, result.Checks); err != nil {
 		return nil, err
 	}
-	return certificate, nil
+	return result, nil
 }
 
 // RunStepFDelta verifies that, per token, the sum of the delta exits does not exceed the balance the
 // agglayer still holds for it (admin_getTokenBalance, which already reflects the previous
 // certificates). Unlike the full pipeline there is no LBT equality to check: the delta only recovers
-// part of what is left. The check cannot be skipped (options.useAgglayerAdminToStepFCheck must be true)
-// and an excess always fails: options.ignoreBalanceMismatch / options.capMode do not apply, because
-// capping would desynchronise the delta from the recoveries ledger.
+// part of what is left. An excess always fails: options.ignoreBalanceMismatch / options.capMode do not
+// apply, because capping would desynchronise the delta from the recoveries ledger.
+//
+// The check is the only point where a delta is compared against the agglayer state, so it is skipped only
+// when options.useAgglayerAdminToStepFCheck=false AND --permissive was given (options.Permissive): then the
+// agglayer is not queried (agglayerAdminURL is not needed) and the result only carries the per-token sums of
+// the exits, flagged AgglayerBalanceCheckSkipped. With the check disabled and no --permissive it fails
+// (errDeltaStepFCheckRequired); --permissive with the check enabled changes nothing.
 func RunStepFDelta(
 	ctx context.Context, cfg *Config, certificate *agglayertypes.Certificate,
 ) (*StepFResult, error) {
@@ -449,9 +489,11 @@ func RunStepFDelta(
 	log.Info(" STEP F (delta) — Agglayer remaining balance check")
 	log.Info("═══════════════════════════════════════════")
 
-	if !cfg.Options.UseAgglayerAdminToStepFCheck {
-		return nil, errors.New("step F (delta) requires options.useAgglayerAdminToStepFCheck=true: it is the only check " +
-			"that the delta exits fit in what the agglayer still holds, so delta mode does not allow skipping it")
+	if err := checkDeltaStepFAllowed(cfg); err != nil {
+		return nil, err
+	}
+	if deltaStepFCheckSkipped(cfg) {
+		return skipDeltaStepF(certificate), nil
 	}
 	if cfg.Options.AgglayerAdminURL == "" {
 		return nil, fmt.Errorf("step F requires agglayerAdminURL to be set in options")
@@ -500,6 +542,42 @@ func RunStepFDelta(
 	// the certificate carries (and the case could never be re-applied).
 	return result, errors.New("delta exits exceed the agglayer remaining balance; capping is not supported in " +
 		"delta mode (fix the exits or the state they come from)")
+}
+
+// skipDeltaStepF is the delta Step F with --permissive and the agglayer check disabled: no agglayer query.
+// It still reports the per-token sum of the delta exits, each check flagged AgglayerBalanceCheckSkipped
+// (AgglayerAmount empty and Match false: nothing was compared).
+func skipDeltaStepF(certificate *agglayertypes.Certificate) *StepFResult {
+	// Info level on purpose: a warning carries a stack trace, which would bury the message.
+	log.Info("╔══════════════════════════════════════════════════════════════╗")
+	log.Info("║  ⚠️  WARNING: AGGLAYER BALANCE CHECK SKIPPED (--permissive)   ║")
+	log.Info("╚══════════════════════════════════════════════════════════════╝")
+	log.Info("⚠️  options.useAgglayerAdminToStepFCheck=false with --" + FlagPermissive + ": the new exits are NOT " +
+		"checked against the agglayer balance (no admin_getTokenBalance query)")
+	log.Info("⚠️  A certificate whose exits exceed what the agglayer holds is expected to be rejected only when " +
+		"the agglayer validates it, after submission")
+
+	groups := groupBridgeExitsByToken(certificate)
+	checks := make([]TokenBalanceCheck, 0, len(groups))
+	for k, exits := range groups {
+		sum := new(big.Int)
+		for _, e := range exits {
+			sum.Add(sum, e.Amount)
+		}
+		checks = append(checks, TokenBalanceCheck{
+			OriginNetwork:               k.OriginNetwork,
+			OriginTokenAddress:          k.OriginTokenAddress.Hex(),
+			CertificateAmount:           sum.String(),
+			AgglayerBalanceCheckSkipped: true,
+		})
+	}
+	sortTokenBalanceChecks(checks)
+	for _, c := range checks {
+		log.Infof("⚠️  NOT CHECKED (network=%d addr=%s): delta=%s", c.OriginNetwork, c.OriginTokenAddress,
+			c.CertificateAmount)
+	}
+	log.Info("STEP F (delta) complete: agglayer balance check SKIPPED")
+	return &StepFResult{Checks: checks, AgglayerBalanceCheckSkipped: true}
 }
 
 // compareDeltaBalances builds the per-token check for the delta: Match when the exits' sum is within

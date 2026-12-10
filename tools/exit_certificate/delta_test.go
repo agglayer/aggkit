@@ -451,11 +451,12 @@ func TestCompareDeltaBalancesAndCap(t *testing.T) {
 	})
 }
 
-// Delta mode cannot skip the Step F check: with hand-written exits it is the only guard on the amounts.
+// Delta mode cannot skip the Step F check without --permissive: with hand-written exits it is the only guard
+// on the amounts. (The --permissive cases are in delta_permissive_test.go.)
 func TestRunStepFDeltaRequiresAdminCheck(t *testing.T) {
 	t.Parallel()
 	_, err := RunStepFDelta(context.Background(), &Config{}, &agglayertypes.Certificate{})
-	require.ErrorContains(t, err, "requires options.useAgglayerAdminToStepFCheck=true")
+	require.ErrorIs(t, err, errDeltaStepFCheckRequired)
 
 	_, err = RunStepFDelta(context.Background(),
 		&Config{Options: Options{UseAgglayerAdminToStepFCheck: true}}, &agglayertypes.Certificate{})
@@ -539,7 +540,7 @@ func TestRunStepG2DeltaContinuesTree(t *testing.T) {
 	require.Equal(t, prevRoot, prevAgain.Certificate.NewLocalExitRoot)
 
 	// Second delta, chained on the output of the first one.
-	full, manifest := buildFullCertificate(cfg1, prev, withSigLessCopy(cert1, res1), res1)
+	full, manifest := buildFullCertificate(cfg1, prev, withSigLessCopy(cert1, res1), res1, nil)
 	dir1 := cfg1.Options.OutputDir
 	require.NoError(t, saveJSON(dir1, fileFullCertificate, full))
 	require.NoError(t, saveJSON(dir1, fileStepWaitResult, &StepWaitResult{FinalStatus: agglayertypes.Settled}))
@@ -682,7 +683,7 @@ func TestBuildFullCertificate(t *testing.T) {
 	}
 	cfg := &Config{Options: Options{PreviousRun: "prev"}}
 
-	full, manifest := buildFullCertificate(cfg, prev, delta, &StepGResult{FirstDepositCount: 10})
+	full, manifest := buildFullCertificate(cfg, prev, delta, &StepGResult{FirstDepositCount: 10}, &StepFResult{AllMatch: true})
 	// Old exits first, then the new ones: the order of the tree leaves.
 	require.Equal(t, []*agglayertypes.BridgeExit{prevExit, newExit}, full.BridgeExits)
 	require.Equal(t, delta.NewLocalExitRoot, full.NewLocalExitRoot)
