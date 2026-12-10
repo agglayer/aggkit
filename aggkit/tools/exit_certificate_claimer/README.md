@@ -338,7 +338,7 @@ working; any other `/claimer/v1/*` path answers `410 Gone`. See [SPEC.md](SPEC.m
 
 ```bash
 make -C ../../.. $(go env GOPATH 2>/dev/null)/dev/null  # (or use the repo Makefile)
-# from the repo root:
+# from the `aggkit/` folder:
 make build-tools                       # builds all tools, including exit_certificate_claimer
 # or directly:
 CGO_ENABLED=1 go build -o exit-certificate-claimer ./tools/exit_certificate_claimer/service/cmd

@@ -1,7 +1,7 @@
 # exit_certificate end-to-end tests
 
 Scripts run in order by [run_e2e_test.sh](run_e2e_test.sh) against a Kurtosis CDK network (CI:
-[.github/workflows/aggkit-test-e2e-exit-certificate.yml](../../.github/workflows/aggkit-test-e2e-exit-certificate.yml)).
+[.github/workflows/aggkit-test-e2e-exit-certificate.yml](../../../.github/workflows/aggkit-test-e2e-exit-certificate.yml)).
 
 | Script | What it does |
 | ------ | ------------ |

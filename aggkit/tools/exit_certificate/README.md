@@ -30,7 +30,7 @@ The chain being deprecated must meet **all** of the following conditions for the
 ## Quick start
 
 ```bash
-# Build from the repo root — the binary is written to target/exit_certificate
+# Build from the `aggkit/` folder — the binary is written to target/exit_certificate
 make build-exit_certificate
 
 # Create your config from the example
@@ -55,7 +55,7 @@ cp tools/exit_certificate/config-examples/zkevm-mainnet.toml parameters.toml
 
 ## Building
 
-From the repo root, using the top-level Makefile (binary is written to `target/exit_certificate`):
+From the `aggkit/` folder, using the top-level Makefile (binary is written to `target/exit_certificate`):
 
 ```bash
 make build-exit_certificate
@@ -1096,7 +1096,7 @@ the next delta and the claimer can then read these files from the bucket.
 
 ## Testing
 
-From the repository root:
+From the `aggkit/` folder:
 
 ```bash
 go test ./tools/exit_certificate/...

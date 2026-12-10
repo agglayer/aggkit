@@ -2,7 +2,7 @@
 
 `ger_validator_signer` is a **GER validator** of the AggOracleCommittee v2: a service that signs the Global Exit Roots (GER) that are in the `AgglayerGER` contract of L1 and are final. The [AggOracle](./aggoracle.md) of each chain asks the validators to sign a GER, and injects it on the L2 with the signatures of a threshold of them.
 
-It is a separate binary and a separate docker image, and it is **its own Go module** (`tools/ger_validator_signer`, with its own `go.mod`): it doesn't import aggkit, nor the other way round. The goal is to keep its dependencies small and its code easy to audit. It doesn't share anything with the [aggsender validator](./aggsender_validator.md).
+It is a separate binary and a separate docker image, and it is **its own Go module** (`ger_validator_signer`, with its own `go.mod`): it doesn't import aggkit, nor the other way round. The goal is to keep its dependencies small and its code easy to audit. It doesn't share anything with the [aggsender validator](./aggsender_validator.md).
 
 A validator doesn't depend on the destination chain: the same validator (the same key) can serve many L2s. It never sends transactions.
 
@@ -21,7 +21,7 @@ Each validator decides its own finality. Only block headers and the logs of the 
 
 ## REST API
 
-The API is documented with swagger. The specification is served by the validator at `/swagger/doc.json` and `/swagger/doc.yaml`, and the source is in [`tools/ger_validator_signer/api/docs`](../tools/ger_validator_signer/api/docs/swagger.yaml).
+The API is documented with swagger. The specification is served by the validator at `/swagger/doc.json` and `/swagger/doc.yaml`, and the source is in [`ger_validator_signer/api/docs`](../ger_validator_signer/api/docs/swagger.yaml).
 
 | Endpoint | Description |
 |---|---|
@@ -40,11 +40,11 @@ The **code** of the body of an error decides what the AggOracle does, not the HT
 | `RATE_LIMITED` | The rate limit of the client was reached | yes (`Retry-After`) | 429 |
 | `INTERNAL` | A failure of the validator, of L1 or of the signer. The details are logged, not sent | yes | 500 |
 
-The wire format is defined by golden fixtures ([`api/testdata`](../tools/ger_validator_signer/api/testdata/README.md)) that the tests of the validator and of the AggOracle client read, so the two modules, that don't import each other, agree on it.
+The wire format is defined by golden fixtures ([`api/testdata`](../ger_validator_signer/api/testdata/README.md)) that the tests of the validator and of the AggOracle client read, so the two modules, that don't import each other, agree on it.
 
 ## Configuration
 
-An example with every option is in [`config.toml.example`](../tools/ger_validator_signer/config.toml.example), and the default values in [`config/default.go`](../tools/ger_validator_signer/config/default.go) (`DefaultValues`, as aggkit): a file only needs the mandatory values, and any other key replaces its default. The keys that also exist in aggkit are written as in aggkit. An unknown key is an error; the keys of the previous format (`LogLevel`, `[Finality]`, `[REST]`, `[RateLimit]`) are reported with what they are now.
+An example with every option is in [`config.toml.example`](../ger_validator_signer/config.toml.example), and the default values in [`config/default.go`](../ger_validator_signer/config/default.go) (`DefaultValues`, as aggkit): a file only needs the mandatory values, and any other key replaces its default. The keys that also exist in aggkit are written as in aggkit. An unknown key is an error; the keys of the previous format (`LogLevel`, `[Finality]`, `[REST]`, `[RateLimit]`) are reported with what they are now.
 
 - `L1RPCURL`, `L1ChainID`, `AgglayerGERAddr` are mandatory. At startup the validator checks that the endpoint is the configured chain, and that the address is a contract that answers `globalExitRootMap`. If L1 is not as configured it doesn't start. The URL of L1 can have a token: it is never logged, not even its host (also removed from the errors of L1).
 - `BlockFinality`: as in aggkit, `<block>[/<offset>]`: `FinalizedBlock` (the default), `SafeBlock` or `LatestBlock`, with an optional negative offset (`LatestBlock/-12`). A positive offset is rejected: it would sign blocks that are less final than the block. `PendingBlock` and block numbers are rejected too.
@@ -69,11 +69,11 @@ A GER that was signed is cached (it is never queried again, nor signed again). A
 
 ```bash
 # From the root of the repository
-make build-ger_validator_signer                  # ./target/ger_validator_signer
-make build-docker-ger_validator_signer           # the docker image ger_validator_signer:local, with no shell
+make -C ger_validator_signer build             # ger_validator_signer/target/ger_validator_signer
+make -C ger_validator_signer build-docker      # the docker image ger_validator_signer:local, with no shell
 
-./target/ger_validator_signer run --cfg config.toml
-./target/ger_validator_signer version
+./ger_validator_signer/target/ger_validator_signer run --cfg config.toml
+./ger_validator_signer/target/ger_validator_signer version
 
 # With docker (the default command is: run --cfg /etc/ger_validator_signer/config.toml)
 docker run --rm -p 8080:8080 \
@@ -89,7 +89,7 @@ To register the validator in the committee, take its address from `GET /v1/info`
 
 ## Calling a validator by hand
 
-The binary has a client of the REST API, to test a validator that is running: does it answer, what does it say of a GER, is its signature right. The AggOracle doesn't use it (it has its own client, in `aggoracle/gervalidator`).
+The binary has a client of the REST API, to test a validator that is running: does it answer, what does it say of a GER, is its signature right. The AggOracle doesn't use it (it has its own client, in `aggkit/aggoracle/gervalidator`).
 
 ```bash
 export GER_VALIDATOR_URL=http://localhost:8080   # or --url in each command. This is the default
@@ -113,13 +113,13 @@ docker run --rm --network host ger_validator_signer:local client info --url http
 
 ## Development
 
-It is its own module, so `go ./...` from the root of the repository doesn't see it, and it has its own targets:
+It is its own module, in its own folder, with its own `Makefile`:
 
 ```bash
-make test-unit-ger_validator_signer
-make lint-ger_validator_signer
-make generate-mocks-ger_validator_signer              # mockery
-make generate-swagger-docs-ger_validator_signer       # swag
+make -C ger_validator_signer test-unit
+make -C ger_validator_signer lint
+make -C ger_validator_signer generate-mocks              # mockery
+make -C ger_validator_signer generate-swagger-docs       # swag
 ```
 
-CI runs them in the Lint and Test Unit workflows, checks the image in `Test GER Validator Signer Image`, and the image can be published with `Build and Push GER Validator Signer Image`.
+CI runs them through `ci-gate.yml` when the folder changes: `go-lint.yml`, `go-test-unit.yml`, `go-mockery.yml` and `govulncheck.yml` (a matrix over the Go components), and `ger_validator_signer-test.yml`, that builds the image and checks it. The image can be published with `ger_validator_signer-build-push-image.yml`.

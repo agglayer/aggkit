@@ -1,7 +1,7 @@
 # Image of the GER validator signer. The build context is this directory (ger_validator_signer):
 #
 #   docker build -t ger_validator_signer:local ger_validator_signer
-#   make build-docker-ger_validator_signer
+#   make -C ger_validator_signer build-docker
 #
 # It is its own Go module and its own image, separate from the aggkit one.
 

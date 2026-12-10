@@ -6,13 +6,13 @@ Diagnose and recover from invalid Global Exit Root (GER) injection on L2.
 
 **What it does:** The `remove-ger` CLI validates a GER on L1 and L2, finds claims on L2 that used that GER, and classifies each claim. After an optional interactive confirmation, it runs the recovery steps (freeze bridge, remove GER, unset/set claims or force-emit corrected events as needed, restore bridge).
 
-**When to use it:** Use after you have detected an invalid GER—for example via aggsender or l2gersync error logs. For how to detect invalid GERs and manual recovery context, see the [Remove GER runbook](../../docs/remove_ger_runbook.md). This tool automates the procedures described there.
+**When to use it:** Use after you have detected an invalid GER—for example via aggsender or l2gersync error logs. For how to detect invalid GERs and manual recovery context, see the [Remove GER runbook](../../../docs/remove_ger_runbook.md). This tool automates the procedures described there.
 
 If you do not yet know which GER was used by the bad claims, use `scan-invalid-claims` first to discover invalid GERs directly from L2 claim logs.
 
 ## Building
 
-From the repository root:
+From the `aggkit/` folder:
 
 - **Single binary:**  
   `go build -o remove_ger ./tools/remove_ger/cmd`

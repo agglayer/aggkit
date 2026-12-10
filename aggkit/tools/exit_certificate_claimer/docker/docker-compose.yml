@@ -18,7 +18,7 @@
 services:
   exit-certificate-claimer:
     build:
-      # The Dockerfile lives at the repo root and builds every tool, including this one.
+      # The Dockerfile lives in aggkit/ and builds every tool, including this one.
       context: ../../..
       dockerfile: Dockerfile
     image: ${AGGKIT_IMAGE:-aggkit:local}
