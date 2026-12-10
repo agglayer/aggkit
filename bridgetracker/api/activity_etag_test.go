@@ -51,7 +51,7 @@ func executeActivity(
 // answered as before, plus the revision of its body as a strong ETag and Cache-Control: no-store
 func TestActivityCommandExecute_ETagIsTheRevision(t *testing.T) {
 	registry := newETagTestRegistry(etagTestRevision)
-	cmd := &activityCommand{registry: registry}
+	cmd := &activityCommand{kind: domain.ActivityLookupFrom, registry: registry}
 
 	code, obj, errCode, header := executeActivity(cmd, "")
 	require.Zero(t, errCode)
@@ -91,7 +91,7 @@ func TestActivityCommandExecute_IfNoneMatch(t *testing.T) {
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			registry := newETagTestRegistry(etagTestRevision)
-			cmd := &activityCommand{registry: registry}
+			cmd := &activityCommand{kind: domain.ActivityLookupFrom, registry: registry}
 
 			code, obj, errCode, header := executeActivity(cmd, "", tt.ifNoneMatch...)
 			require.Zero(t, errCode)
@@ -118,7 +118,7 @@ func TestActivityCommandExecute_IfNoneMatch(t *testing.T) {
 // the end and a filter matching nothing, and that the ETag of one of them is a 304 on any other
 func TestActivityCommandExecute_ETagIndependentOfFilterAndPage(t *testing.T) {
 	registry := newETagTestRegistry(etagTestRevision)
-	cmd := &activityCommand{registry: registry}
+	cmd := &activityCommand{kind: domain.ActivityLookupFrom, registry: registry}
 
 	queries := []string{
 		"", "page_size=1", "page_number=2&page_size=1", "page_number=99",
@@ -146,7 +146,7 @@ func TestActivityCommandExecute_ETagIndependentOfFilterAndPage(t *testing.T) {
 // stops matching once the revision changes: it gets the full response and the new ETag
 func TestActivityCommandExecute_IfNoneMatchAfterTheRevisionChanged(t *testing.T) {
 	registry := newETagTestRegistry(etagTestRevision)
-	cmd := &activityCommand{registry: registry}
+	cmd := &activityCommand{kind: domain.ActivityLookupFrom, registry: registry}
 
 	code, obj, errCode, header := executeActivity(cmd, "page_size=1", etagTestETag)
 	require.Zero(t, errCode)
@@ -169,7 +169,7 @@ func TestActivityCommandExecute_IfNoneMatchAfterTheRevisionChanged(t *testing.T)
 // RegisterAndAwait, which is what marks the address as wanting tracking
 func TestActivityCommandExecute_IfNoneMatchKeepsRequestSideEffects(t *testing.T) {
 	registry := newETagTestRegistry(etagTestRevision)
-	cmd := &activityCommand{registry: registry, resolveTimeout: 5 * time.Second, developerMode: true}
+	cmd := &activityCommand{kind: domain.ActivityLookupFrom, registry: registry, resolveTimeout: 5 * time.Second, developerMode: true}
 
 	code, obj, errCode, _ := executeActivity(cmd, "includeTracking=true&flush_cache=true", etagTestETag)
 	require.Zero(t, errCode)
@@ -214,7 +214,7 @@ func TestActivityCommandExecute_IfNoneMatchNeverHidesAnError(t *testing.T) {
 				if tt.prepare != nil {
 					tt.prepare(registry)
 				}
-				cmd := &activityCommand{registry: registry, pollInterval: 10 * time.Second}
+				cmd := &activityCommand{kind: domain.ActivityLookupFrom, registry: registry, pollInterval: 10 * time.Second}
 
 				code, obj, errCode, header := executeActivity(cmd, tt.rawQuery, ifNoneMatch)
 				require.Equal(t, tt.code, errCode)
@@ -233,7 +233,7 @@ func TestActivityCommandExecute_IfNoneMatchNeverHidesAnError(t *testing.T) {
 func TestActivityCommandExecute_EntriesErrorCarriesNoETag(t *testing.T) {
 	registry := newETagTestRegistry(etagTestRevision)
 	registry.getActivityErr = errBoom
-	cmd := &activityCommand{registry: registry}
+	cmd := &activityCommand{kind: domain.ActivityLookupFrom, registry: registry}
 
 	for _, ifNoneMatch := range [][]string{nil, {`"` + etagTestOtherRevision + `"`}} {
 		code, obj, errCode, header := executeActivity(cmd, "", ifNoneMatch...)
@@ -251,7 +251,7 @@ func TestActivityCommandExecute_EntriesErrorCarriesNoETag(t *testing.T) {
 func TestActivityCommandExecute_NoETagWithoutRevisionReader(t *testing.T) {
 	for _, ifNoneMatch := range []string{`"` + domain.EmptyActivityRevision + `"`, "*"} {
 		registry := newFakeActivityRegistry()
-		cmd := &activityCommand{registry: registry}
+		cmd := &activityCommand{kind: domain.ActivityLookupFrom, registry: registry}
 
 		code, obj, errCode, header := executeActivity(cmd, "", ifNoneMatch)
 		require.Zero(t, errCode)

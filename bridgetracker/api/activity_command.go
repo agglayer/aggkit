@@ -56,26 +56,33 @@ const (
 	maxActivityPageSize     = uint32(200)
 )
 
-// activityCommand answers GET /activity/from/{from_address}: it registers from_address as
-// supervised (see domain.ActivitySupervisedStore.RegisterAndAwait), then reports whatever is
-// cached for it — claim state and, optionally, tracking state — same idea as
-// getTxStatusCommand, just over from_addresses instead of tracked tx IDs
+// activityCommand answers one of the activity endpoints, after kind: GET
+// /activity/from/{from_address} (domain.ActivityLookupFrom) or GET /activity/txn_sender/{txn_sender}
+// (domain.ActivityLookupTxnSender). It registers the owner (kind plus the path's address, see
+// domain.ActivityOwner) as supervised (see domain.ActivitySupervisedStore.RegisterAndAwait), then
+// reports whatever is cached for it — claim state and, optionally, tracking state — same idea as
+// getTxStatusCommand, just over activity owners instead of tracked tx IDs. Both endpoints run this
+// very command over the same registry: only the path parameter, the owner's kind and which
+// address field of ActivityResponse is set differ
 type activityCommand struct {
+	// kind is which address of a bridge this endpoint matches (see domain.ActivityLookupKind)
+	kind     domain.ActivityLookupKind
 	registry domain.ActivityRegistry
-	// resolveTimeout is how long Execute waits, the first time a from_address is registered,
+	// resolveTimeout is how long Execute waits, the first time an owner is registered,
 	// for the activity engine's immediate refresh attempt to complete before answering (see
 	// domain.ActivitySupervisedStore.RegisterAndAwait); <= 0 disables the wait
 	resolveTimeout time.Duration
 	// pollInterval is the activity engine's own background refresh cadence (see
 	// bridgetracker.ActivityEngineConfig.PollInterval), reported as the Retry-After value of a
-	// 503 response for an address whose first refresh has not completed yet — the client's next
+	// 503 response for an owner whose first refresh has not completed yet — the client's next
 	// request has a real chance of finding it ready by then, instead of retrying blindly
 	pollInterval time.Duration
 	// developerMode enables the flush_cache query parameter (see flushCacheRequested)
 	developerMode bool
 }
 
-// ActivityItem is one bridge found for the requested from_address. Bridge and Claim are the
+// ActivityItem is one bridge found for the requested address (its from_address or its txn_sender,
+// after the endpoint). Bridge and Claim are the
 // bridge service's own response shapes (see bridgeservice/types), reported exactly as-is
 // rather than remapped into a bespoke model; BridgeNetworkID/ClaimNetworkID sit alongside them
 // (not inside) since the caller needs to know which bridge service produced each one
@@ -177,18 +184,27 @@ func (w ActivityWarningItem) MarshalJSON() ([]byte, error) {
 	return json.Marshal(activityWarningItemAlias(w))
 }
 
-// ActivityResponse is the body of GET /activity/from/{from_address}
+// ActivityResponse is the body of GET /activity/from/{from_address} and of
+// GET /activity/txn_sender/{txn_sender}: exactly one of FromAddress/TxnSender is set, the one the
+// endpoint looks up
 type ActivityResponse struct {
-	// FromAddress is the address requested
-	FromAddress common.Address `json:"from_address"`
-	// Bridges holds this page of the bridges found for FromAddress across every configured
-	// bridge service, most recent first (see CreationTimestamp), restricted to filterBridges
-	// and sliced to page_number/page_size
+	// FromAddress is the address requested from GET /activity/from/{from_address}, matched against
+	// each bridge's from_address (the direct caller of the bridge contract). Always present in that
+	// endpoint's responses; omitted in GET /activity/txn_sender/{txn_sender}'s
+	FromAddress *common.Address `json:"from_address,omitempty"`
+	// TxnSender is the address requested from GET /activity/txn_sender/{txn_sender}, matched against
+	// each bridge's txn_sender (the EOA that signed the bridge transaction, tx.from). Always present
+	// in that endpoint's responses; omitted in GET /activity/from/{from_address}'s
+	TxnSender *common.Address `json:"txn_sender,omitempty"`
+	// Bridges holds this page of the bridges found for the requested address across every
+	// configured bridge service, most recent first (see CreationTimestamp), restricted to
+	// filterBridges and sliced to page_number/page_size
 	Bridges []ActivityItem `json:"bridges"`
 	// Count is how many bridges matched filterBridges in total, across every page — not just
 	// len(Bridges) — mirroring bridgeservice's BridgesResult/ClaimsResult "count" field
 	Count int `json:"count"`
-	// Revision is FromAddress's revision (see domain.ActivityRevisionReader), an opaque string
+	// Revision is the requested owner's revision (see domain.ActivityRevisionReader: the same
+	// address has an independent revision on each endpoint), an opaque string
 	// that is a hash of the address's activity (e.g. "v2:" followed by hex), present in every
 	// response whatever filterBridges/page_number/page_size say: it covers all of the address's
 	// bridges, not just this page. It changes when a bridge is added or removed, changes
@@ -206,42 +222,8 @@ type ActivityResponse struct {
 	Warnings []ActivityWarningItem `json:"warnings,omitempty"`
 }
 
-// Execute implements command: it registers the from_address path parameter as supervised (see
-// domain.ActivitySupervisedStore.RegisterAndAwait) — on a first-time address, this waits up to
-// the configured resolveTimeout for the activity engine's background scan of every configured
-// bridge service to complete before answering, the same head-start idea getTxStatusCommand
-// gives a freshly registered tx. If that first refresh has still not completed by the time the
-// wait ends (a slow scan, or the engine falling behind), Execute answers 503 with a Retry-After
-// header set to the engine's own poll interval, instead of a 200 with an empty result that would
-// be indistinguishable from "this address genuinely has no activity" — the client is expected to
-// retry after that interval, by which point the engine's regular cadence should have caught up
-// even if the initial wait did not. Once ready, it reports whatever is currently cached for
-// from_address. Passing ?includeTracking=true additionally marks the address as wanting tracking
-// enrichment: every still-unclaimed bridge found for it is registered with the bridge tracker
-// (same effect as calling GetTxStatus for it) by a following background refresh, and its current
-// tracking snapshot included once that has happened. ?filterBridges=claimed|pending|readyToClaim|
-// error restricts the result to only bridges with that claim state (default "all"); the
-// background refresh always fetches a claimed bridge's claim record regardless of this filter,
-// so switching to "all"/"claimed" later never needs a fresh fetch for it. In developer mode only
-// (see flushCacheRequested; otherwise the parameter is ignored), ?flush_cache=true discards
-// whatever is already cached for from_address, so the next background refresh rechecks
-// everything from scratch instead of reusing cached state — the response to the very same
-// request that set it goes through the same not-ready-yet 503 path as a first-time registration,
-// since flushing resets from_address's readiness exactly like never having been requested
-// before. A network whose bridge service could not be scanned never fails the request: it is
-// skipped and reported in the "warnings" field instead, so Bridges is still whatever every other
-// network reported. 200 OK unless: invalid from_address/filterBridges (ErrorData/400), the
-// address registry is at capacity or from_address is not ready yet (ErrorData/503, the latter
-// with Retry-After), or registering otherwise failed (ErrorData/500).
-//
-// Conditional requests: the response's revision is also sent as its ETag header (the revision
-// between double quotes, a strong entity tag). A request carrying it in If-None-Match (or "*") is
-// answered 304 Not Modified with the ETag and no body, once from_address is ready, without
-// calling GetActivity (RegisterAndAwait has already counted the request as an access). Like the
-// revision, the ETag is the same whatever filterBridges/page_number/page_size say, and a 304 only
-// tells that nothing the revision covers changed (see
-// cacheControlHeader). Everything before that point (validation, flush_cache, registering
-// from_address with includeTracking) runs exactly as for a 200
+// activityFrom serves GET /activity/from/{from_address}: the bridges whose from_address — the
+// direct caller of the bridge contract — is the address (see activityCommand.Execute)
 //
 // @Summary Get bridge activity by sender address
 // @Description Registers from_address as supervised and reports whatever the activity engine's
@@ -291,13 +273,120 @@ type ActivityResponse struct {
 // @Failure 500 {object} types.ErrorData "Registering from_address failed"
 // @Failure 503 {object} types.ErrorData "Registry at capacity, or from_address not ready yet (see Retry-After)"
 // @Router /activity/from/{from_address} [get]
+func (a *API) activityFrom(c *gin.Context) {
+	runCommand(c, a.activityFromCmd)
+}
+
+// activityTxnSender serves GET /activity/txn_sender/{txn_sender}: the bridges whose txn_sender —
+// the EOA that signed the bridge transaction, tx.from — is the address (see activityCommand.Execute)
+//
+// @Summary Get bridge activity by transaction sender (txn_sender)
+// @Description Registers txn_sender as supervised and reports whatever the activity engine's
+// @Description background refresh has cached for it so far — on a first-time address, this
+// @Description request waits briefly for that first refresh before answering, and answers 503
+// @Description with a Retry-After header (the engine's poll interval) if it is still not ready
+// @Description by then, instead of an empty 200 indistinguishable from "no activity" (see
+// @Description RegisterResolveTimeout-equivalent config). Results are cached: a bridge already
+// @Description known to be claimed, with its claim record already fetched, is not rechecked on a
+// @Description later refresh. Passing includeTracking=true additionally marks the address so a
+// @Description following background refresh registers every still-unclaimed bridge with the
+// @Description bridge tracker and includes its current tracking snapshot. filterBridges
+// @Description restricts the result to bridges with only that claim state (claimed / still
+// @Description pending / ready to claim / errored while checking). flush_cache=true discards
+// @Description whatever is already cached for txn_sender, so the next background refresh
+// @Description rechecks everything from scratch; it is a debugging aid, only honored when the
+// @Description service runs in developer mode ([Tracker] DeveloperMode = true) and ignored
+// @Description otherwise. A network whose bridge service could not be
+// @Description scanned is skipped and reported in the "warnings" field instead of failing the
+// @Description whole request. Bridges are sorted most recent first and paginated via
+// @Description page_number/page_size (same names and 1-based numbering as the bridge service's
+// @Description own paginated endpoints); "count" reports how many bridges matched in total,
+// @Description across every page. "revision" is an opaque string, a hash of the address's
+// @Description activity: it changes when a bridge is added or removed, changes claim_status or is
+// @Description corrected after a reorg, wherever it sits in the sorted result, and does not change
+// @Description when an item only becomes finalized. It is the same after a restart and on every
+// @Description instance holding the same data. Poll it with a cheap request (page_size=1), reload
+// @Description the loaded pages when it changed, and check it again after the last page. Compare
+// @Description it only for equality. The same value is sent as the ETag response header (between
+// @Description double quotes): a request carrying it in If-None-Match is answered 304 Not Modified
+// @Description with no body while the revision is unchanged, whatever the filter or the page. A 304
+// @Description does not tell whether finalized, last_updated_timestamp, tracking or warnings changed.
+// @Description Same as GET /activity/from/{from_address}, but it matches each bridge's txn_sender, the
+// @Description EOA that signed the bridge transaction (tx.from), instead of its from_address, the
+// @Description direct caller of the bridge contract: a bridge sent through an intermediate contract
+// @Description (e.g. a token contract that calls bridgeAsset on the user's behalf) is listed under
+// @Description the user's address here, and under the contract's on /activity/from/. A bridge sent
+// @Description through a relayer or a smart-account bundler is attributed to the relayer that signed
+// @Description it, not to the user. The response carries txn_sender instead of from_address. The
+// @Description lookups of one address through both endpoints are independent: cache, revision,
+// @Description readiness, warnings, includeTracking and flush_cache.
+// @Tags bridge-tracker
+// @Produce json
+// @Param txn_sender path string true "Address that signed the bridge transactions to look up (tx.from)"
+// @Param includeTracking query bool false "Register still-unclaimed bridges with the tracker"
+// @Param filterBridges query string false "Claim filter" Enums(all, claimed, pending, readyToClaim, error) default(all)
+// @Param flush_cache query bool false "Developer mode only: discard cached activity for txn_sender first"
+// @Param page_number query uint32 false "Page number, 1-based (default 1)"
+// @Param page_size query uint32 false "Page size (default 20, max 200)"
+// @Param If-None-Match header string false "ETag of a previous response (the revision between double quotes)"
+// @Success 200 {object} ActivityResponse
+// @Success 304 "Not Modified: the revision is the one sent in If-None-Match, no body"
+// @Header 200,304 {string} ETag "The revision between double quotes (strong entity tag)"
+// @Header 200,304 {string} Cache-Control "no-store"
+// @Failure 400 {object} types.ErrorData "Invalid txn_sender or filterBridges"
+// @Failure 500 {object} types.ErrorData "Registering txn_sender failed"
+// @Failure 503 {object} types.ErrorData "Registry at capacity, or txn_sender not ready yet (see Retry-After)"
+// @Router /activity/txn_sender/{txn_sender} [get]
+func (a *API) activityTxnSender(c *gin.Context) {
+	runCommand(c, a.activityTxnSenderCmd)
+}
+
+// Execute implements command: it registers the owner of the request — cmd.kind plus the address
+// path parameter (from_address or txn_sender, after cmd.kind) — as supervised (see
+// domain.ActivitySupervisedStore.RegisterAndAwait) — on a first-time owner, this waits up to
+// the configured resolveTimeout for the activity engine's background scan of every configured
+// bridge service to complete before answering, the same head-start idea getTxStatusCommand
+// gives a freshly registered tx. If that first refresh has still not completed by the time the
+// wait ends (a slow scan, or the engine falling behind), Execute answers 503 with a Retry-After
+// header set to the engine's own poll interval, instead of a 200 with an empty result that would
+// be indistinguishable from "this address genuinely has no activity" — the client is expected to
+// retry after that interval, by which point the engine's regular cadence should have caught up
+// even if the initial wait did not. Once ready, it reports whatever is currently cached for the
+// owner. Passing ?includeTracking=true additionally marks the owner as wanting tracking
+// enrichment: every still-unclaimed bridge found for it is registered with the bridge tracker
+// (same effect as calling GetTxStatus for it) by a following background refresh, and its current
+// tracking snapshot included once that has happened. ?filterBridges=claimed|pending|readyToClaim|
+// error restricts the result to only bridges with that claim state (default "all"); the
+// background refresh always fetches a claimed bridge's claim record regardless of this filter,
+// so switching to "all"/"claimed" later never needs a fresh fetch for it. In developer mode only
+// (see flushCacheRequested; otherwise the parameter is ignored), ?flush_cache=true discards
+// whatever is already cached for the owner (never the same address on the other endpoint), so
+// the next background refresh rechecks everything from scratch instead of reusing cached state —
+// the response to the very same request that set it goes through the same not-ready-yet 503 path
+// as a first-time registration, since flushing resets the owner's readiness exactly like never
+// having been requested before. A network whose bridge service could not be scanned never fails the request: it is
+// skipped and reported in the "warnings" field instead, so Bridges is still whatever every other
+// network reported. 200 OK unless: invalid address/filterBridges (ErrorData/400, "invalid
+// from_address parameter" or "invalid txn_sender parameter"), the registry is at capacity or the
+// owner is not ready yet (ErrorData/503, the latter
+// with Retry-After), or registering otherwise failed (ErrorData/500).
+//
+// Conditional requests: the response's revision is also sent as its ETag header (the revision
+// between double quotes, a strong entity tag). A request carrying it in If-None-Match (or "*") is
+// answered 304 Not Modified with the ETag and no body, once the owner is ready, without
+// calling GetActivity (RegisterAndAwait has already counted the request as an access). Like the
+// revision, the ETag is the same whatever filterBridges/page_number/page_size say, and a 304 only
+// tells that nothing the revision covers changed (see
+// cacheControlHeader). Everything before that point (validation, flush_cache, registering
+// the owner with includeTracking) runs exactly as for a 200
 func (cmd *activityCommand) Execute(c *gin.Context) (int, any, *types.ErrorData) {
-	addrStr := c.Param(fromAddressParam)
+	param := cmd.addressParam()
+	addrStr := c.Param(param)
 	if !common.IsHexAddress(addrStr) {
-		return 0, nil, &types.ErrorData{Code: http.StatusBadRequest, Message: "invalid from_address parameter"}
+		return 0, nil, &types.ErrorData{Code: http.StatusBadRequest, Message: "invalid " + param + " parameter"}
 	}
-	fromAddress := common.HexToAddress(addrStr)
-	owner := domain.FromOwner(fromAddress)
+	address := common.HexToAddress(addrStr)
+	owner := domain.ActivityOwner{Kind: cmd.kind, Address: address}
 	includeTracking := c.Query(includeTrackingQueryParam) == queryValueTrue
 
 	// Validate before mutating anything: a bad filterBridges/page_number/page_size value must
@@ -335,7 +424,7 @@ func (cmd *activityCommand) Execute(c *gin.Context) (int, any, *types.ErrorData)
 		return 0, nil, &types.ErrorData{Code: http.StatusInternalServerError, Message: aggkitcommon.RedactError(err)}
 	}
 	if !ready {
-		// from_address was only just registered and its first background refresh has not
+		// the owner was only just registered and its first background refresh has not
 		// completed yet (see domain.ActivitySupervisedStore.RegisterAndAwait) — answering with
 		// an empty ActivityResponse here would be indistinguishable from "this address genuinely
 		// has no activity", so report 503 instead, with Retry-After set to the engine's own
@@ -372,13 +461,27 @@ func (cmd *activityCommand) Execute(c *gin.Context) (int, any, *types.ErrorData)
 	if hasRevision {
 		setActivityValidatorHeaders(c, revision)
 	}
-	return http.StatusOK, ActivityResponse{
-		FromAddress: fromAddress,
-		Bridges:     newActivityItems(entries),
-		Count:       total,
-		Revision:    revision,
-		Warnings:    newActivityWarningItems(warnings),
-	}, nil
+	response := ActivityResponse{
+		Bridges:  newActivityItems(entries),
+		Count:    total,
+		Revision: revision,
+		Warnings: newActivityWarningItems(warnings),
+	}
+	if cmd.kind == domain.ActivityLookupTxnSender {
+		response.TxnSender = &address
+	} else {
+		response.FromAddress = &address
+	}
+	return http.StatusOK, response, nil
+}
+
+// addressParam is the path parameter holding the address this endpoint looks up: txn_sender for a
+// txn_sender lookup, from_address otherwise
+func (cmd *activityCommand) addressParam() string {
+	if cmd.kind == domain.ActivityLookupTxnSender {
+		return txnSenderParam
+	}
+	return fromAddressParam
 }
 
 // activityRevision is owner's revision as served by the registry when it implements

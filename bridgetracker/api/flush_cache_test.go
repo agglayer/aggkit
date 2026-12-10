@@ -126,7 +126,7 @@ func TestTxStatusWSFlushCacheDeveloperMode(t *testing.T) {
 func TestActivityFlushCacheDeveloperMode(t *testing.T) {
 	for _, developerMode := range []bool{true, false} {
 		registry := newETagTestRegistry(etagTestRevision)
-		cmd := &activityCommand{registry: registry, developerMode: developerMode}
+		cmd := &activityCommand{kind: domain.ActivityLookupFrom, registry: registry, developerMode: developerMode}
 
 		code, _, errCode, _ := executeActivity(cmd, "flush_cache=true")
 		require.Zero(t, errCode)

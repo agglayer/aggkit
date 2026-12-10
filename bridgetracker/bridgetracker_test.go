@@ -541,7 +541,8 @@ func TestActivityHandlerHappyPath(t *testing.T) {
 
 	var body api.ActivityResponse
 	require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &body))
-	require.Equal(t, testFromAddress, body.FromAddress)
+	require.Equal(t, &testFromAddress, body.FromAddress)
+	require.Nil(t, body.TxnSender)
 	require.Len(t, body.Bridges, 1)
 	require.Equal(t, "claimed", body.Bridges[0].ClaimStatus)
 	require.Equal(t, testScannedNetworkID, body.Bridges[0].BridgeNetworkID)

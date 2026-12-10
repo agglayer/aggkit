@@ -464,7 +464,7 @@ Example:
 ```json
 {
   "status": "ok",
-  "api_revision": 8,
+  "api_revision": 9,
   "instance_id": "3f1c9a2e-8b4d-4f6a-9c0e-5d7b2a1e4c8f",
   "start_date": "2026-09-22T10:30:00Z",
   "config_sha1": "2ef7bde608ce5404e97d5f042f95f89f1c232871",

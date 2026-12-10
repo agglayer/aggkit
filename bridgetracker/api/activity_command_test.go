@@ -113,14 +113,15 @@ func newActivityTestContext(rawQuery string) *gin.Context {
 // resolveTimeout is threaded through unchanged.
 func TestActivityCommandExecute_RegistersBeforeReading(t *testing.T) {
 	registry := newFakeActivityRegistry()
-	cmd := &activityCommand{registry: registry, resolveTimeout: 5 * time.Second}
+	cmd := &activityCommand{kind: domain.ActivityLookupFrom, registry: registry, resolveTimeout: 5 * time.Second}
 
 	code, obj, errData := cmd.Execute(newActivityTestContext(""))
 	require.Nil(t, errData)
 	require.Equal(t, http.StatusOK, code)
 	body, ok := obj.(ActivityResponse)
 	require.True(t, ok)
-	require.Equal(t, testActivityFromAddress, body.FromAddress)
+	require.Equal(t, &testActivityFromAddress, body.FromAddress)
+	require.Nil(t, body.TxnSender)
 	require.Empty(t, body.Bridges)
 
 	require.Equal(t, []string{"RegisterAndAwait", "GetActivity"}, registry.calls)
@@ -133,7 +134,7 @@ func TestActivityCommandExecute_RegistersBeforeReading(t *testing.T) {
 // ordering for the tracker endpoint.
 func TestActivityCommandExecute_FlushCacheRunsBeforeRegister(t *testing.T) {
 	registry := newFakeActivityRegistry()
-	cmd := &activityCommand{registry: registry, developerMode: true}
+	cmd := &activityCommand{kind: domain.ActivityLookupFrom, registry: registry, developerMode: true}
 
 	code, _, errData := cmd.Execute(newActivityTestContext("flush_cache=true"))
 	require.Nil(t, errData)
@@ -150,7 +151,7 @@ func TestActivityCommandExecute_FlushCacheRunsBeforeRegister(t *testing.T) {
 // flush and re-registration for nothing).
 func TestActivityCommandExecute_InvalidFilterRejectedBeforeFlush(t *testing.T) {
 	registry := newFakeActivityRegistry()
-	cmd := &activityCommand{registry: registry}
+	cmd := &activityCommand{kind: domain.ActivityLookupFrom, registry: registry}
 
 	code, obj, errData := cmd.Execute(newActivityTestContext("flush_cache=true&filterBridges=bogus"))
 	require.Zero(t, code)
@@ -167,7 +168,7 @@ func TestActivityCommandExecute_InvalidFilterRejectedBeforeFlush(t *testing.T) {
 // flag, and GetActivity would only re-set it after that refresh already ran without it).
 func TestActivityCommandExecute_IncludeTrackingPassedToRegisterAndAwait(t *testing.T) {
 	registry := newFakeActivityRegistry()
-	cmd := &activityCommand{registry: registry}
+	cmd := &activityCommand{kind: domain.ActivityLookupFrom, registry: registry}
 
 	code, _, errData := cmd.Execute(newActivityTestContext("includeTracking=true"))
 	require.Nil(t, errData)
@@ -181,7 +182,7 @@ func TestActivityCommandExecute_IncludeTrackingPassedToRegisterAndAwait(t *testi
 // 503 response instead of a generic 500, and never reaches GetActivity.
 func TestActivityCommandExecute_RegistryFullMapsTo503(t *testing.T) {
 	registry := &fakeActivityRegistry{registerAndAwaitErr: domain.ErrActivityRegistryFull}
-	cmd := &activityCommand{registry: registry}
+	cmd := &activityCommand{kind: domain.ActivityLookupFrom, registry: registry}
 
 	code, obj, errData := cmd.Execute(newActivityTestContext(""))
 	require.Zero(t, code)
@@ -195,7 +196,7 @@ func TestActivityCommandExecute_RegistryFullMapsTo503(t *testing.T) {
 // (anything other than ErrActivityRegistryFull) maps to a 500, and never reaches GetActivity.
 func TestActivityCommandExecute_RegisterFailureMapsTo500(t *testing.T) {
 	registry := &fakeActivityRegistry{registerAndAwaitErr: errBoom}
-	cmd := &activityCommand{registry: registry}
+	cmd := &activityCommand{kind: domain.ActivityLookupFrom, registry: registry}
 
 	code, obj, errData := cmd.Execute(newActivityTestContext(""))
 	require.Zero(t, code)
@@ -215,7 +216,7 @@ func TestActivityCommandExecute_RegisterFailureMapsTo500(t *testing.T) {
 func TestActivityCommandExecute_RegistryFullMapsTo503RedactsSensitiveTokens(t *testing.T) {
 	wrapped := fmt.Errorf("%w: dial tcp 10.0.0.5:8545: connect: connection refused", domain.ErrActivityRegistryFull)
 	registry := &fakeActivityRegistry{registerAndAwaitErr: wrapped}
-	cmd := &activityCommand{registry: registry}
+	cmd := &activityCommand{kind: domain.ActivityLookupFrom, registry: registry}
 
 	code, obj, errData := cmd.Execute(newActivityTestContext(""))
 	require.Zero(t, code)
@@ -233,7 +234,7 @@ func TestActivityCommandExecute_RegistryFullMapsTo503RedactsSensitiveTokens(t *t
 func TestActivityCommandExecute_RegisterFailureMapsTo500RedactsSensitiveTokens(t *testing.T) {
 	rawErr := errors.New(`registering bridge tx with the tracker: dial tcp 10.0.0.7:8546: i/o timeout`)
 	registry := &fakeActivityRegistry{registerAndAwaitErr: rawErr}
-	cmd := &activityCommand{registry: registry}
+	cmd := &activityCommand{kind: domain.ActivityLookupFrom, registry: registry}
 
 	code, obj, errData := cmd.Execute(newActivityTestContext(""))
 	require.Zero(t, code)
@@ -251,7 +252,7 @@ func TestActivityCommandExecute_RegisterFailureMapsTo500RedactsSensitiveTokens(t
 // answering 200 with an empty result here would be indistinguishable from "no activity at all"
 func TestActivityCommandExecute_NotReadyMapsTo503WithRetryAfter(t *testing.T) {
 	registry := &fakeActivityRegistry{registerAndAwaitReady: false}
-	cmd := &activityCommand{registry: registry, pollInterval: 30 * time.Second}
+	cmd := &activityCommand{kind: domain.ActivityLookupFrom, registry: registry, pollInterval: 30 * time.Second}
 
 	c := newActivityTestContext("")
 	code, obj, errData := cmd.Execute(c)
@@ -415,7 +416,7 @@ func TestActivityCommandExecute_SortsMostRecentFirst(t *testing.T) {
 		activityEntryAt("2", now),
 		activityEntryAt("3", now.Add(-2*time.Hour)),
 	}
-	cmd := &activityCommand{registry: registry}
+	cmd := &activityCommand{kind: domain.ActivityLookupFrom, registry: registry}
 
 	code, obj, errData := cmd.Execute(newActivityTestContext(""))
 	require.Nil(t, errData)
@@ -440,7 +441,7 @@ func TestActivityCommandExecute_TiedCreatedAtOrderedByGlobalIndex(t *testing.T) 
 		}
 		registry := newFakeActivityRegistry()
 		registry.getActivityEntries = entries
-		cmd := &activityCommand{registry: registry}
+		cmd := &activityCommand{kind: domain.ActivityLookupFrom, registry: registry}
 
 		_, obj, errData := cmd.Execute(newActivityTestContext(""))
 		require.Nil(t, errData)
@@ -462,7 +463,7 @@ func TestActivityCommandExecute_DefaultPagination(t *testing.T) {
 	}
 	registry := newFakeActivityRegistry()
 	registry.getActivityEntries = entries
-	cmd := &activityCommand{registry: registry}
+	cmd := &activityCommand{kind: domain.ActivityLookupFrom, registry: registry}
 
 	code, obj, errData := cmd.Execute(newActivityTestContext(""))
 	require.Nil(t, errData)
@@ -487,7 +488,7 @@ func TestActivityCommandExecute_ExplicitPageNumberAndSize(t *testing.T) {
 		activityEntryAt("3", now.Add(-3*time.Minute)),
 		activityEntryAt("4", now.Add(-4*time.Minute)),
 	}
-	cmd := &activityCommand{registry: registry}
+	cmd := &activityCommand{kind: domain.ActivityLookupFrom, registry: registry}
 
 	code, obj, errData := cmd.Execute(newActivityTestContext("page_number=2&page_size=2"))
 	require.Nil(t, errData)
@@ -508,7 +509,7 @@ func TestActivityCommandExecute_ExplicitPageNumberAndSize(t *testing.T) {
 func TestActivityCommandExecute_PageBeyondRangeReturnsEmptyBridgesWithCount(t *testing.T) {
 	registry := newFakeActivityRegistry()
 	registry.getActivityEntries = []*domain.ActivityEntry{activityEntryAt("0", time.Now())}
-	cmd := &activityCommand{registry: registry}
+	cmd := &activityCommand{kind: domain.ActivityLookupFrom, registry: registry}
 
 	code, obj, errData := cmd.Execute(newActivityTestContext("page_number=5&page_size=20"))
 	require.Nil(t, errData)
@@ -524,7 +525,7 @@ func TestActivityCommandExecute_PageBeyondRangeReturnsEmptyBridgesWithCount(t *t
 // and page_size=201 is not.
 func TestActivityCommandExecute_MaxPageSizeAccepted(t *testing.T) {
 	registry := newFakeActivityRegistry()
-	cmd := &activityCommand{registry: registry}
+	cmd := &activityCommand{kind: domain.ActivityLookupFrom, registry: registry}
 
 	code, _, errData := cmd.Execute(newActivityTestContext("page_size=200"))
 	require.Nil(t, errData)
@@ -548,7 +549,7 @@ func TestActivityCommandExecute_InvalidPaginationParamsRejectedBeforeFlush(t *te
 	for name, query := range tests {
 		t.Run(name, func(t *testing.T) {
 			registry := newFakeActivityRegistry()
-			cmd := &activityCommand{registry: registry}
+			cmd := &activityCommand{kind: domain.ActivityLookupFrom, registry: registry}
 
 			code, obj, errData := cmd.Execute(newActivityTestContext("flush_cache=true&" + query))
 			require.Zero(t, code)
