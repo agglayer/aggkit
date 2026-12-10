@@ -150,8 +150,9 @@ Results are written in the order their calls started, so an older, slower answer
 a newer one, and the callers of that older call get the newer stored value instead. A failed call writes nothing: the last known value is kept and the error is reported
 as before. When a written value differs from the one before (unclaimed → claimed, or claimed →
 unclaimed after a reorg), the other side is told right away: the tracker re-evaluates the bridge's
-active trackings, and the activity engine refreshes the address that sent the bridge, instead of
-waiting for their next cycle. These notifications are bounded and never block a call (a missed
+active trackings, and the activity engine refreshes the `from_address` lookup of the bridge's
+`from_address` and the `txn_sender` lookup of its `txn_sender` (each only if someone is watching it),
+instead of waiting for their next cycle. These notifications are bounded and never block a call (a missed
 one is caught by the regular cycle). The shared state knows nothing about finality: a final claim
 is simply no longer asked about by either side, as before, and everything else expires after the
 TTL. It is in memory only.
@@ -249,6 +250,24 @@ All routes are served under `/tracker/v1`.
 | GET | `/tracker/v1/health` | Health status, instance identity and build info. |
 | GET | `/tracker/v1/network/{network_id}/tx/{tx_hash}` | Registers (or looks up) the bridge and returns its current `TrackingData`. |
 | GET | `/tracker/v1/network/{network_id}/tx/{tx_hash}/ws` | Same bridge, pushed as a `status` WebSocket message on every change instead of polled. |
+| GET | `/tracker/v1/activity/from/{from_address}` | Every bridge whose `from_address` (the caller of the bridge contract) is the address, across every known network, with its claim state. Opt-in. |
+| GET | `/tracker/v1/activity/txn_sender/{txn_sender}` | Same, for every bridge whose `txn_sender` (the EOA that signed the bridge transaction, `tx.from`) is the address. Opt-in. |
+
+The two activity endpoints are one feature with two lookups (see
+[API.md](bridgetracker/API.md#activity)). A bridge sent through an intermediate contract (e.g. a
+vault bridge deposit: the user calls a token contract, which calls `bridgeAsset`) has the contract
+as `from_address` and the user's EOA as `txn_sender`, so it is listed under the contract on
+`/activity/from/` and under the user on `/activity/txn_sender/`. A bridge sent through a relayer or
+a smart-account bundler is signed by the relayer, so `/activity/txn_sender/` lists it under the
+relayer, not the user. Each lookup is an independent owner (`domain.ActivityOwner`: lookup kind +
+address) in the activity subsystem: the same address on both endpoints has its own cached bridges,
+`revision`, readiness, warnings, `includeTracking`, idle eviction and `flush_cache`, and takes two
+slots of the registry's capacity. The SQLite store keys both of its tables by
+`(lookup_kind, from_address)` (migration `bridgetracker0010`; the `from_address` column holds the
+`txn_sender` for a `txn_sender` lookup); rows written before it are `from` lookups and keep being
+served to `/activity/from/`. The bridge-service scan filters `GET /bridge/v1/bridges` by
+`from_address` or by `txn_sender` (never both); `txn_sender` needs bridge services that support that
+filter, and a network whose bridge service ignores it is reported as a warning.
 
 The response, both over REST and as each WebSocket `status` message, is a `TrackingData`: its
 `bridge_status` field stays `null` until the tracker resolves the creating tx, and `all_steps` is
@@ -330,7 +349,7 @@ UseTLS = false
   The activity refresh always asks on-chain and is not affected.
 - `DeveloperMode` (default `false`): enables the developer-mode features of the tracker API. Today
   that is the `flush_cache=true` query parameter of the tx status endpoint, its WebSocket and the
-  activity endpoint, a debugging aid that discards the cached state behind the request (on the
+  activity endpoints, a debugging aid that discards the cached state behind the request (on the
   tracker endpoints this includes the freshness of the bridge's shared claim state, so the next
   claim check goes on-chain). With
   `false` the parameter is ignored and the request is served from the cache as usual. Keep it
@@ -423,7 +442,8 @@ Bridges found through the RPC log scan fallback of the activity endpoint never c
 
 ### Activity endpoint and reorgs
 
-The activity endpoint (`GET /tracker/v1/activity/from/{from_address}`) uses the same resolver
+The activity endpoints (`GET /tracker/v1/activity/from/{from_address}` and
+`GET /tracker/v1/activity/txn_sender/{txn_sender}`) use the same resolver
 (see [API.md](bridgetracker/API.md#caching-and-eviction) for the client-facing behaviour):
 
 - **Scan.** Each network's `GET /bridge/v1/bridges` listing is read newest first down to the first
@@ -442,14 +462,17 @@ The activity endpoint (`GET /tracker/v1/activity/from/{from_address}`) uses the 
 - **RPC fallback.** It keeps scanning its recent window on every refresh and is ignored for every
   bridge the bridge service lists (or has cached). An entry it alone found is never final; it is
   removed when the window no longer has it or once the bridge service lists a later deposit of the
-  same sender without it.
+  same sender without it. It never traces: for a `from_address` lookup it matches the resolved
+  depositor, so an Asset bridge sent through an intermediate contract is left to the bridge service;
+  for a `txn_sender` lookup it matches `tx.from`, so that bridge is found, without a
+  `from_address` until the bridge service's version (same bridge, same revision) replaces it.
 - **Settled.** An entry stops being refreshed only once it is claimed, its claim record is fetched,
   and both the bridge's block (origin network) and the claim's block (destination network) are
   final; it is then `claimed_finalized` / `finalized`. Until then `isClaimed()` and the claim record
   are checked again on every refresh, and readiness (`l1-info-tree-index` +
   `injected-l1-info-leaf`) is re-checked on every refresh while unclaimed. The finality of the
   injected L1 info leaf is not needed: a final claim implies a final injection.
-- **Revision.** Both stores keep the per-address revision up to date on every addition, removal or
+- **Revision.** Both stores keep the per-owner (lookup kind + address) revision up to date on every addition, removal or
   change of an entry (the SQLite store keeps one hash per row and sums them, nothing else is
   persisted), so both give the same value for the same entries, also after a restart. A restart of
   the SQLite store in the middle of a non-final state resumes it: finality flags are stored with
@@ -631,7 +654,7 @@ The tracker exposes (unless `[Prometheus] Enabled = false`, it is enabled by def
 | -------------------------------- | -------- | ---------------------------------------------------------------------------------------------------- |
 | `bridgetracker_cache_size_bytes`    | Gauge    | On-disk size of the SQLite cache (main file plus `-wal`/`-shm`); `0` when `Tracker.DBPath` is empty (in-memory) |
 | `bridgetracker_alive_trackers`      | Gauge    | Supervised bridges not yet in a terminal state                                                       |
-| `bridgetracker_alive_activities`    | Gauge    | `from_address`es currently supervised by the activity subsystem (only present when the activity endpoint is configured) |
+| `bridgetracker_alive_activities`    | Gauge    | Activity lookups currently supervised by the activity subsystem: one per address and endpoint (`from_address` or `txn_sender`) (only present when the activity endpoints are configured) |
 | `bridgetracker_activity_reorgs_detected_total`   | Counter  | Activity scans of one network's bridge service (or RPC fallback window) that found a reorg: a cached non-final bridge corrected or removed (only present when the activity endpoint is configured) |
 | `bridgetracker_activity_entries_corrected_total` | Counter  | Activity entries re-read at a different block or transaction and corrected in place |
 | `bridgetracker_activity_entries_removed_total`   | Counter  | Activity entries removed because a reorg dropped their bridge |
