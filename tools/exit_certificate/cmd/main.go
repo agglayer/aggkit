@@ -91,7 +91,10 @@ the output files from previous steps must already exist in the output directory.
 
 Use --dry-run to rehearse the steps that write remotely: upload reports what it would archive
 (checks, existing objects, write permission) without writing anything, and submit stops with an
-error right before sending the certificate.`
+error right before sending the certificate.
+
+Use --permissive to let a delta run (options.deltaMode) go on without the Step F agglayer balance
+check when options.useAgglayerAdminToStepFCheck=false; without the flag that is an error.`
 	app.Flags = []cli.Flag{
 		&cli.StringFlag{
 			Name:    "config",
@@ -115,6 +118,12 @@ error right before sending the certificate.`
 			Usage: "Make no remote write: step upload runs its checks, reads the archive and reports what it would " +
 				"upload, without creating any object nor touching the output dir; step submit runs its checks and " +
 				"then fails instead of sending the certificate (so wait does not run). Reads still happen",
+		},
+		&cli.BoolFlag{
+			Name: exit_certificate.FlagPermissive,
+			Usage: "Go ahead past a safety check that the config knowingly skips. For now it only affects delta " +
+				"mode: with options.useAgglayerAdminToStepFCheck=false, Step F skips the agglayer balance check " +
+				"(admin_getTokenBalance) instead of failing. It never disables a check that is enabled",
 		},
 		&cli.BoolFlag{
 			Name: exit_certificate.FlagPendingClaimMessages,
