@@ -119,7 +119,7 @@ The field names are identical in both formats. Pass whichever you created with `
 | `agglayerAdminURL` | `""` | Agglayer admin RPC endpoint. Required for Step F in agglayer mode (Step F errors if it runs without this set). Not needed when `useAgglayerAdminToStepFCheck: false` (offline LBT mode). |
 | `agglayerAdminToken` | `""` | Optional bearer token for authenticating requests to `agglayerAdminURL`. Leave empty when the admin endpoint is unauthenticated; set it only when the endpoint is protected (e.g. behind Google Cloud IAP). |
 | `agglayerClient` | `{}` | Agglayer gRPC client config (same as aggsender's `agglayer.ClientConfig`). Set at least `agglayerClient.GRPC.URL`. Required for Steps H, SUBMIT, and WAIT. |
-| `useAgglayerAdminToStepFCheck` | `true` | Selects the Step F comparison source. When `true` (default), Step F queries the agglayer admin API (`admin_getTokenBalance`) and does a three-way check (LBT == agglayer == certificate; requires `agglayerAdminURL`). When `false`, it skips the agglayer query and instead compares the LBT (Step 0) totals against the certificate bridge-exit sums offline (no `agglayerAdminURL` needed; skipped only if no LBT data exists). |
+| `useAgglayerAdminToStepFCheck` | `true` | Selects the Step F comparison source. When `true` (default), Step F queries the agglayer admin API (`admin_getTokenBalance`) and does a three-way check (LBT == agglayer == certificate; requires `agglayerAdminURL`). When `false`, it skips the agglayer query and instead compares the LBT (Step 0) totals against the certificate bridge-exit sums offline (no `agglayerAdminURL` needed; skipped only if no LBT data exists). **Delta mode** (`deltaMode`) has no offline comparison: there `false` is an error unless the run is given [`--permissive`](#permissive----permissive), which skips the agglayer check. |
 | `ignoreGenesisBalance` | `false` | When `false` (default), Step B aborts if any address has a non-zero ETH balance at block 0 (genesis preload guard). Set `true` to downgrade it to a warning, only for Kurtosis or test environments. |
 | `nativeSCLockedFromContracts` | `true` | When `true` (default), Step C computes the **native** token's SC-locked value from the actual ETH balances held by contract accounts (summed at `targetBlock`, excluding the L2 bridge reserve) instead of `LBT − EOA_accumulated`. That formula underflows on chains with a native genesis premint, clamping to 0 and silently dropping contract-held ETH from the certificate. Wrapped tokens are unaffected. Set to `false` to fall back to the `LBT − EOA` derivation. On premint chains combine with `genesisPrefundETHWei` so the Step F comparison also accounts for the premint. |
 | `skipSCLockedValue` | `false` | When `true`, Step D omits the per-token SC-locked exits (the `PendingSCLockedBalance` → `exitAddress` entries) from the certificate: those funds are intentionally **left behind on the L2**, and `exitAddress` is no longer required. Step C still runs — `step-c-sc-locked-values.json` records what is left behind — and Step F discounts the omitted amounts from the LBT and agglayer balances before comparing (the check stays strict equality; each token's discount is recorded as `skippedSCLockedAmount` in `step-f-checks.json`, and the cap budget excludes the omitted funds). Holder-bridge exits (Step C's `HolderBridges`) are unaffected. In single-step mode `--step f` then requires `step-c-sc-locked-values.json` (run Step C first). |
@@ -287,6 +287,98 @@ If `upload` fails, the earlier steps have already run (the certificate is submit
 | `--config` | `-c` | `parameters.json` | Path to the config file. |
 | `--step` | — | `all` | Step(s) to run. Accepts `all`; a single step name; a comma-separated list (e.g. `h,i,sign`); or a range `from-to` (inclusive, e.g. `a-c` → `a,b,c`). An **open-ended** range `from-` starting at or before `sign` runs through `sign` (e.g. `g-` → `g,h,i,sign`): `submit`/`wait`/`upload` are excluded and must be named explicitly (e.g. `0-wait`, `0-upload`); one starting at `submit`, `wait` or `upload` runs to the end (`submit-` → `submit,wait,upload`). Valid names: `check`, `0`, `a`, `b`/`b1`/`b2`/`b3`, `c`–`f`, `g`/`g1`/`g2`, `h`, `i`, `sign`, `submit`, `wait`, `upload` (the last step of the order); `pending_claims` (standalone, never part of a range); `recoveries` (delta mode only). The aliases `b` and `g` expand to their sub-steps and also work as range bounds. |
 | `--verbose` | — | `false` | Enable debug logging. Without this flag only `info`, `warn` and `error` messages are shown. |
+| `--dry-run` | — | `false` | Make **no remote write**: `upload` reports what it would archive without creating any object nor touching the output dir, and `submit` fails right before sending the certificate. Reads still happen. See [Dry run](#dry-run----dry-run). |
+| `--permissive` | — | `false` | Go ahead past a safety check that the config knowingly skips. For now it only affects **delta mode**: with `useAgglayerAdminToStepFCheck: false`, Step F skips the agglayer balance check instead of failing. It never disables a check that is enabled. See [Permissive](#permissive----permissive). |
+
+### Dry run — `--dry-run`
+
+The two steps that change remote state cannot be undone: `upload` writes to a write-once archive whose
+location is fixed by the certificate height, and `submit` sends the certificate to the agglayer. `--dry-run`
+rehearses them. It is a global flag (it is not a config option): with it the tool makes **no remote write**,
+while every read (L1/L2 RPC, agglayer queries, archive reads) still happens, so the checks stay meaningful.
+The run starts with a `DRY RUN: no remote writes` banner and each skipped write is logged.
+
+```bash
+# What would --step upload archive, and would it succeed?
+./target/exit_certificate --config parameters.toml --dry-run --step upload
+# Are the signed certificate and the agglayer ready for --step submit? (always exits non-zero)
+./target/exit_certificate --config parameters.toml --dry-run --step submit
+```
+
+**`--dry-run --step upload`** runs the same checks as the real upload (see
+[Upload](#upload----step-upload)), hashes the files and reads the archive, then stops before writing:
+
+- it reports the plan: the target URI, the manifest `info`, and every file with its size, SHA-256 and what
+  would happen to its object (`to upload`, `already archived` or `CONFLICT`). With `--verbose` it also logs
+  the manifest the real upload would write; no manifest file is written;
+- it fails, with the error of the real upload, where that one would fail: the run is not settled or its
+  certificate does not match the settlement, the location already holds another run, or an object already
+  exists with other content (every file is checked, the error is the first conflict, also when a later
+  object cannot be read). It succeeds when the
+  location already holds this very run (the real upload would be a no-op);
+- it asks the store whether these credentials can create objects in the bucket (GCS `testIamPermissions`
+  for `storage.objects.create`) and fails if they cannot. If the store cannot answer (an emulator, a
+  credential type the API does not support), it only warns;
+- it warns when the run lacks a file a later reader expects: `step-pending-l2-bridges.json` (without it the
+  claimer serves no pending pre-certificate bridges from this run: run `--step pending_claims` first) and
+  the files a later delta needs from its `previousRun` (certificate, `step-wait-result.json`,
+  `step-g-l2bridgesyncerlite.sqlite`);
+- it leaves `outputDir` byte-for-byte unchanged: no `archive-manifest.json` (which would mark the dir as
+  already uploaded), no copy of `options.archiveMetaFiles` into `metafiles/`, no SQLite checkpoint and
+  nothing in `<archiveCacheDir>/.upload-tmp/`. If `outputDir` does not exist it is not created (the same
+  goes for `--dry-run --step submit`). Files are not compressed, so compressed sizes are not reported;
+- meta files are planned as the real upload would copy them: it fails with the same error when
+  `metafiles` is not a directory, a source is missing or is not a regular file, or a destination is a
+  directory; what `metafiles/` holds now is ignored (the real upload leaves only the listed files there);
+  and each one is hashed where it is, under the `metafiles/<file name>` path it would get;
+- a SQLite DB with a non-empty WAL is **not** hashed as it is: the real upload checkpoints it first, so the
+  archived file differs. The dry run copies the DB and its WAL to a new directory in the system temp dir
+  (`$TMPDIR`, which needs room for the DB), checkpoints the copy and hashes that, then removes it; it
+  logs a warning naming the DB. If the copy cannot be made (no room, or a temp dir inside `outputDir`), it
+  fails with `dry-run inconclusive` instead of giving a verdict. A WAL usually means a process still has
+  the DB open: the real upload fails if it is busy.
+
+**`--dry-run --step submit`** loads `exit-certificate-signed.json`, connects to the agglayer, runs the
+pending-certificate check and captures the latest L1 block, as the real step does. Then, instead of calling
+`SendCertificate`, it **fails** with `dry-run: certificate <id> not sent to the agglayer` and writes no
+`step-submit-result.json`. It is an error on purpose: nothing was submitted, so a list or range that goes on
+(`--step submit,wait`, `--step submit-`, `0-wait`) stops there with a non-zero exit code and `wait` never
+runs. A failure with any other message is a check the real submission would fail too.
+
+The other steps make no remote write (they read from the RPCs, the agglayer and the archive, and write only
+local files; the Step G2 shadow-fork is a local Anvil), so `--dry-run` does not change them.
+
+### Permissive — `--permissive`
+
+`--permissive` is the explicit, run-time opt-in to go ahead past a safety check that the config knowingly
+skips. It is a CLI flag only (it cannot be set in the config file) and it **never disables a check that is
+enabled**. For now it affects a single check, the Step F of [delta mode](#delta-mode--chain-additional-exits-on-a-previous-certificate):
+
+| `useAgglayerAdminToStepFCheck` | `--permissive` | Delta Step F |
+| :---: | :---: | --- |
+| `true` (default) | no / yes | The agglayer balance check runs (`admin_getTokenBalance`, needs `agglayerAdminURL`). The flag changes nothing. |
+| `false` | no | Error, before the output dir is created, the previous run is read or Step CHECK runs: `step F (delta) requires the agglayer admin balance check: set options.useAgglayerAdminToStepFCheck=true and agglayerAdminURL, or pass --permissive to skip it`. Nothing is written. |
+| `false` | yes | The check is **skipped**: no `admin_getTokenBalance` call and `agglayerAdminURL` is not needed. The rest of the pipeline (G2, H, I, SIGN) runs as usual. |
+
+It is meant for an operator who has no access to the agglayer admin endpoint. That check is the only point
+where a delta is compared against the real agglayer state, so skipping it means the new exits are **not
+checked against the agglayer balance**: a certificate whose exits exceed what the agglayer holds is expected
+to be rejected only when the agglayer validates it, after submission. The run says so in a `WARNING: AGGLAYER
+BALANCE CHECK SKIPPED` banner and records it in its outputs:
+
+- `step-f-checks.json` still lists the per-token sum of the new exits (`certificateAmount`), each entry with
+  `"agglayerBalanceCheckSkipped": true`, an empty `agglayerAmount` and `"match": false` (nothing was compared).
+  `step-f-token-balances.json` and `step-f-agglayer-lbt.json` are not written, and the ones an earlier attempt
+  left in the same output dir (a run with the check enabled that failed after Step F) are deleted;
+- `delta-manifest.json` carries `"agglayerBalanceCheckSkipped": true`.
+
+Neither field appears when the check ran. In the full (non-delta) pipeline the flag has no effect: its offline
+Step F (`useAgglayerAdminToStepFCheck: false`, LBT vs certificate) needs no flag. `--permissive` and
+`--dry-run` are independent and can be combined.
+
+```bash
+./target/exit_certificate --config delta.toml --permissive
+```
 
 ## Pipeline steps
 
@@ -427,6 +519,8 @@ Step F has two modes selected by `options.useAgglayerAdminToStepFCheck` (default
 - **Agglayer mode (`true`):** queries the agglayer admin API (`admin_getTokenBalance`) and performs a **three-way comparison** per token (requires `agglayerAdminURL`).
 - **Offline mode (`false`):** **no agglayer query** — performs a **two-way LBT (Step 0) vs certificate** comparison per token. No `agglayerAdminURL` needed; when no LBT data is available there is nothing to compare and the step is skipped. `step-f-token-balances.json` is not written in this mode.
 
+In [delta mode](#delta-mode--chain-additional-exits-on-a-previous-certificate) Step F is a different check (new exits ≤ remaining agglayer balance) with no offline variant: `false` is an error there unless the run is given [`--permissive`](#permissive----permissive), which skips the check.
+
 The three-way comparison (agglayer mode):
 
 | Source | What it represents |
@@ -521,6 +615,8 @@ Before submitting, it:
 2. Captures the **latest L1 block right before submission** (`eth_blockNumber` on `l1RpcUrl`). This is recorded in the result and marks the L1 starting point from which Step WAIT looks for the certificate's L1 settlement.
 
 Requires `agglayerClient.GRPC.URL` and `l1RpcUrl` in config.
+
+With [`--dry-run`](#dry-run----dry-run) it does both checks and then fails instead of sending the certificate.
 
 **Reads:** `exit-certificate-signed.json`
 
@@ -633,7 +729,7 @@ The new exits, with the same `BridgeExit` shape as a certificate's `bridge_exits
 | Step | Delta behaviour |
 | ---- | --------------- |
 | CHECK | Same prerequisites (L1, network ID, PP, threshold, gas token) minus Anvil. **AET-11 is adapted:** the agglayer's `settled_ler` must equal the previous certificate's `new_local_exit_root` (and the next height must be the previous + 1) instead of the L2 bridge `getRoot()`. Fails if a certificate is pending or the previous one is not the latest settled. `ignoreLERMismatch` is **rejected** with `deltaMode` (a delta chains on `previousRun` by construction). |
-| F | Per token, the sum of the new exits must be ≤ the remaining agglayer balance (`admin_getTokenBalance`, which already reflects the previous certificates). An excess **always fails**: `ignoreBalanceMismatch`/`capMode` do not apply in delta mode (capping would leave the recoveries ledger saying more was paid than the certificate carries). The check **cannot be skipped**: `useAgglayerAdminToStepFCheck=false` is an error in delta mode. |
+| F | Per token, the sum of the new exits must be ≤ the remaining agglayer balance (`admin_getTokenBalance`, which already reflects the previous certificates). An excess **always fails**: `ignoreBalanceMismatch`/`capMode` do not apply in delta mode (capping would leave the recoveries ledger saying more was paid than the certificate carries). The check is on by default and `useAgglayerAdminToStepFCheck=false` alone is an **error** (raised before CHECK); it is skipped only when that option is `false` **and** the run is given [`--permissive`](#permissive----permissive): then the agglayer is not queried (`agglayerAdminURL` not needed), a warning is logged and the skip is recorded in `step-f-checks.json` and `delta-manifest.json` (`agglayerBalanceCheckSkipped: true`). |
 | G2 | Copies the previous run's `step-g-l2bridgesyncerlite.sqlite`, appends the new exits as leaves **continuing the deposit counts** (old leaves keep their index, so their global index does not change) and takes the new root as `new_local_exit_root`. The previous tree's root is verified against the previous certificate first. |
 | H | `prev_local_exit_root` = previous `new_local_exit_root`, `height` = previous height + 1, cross-checked against the agglayer. |
 | I, SIGN, SUBMIT, WAIT | Unchanged. SIGN needs `signerConfig`: without it `--step all` still finishes but does not write `exit-certificate-signed.json` (it warns), and `--step submit` then fails. |
@@ -646,7 +742,7 @@ The new exits, with the same `BridgeExit` shape as a certificate's `bridge_exits
 | `exit-certificate-full.json` | The same certificate shape carrying **every** exit (previous runs + this delta, in leaf order) with the latest `new_local_exit_root`. Not submittable; it is the input of the next delta and of the [claimer](../exit_certificate_claimer/README.md). |
 | `step-g-l2bridgesyncerlite.sqlite` | The exit tree with all leaves (old + new). |
 | `step-wait-result.json` | Settlement record of the delta certificate. |
-| `delta-manifest.json` | Links previous run → this run: certificate heights/hashes, root before/after, leaf index range added, exit counts. When `previousRun` was an archive, also `previousRunArchive` (its URI) and `previousRunArchiveManifestSha256`. |
+| `delta-manifest.json` | Links previous run → this run: certificate heights/hashes, root before/after, leaf index range added, exit counts. When `previousRun` was an archive, also `previousRunArchive` (its URI) and `previousRunArchiveManifestSha256`. `agglayerBalanceCheckSkipped: true` when Step F skipped the agglayer balance check ([`--permissive`](#permissive----permissive)); absent otherwise. |
 
 A delta's `previousRun` can be the output dir of a regular run (its signed certificate already holds every exit) or of a previous delta (its full certificate is used), or the [archive](#archiving-runs-in-a-gcs-bucket) of either.
 
@@ -742,6 +838,9 @@ step:
 
 Upload is the last step of a run: the archive cannot be changed, so files written afterwards (e.g. a late
 `--step pending_claims`, which warns about it) are not archived.
+
+To see what the step would archive before doing it, run it with [`--dry-run`](#dry-run----dry-run): same
+checks, the archive is only read, and neither the bucket nor `outputDir` is written.
 
 ### Meta files — `options.archiveMetaFiles`
 

@@ -36,9 +36,9 @@ const partialSuffix = ".partial"
 // archived: the database must be checkpointed into its main file first (see Upload).
 var sqliteSideSuffixes = []string{"-wal", "-shm", "-journal"}
 
-// isTransientFile reports whether rel is a file never archived nor expected in a run directory: SQLite side
+// IsTransientFile reports whether rel is a file never archived nor expected in a run directory: SQLite side
 // files, partial downloads and the local copy of the manifest.
-func isTransientFile(rel string) bool {
+func IsTransientFile(rel string) bool {
 	if rel == ManifestFile || strings.HasSuffix(rel, partialSuffix) {
 		return true
 	}
@@ -80,7 +80,7 @@ func CollectFiles(dir string, skip func(rel string, isDir bool) bool) ([]string,
 		if !d.Type().IsRegular() {
 			return fmt.Errorf("%s is not a regular file (symlinks are not archived)", p)
 		}
-		if isTransientFile(rel) {
+		if IsTransientFile(rel) {
 			return nil
 		}
 		files = append(files, rel)
@@ -120,23 +120,9 @@ func Upload(
 	ctx context.Context, store ObjectStore, loc Location, dir string, files []string, dataVersion int,
 	info map[string]string, tmpDir string,
 ) (*UploadResult, error) {
-	if dataVersion < 1 {
-		return nil, fmt.Errorf("invalid data version %d: it starts at 1", dataVersion)
-	}
-	manifest := &Manifest{
-		Version: ManifestVersion, DataVersion: dataVersion, Compression: CompressionZstd, Info: info,
-		Files: make([]FileEntry, 0, len(files)),
-	}
-	for _, rel := range files {
-		if err := validateRelPath(rel); err != nil {
-			return nil, err
-		}
-		log.Infof("archive: hashing %s", rel)
-		entry, err := hashFile(filepath.Join(dir, filepath.FromSlash(rel)), rel)
-		if err != nil {
-			return nil, err
-		}
-		manifest.Files = append(manifest.Files, entry)
+	manifest, err := buildManifest(dir, files, nil, dataVersion, info)
+	if err != nil {
+		return nil, err
 	}
 
 	if done, err := checkExistingRun(ctx, store, loc, manifest); done != nil || err != nil {
@@ -174,6 +160,37 @@ func Upload(
 	result.ManifestSHA256 = sha256Hex(data)
 	log.Infof("archive: %s complete (%d files uploaded, %d already there)", loc, result.Uploaded, result.Reused)
 	return result, nil
+}
+
+// buildManifest hashes the files (relative to dir, see CollectFiles) and returns the manifest of the run:
+// the source fields of every entry, the object ones still empty. sources (optional) gives the local path of
+// the files that are not at dir/<rel> yet (PlanUpload).
+func buildManifest(
+	dir string, files []string, sources map[string]string, dataVersion int, info map[string]string,
+) (*Manifest, error) {
+	if dataVersion < 1 {
+		return nil, fmt.Errorf("invalid data version %d: it starts at 1", dataVersion)
+	}
+	manifest := &Manifest{
+		Version: ManifestVersion, DataVersion: dataVersion, Compression: CompressionZstd, Info: info,
+		Files: make([]FileEntry, 0, len(files)),
+	}
+	for _, rel := range files {
+		if err := validateRelPath(rel); err != nil {
+			return nil, err
+		}
+		localPath, ok := sources[rel]
+		if !ok {
+			localPath = filepath.Join(dir, filepath.FromSlash(rel))
+		}
+		log.Infof("archive: hashing %s", rel)
+		entry, err := hashFile(localPath, rel)
+		if err != nil {
+			return nil, err
+		}
+		manifest.Files = append(manifest.Files, entry)
+	}
+	return manifest, nil
 }
 
 // checkExistingRun returns a non-nil result when loc already holds a complete run with the same files, an

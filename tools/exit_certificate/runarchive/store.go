@@ -38,4 +38,8 @@ type ObjectStore interface {
 	// and returns ErrObjectExists when the name is taken. crc32c is the expected checksum of the content,
 	// checked by the store.
 	Create(ctx context.Context, name string, r io.Reader, crc32c uint32, metadata map[string]string) error
+	// CanCreateObjects reports whether the caller is allowed to create objects in the store, without writing
+	// anything. A non-nil error means the store could not answer (not that the permission is missing). Only
+	// the dry run of an upload asks (PlanUpload).
+	CanCreateObjects(ctx context.Context) (bool, error)
 }

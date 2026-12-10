@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 
 	"cloud.google.com/go/storage"
@@ -94,6 +95,20 @@ func (s *GCSStore) Create(
 		return mapCreateError(name, err)
 	}
 	return nil
+}
+
+// gcsPermissionCreateObject is the IAM permission Create needs.
+const gcsPermissionCreateObject = "storage.objects.create"
+
+// CanCreateObjects implements ObjectStore with the bucket's testIamPermissions: it asks whether the caller
+// holds storage.objects.create on the bucket, and writes nothing. It returns an error when the API does not
+// answer (an emulator or a credential type that does not support it, a network failure).
+func (s *GCSStore) CanCreateObjects(ctx context.Context) (bool, error) {
+	granted, err := s.bucket.IAM().TestPermissions(ctx, []string{gcsPermissionCreateObject})
+	if err != nil {
+		return false, fmt.Errorf("test IAM permission %s: %w", gcsPermissionCreateObject, err)
+	}
+	return slices.Contains(granted, gcsPermissionCreateObject), nil
 }
 
 // contentTypeFor is the Content-Type of an archived object: zstd for the compressed data, JSON for the

@@ -322,3 +322,26 @@ func TestApplyCLIOverridesPendingClaimMessages(t *testing.T) {
 		require.Equal(t, tc.want, cfg.Options.PendingClaimMessages, tc.name)
 	}
 }
+
+// --dry-run sets options.DryRun; without it (or with --dry-run=false) the steps write as usual.
+func TestApplyCLIOverridesDryRun(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{"flag absent: real run", nil, false},
+		{"flag given: dry run", []string{"--" + FlagDryRun}, true},
+		{"flag=false: real run", []string{"--" + FlagDryRun + "=false"}, false},
+	} {
+		fs := flag.NewFlagSet("test", flag.ContinueOnError)
+		fs.Bool(FlagDryRun, false, "")
+		fs.Bool(FlagPendingClaimMessages, false, "")
+		require.NoError(t, fs.Parse(tc.args))
+		cfg := &Config{}
+		applyCLIOverrides(cli.NewContext(nil, fs, nil), cfg)
+		require.Equal(t, tc.want, cfg.Options.DryRun, tc.name)
+	}
+}

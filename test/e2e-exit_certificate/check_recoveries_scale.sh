@@ -585,8 +585,8 @@ load_probe() {
 #   - delta mode has no single `--step f` (runDeltaSteps allows all, recoveries, sign, submit, wait, upload);
 #   - inside `--step all` it runs after loadPreviousRun (certificate, Settled wait result, lite DB), LoadDeltaExits
 #     and step CHECK, which needs the L1 RPC, the L2 RPC/bridge and the agglayer gRPC (settled LER/height);
-#   - RunStepFDelta needs useAgglayerAdminToStepFCheck=true and agglayerAdminURL, and always calls
-#     admin_getTokenBalance once, even when every exit is a value-less Message (groupBridgeExitsByToken leaves
+#   - RunStepFDelta needs useAgglayerAdminToStepFCheck=true and agglayerAdminURL (unless the check is disabled
+#     and the run is given --permissive, which skips it), and then always calls admin_getTokenBalance once, even when every exit is a value-less Message (groupBridgeExitsByToken leaves
 #     them out, so for this recovery the comparison itself is empty and passes).
 # Then G2 needs the previous run's real lite DB (root == previous new_local_exit_root; rejectDuplicateLeaves
 # against every historical leaf) and the L2 RPC (gas token), H/I the agglayer and L1, SIGN a key.
