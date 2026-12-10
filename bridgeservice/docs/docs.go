@@ -161,7 +161,7 @@ const docTemplate = `{
         },
         "/bridges": {
             "get": {
-                "description": "Returns a paginated list of bridge events for the specified network.",
+                "description": "Returns a paginated list of bridge events for the specified network.\nAll filters are optional and combined with AND. from_address is the direct caller of the bridge\ncontract and txn_sender the sender of the transaction (tx.from): they differ for bridges made through\nan intermediate contract (e.g. Vault Bridge deposits), where only txn_sender is the user.",
                 "produces": [
                     "application/json"
                 ],
@@ -201,8 +201,14 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
-                        "description": "Filter by from address",
+                        "description": "Filter by from address (direct caller of the bridge contract)",
                         "name": "from_address",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Filter by the sender of the bridge transaction (tx.from)",
+                        "name": "txn_sender",
                         "in": "query"
                     },
                     {
@@ -1509,7 +1515,7 @@ const docTemplate = `{
                 "api_revision": {
                     "description": "APIRevision is the bridge service's wire API contract version (see\nbridgeservice.CurrentAPIRevision), bumped whenever a change could break an existing client, so a\nclient can tell which contract shape the responding instance speaks. It is independent of the\nbridge tracker's own api_revision. Purely informational, and always present, whatever the\nSyncStatus.",
                     "type": "integer",
-                    "example": 1
+                    "example": 2
                 },
                 "details": {
                     "description": "Details gives a compact per-component breakdown backing SyncStatus. It intentionally\ndoes not duplicate the full SyncStatus (deposit counts, block numbers) payload -- callers\nwanting that detail should use GET /bridge/v1/sync-status.",

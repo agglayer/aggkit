@@ -585,7 +585,7 @@ func TestBridgeSync_GetLegacyTokenMigrations(t *testing.T) {
 
 func TestGetBridgePaged(t *testing.T) {
 	s := BridgeSync{processor: &processor{halted: true}}
-	_, _, err := s.GetBridgesPaged(context.Background(), 0, 0, nil, nil, "")
+	_, _, err := s.GetBridgesPaged(context.Background(), 0, 0, nil, nil, "", "")
 	require.ErrorIs(t, err, sync.ErrInconsistentState)
 }
 

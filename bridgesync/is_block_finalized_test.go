@@ -169,7 +169,7 @@ func TestBridgeQueriesFillBlockHash(t *testing.T) {
 	}
 
 	t.Run("GetBridgesPaged", func(t *testing.T) {
-		bridges, count, err := s.GetBridgesPaged(ctx, 1, 10, nil, nil, "")
+		bridges, count, err := s.GetBridgesPaged(ctx, 1, 10, nil, nil, "", "")
 		require.NoError(t, err)
 		require.Equal(t, 4, count)
 		// block 3 has no stored hash
@@ -182,11 +182,11 @@ func TestBridgeQueriesFillBlockHash(t *testing.T) {
 
 		// filtered and paged
 		depositCount := uint64(1)
-		bridges, count, err = s.GetBridgesPaged(ctx, 1, 10, &depositCount, []uint32{0}, "")
+		bridges, count, err = s.GetBridgesPaged(ctx, 1, 10, &depositCount, []uint32{0}, "", "")
 		require.NoError(t, err)
 		require.Equal(t, 1, count)
 		require.Equal(t, map[uint32]common.Hash{1: hash2}, hashByDepositCount(bridges))
-		bridges, _, err = s.GetBridgesPaged(ctx, 2, 3, nil, nil, "")
+		bridges, _, err = s.GetBridgesPaged(ctx, 2, 3, nil, nil, "", "")
 		require.NoError(t, err)
 		require.Equal(t, map[uint32]common.Hash{0: hash1}, hashByDepositCount(bridges))
 	})
