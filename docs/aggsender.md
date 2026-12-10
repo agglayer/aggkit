@@ -442,7 +442,7 @@ Preconditions:
 `./test/run-local-e2e.sh single-l2-network-op-pessimistic path_to_kurtosis_cdk_repo -`
 Note that the fourth argument corresponds to the e2e repo path. In case you would like to run the set of e2e tests immediately after the kurtosis environment is up and running, you should provide a real path.
 2. After kurtosis is started, stop the `aggkit-001` service (`kurtosis service stop aggkit aggkit-001`).
-3. Open the repo in an IDE (like Visual Studio), and run `./scripts/local_config_pp` from the main repo folder. This will generate a `./tmp` folder in which `Aggsender` storage will be saved, and other aggkit node data, and will print a `launch.json`:
+3. Open the repo in an IDE (like Visual Studio), and run `./scripts/local_config_pp` from the `aggkit/` folder. This will generate a `./tmp` folder in which `Aggsender` storage will be saved, and other aggkit node data, and will print a `launch.json`:
 
 ```json
 {

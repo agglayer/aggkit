@@ -1,0 +1,269 @@
+name: ci-gate
+
+# The CI of the repository starts here. The jobs of every component are reusable workflows that this workflow calls
+# only when something the component depends on changed, and the last job, ci-gate, reports one status for all of
+# them. That job always runs, so it is the only check that has to be required on a branch: a component that is not
+# affected has no jobs to wait for, and a failed or cancelled job of an affected one fails the gate.
+#
+# Components and the workflows that belong to them:
+#   aggkit                go-lint, go-test-unit, go-mockery, govulncheck, aggkit-test-e2e, aggkit-test-go-e2e,
+#                         aggkit-test-e2e-exit-certificate
+#   ger_validator_signer  go-lint, go-test-unit, go-mockery, govulncheck, ger_validator_signer-test
+#   repository            lint-workflows (zizmor), dependency-review
+#
+# Run it by hand (workflow_dispatch) to run the jobs of every component.
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - develop
+      - 'release/**'
+  workflow_dispatch: {}
+
+concurrency:
+  group: ci-gate-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions: {}
+
+jobs:
+  changes:
+    name: changes
+    permissions:
+      contents: read
+      pull-requests: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      aggkit: ${{ steps.components.outputs.aggkit }}
+      ger_validator_signer: ${{ steps.components.outputs.ger_validator_signer }}
+      exit_certificate: ${{ steps.components.outputs.exit_certificate }}
+      workflows: ${{ steps.components.outputs.workflows }}
+      go-components: ${{ steps.components.outputs.go-components }}
+      govulncheck-components: ${{ steps.components.outputs.govulncheck-components }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          # On a push the changes are the ones between the commit before the push and the pushed one, found with git:
+          # the history has to be there, because the action cannot fetch it without the credentials (a pull request
+          # uses the API)
+          fetch-depth: ${{ github.event_name == 'push' && '0' || '1' }}
+
+      - name: Detect the changed components
+        id: filter
+        if: github.event_name != 'workflow_dispatch'
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d  # v4.0.3
+        with:
+          filters: |
+            aggkit:
+              - 'aggkit/**'
+              # read by the tests of aggkit
+              - 'ger_validator_signer/api/testdata/**'
+              - 'docs/bridgetracker/**'
+              # configuration and arguments of its jobs
+              - '.golangci.yml'
+              - '.github/test_e2e_*.json'
+              - '.github/workflows/aggkit-*.yml'
+              - '.github/workflows/go-*.yml'
+              - '.github/workflows/govulncheck.yml'
+              - '.github/workflows/ci-gate.yml'
+            ger_validator_signer:
+              - 'ger_validator_signer/**'
+              - '.golangci.yml'
+              - '.github/workflows/ger_validator_signer-*.yml'
+              - '.github/workflows/go-*.yml'
+              - '.github/workflows/govulncheck.yml'
+              - '.github/workflows/ci-gate.yml'
+            exit_certificate:
+              - 'aggkit/tools/exit_certificate/**'
+              - 'aggkit/tools/exit_certificate_claimer/**'
+              - 'aggkit/test/e2e-exit_certificate/**'
+              - 'aggkit/Dockerfile'
+              - '.github/workflows/aggkit-test-e2e-exit-certificate.yml'
+            govulncheck_aggkit:
+              - 'aggkit/go.mod'
+              - 'aggkit/go.sum'
+              - '.github/workflows/govulncheck.yml'
+            govulncheck_ger_validator_signer:
+              - 'ger_validator_signer/go.mod'
+              - 'ger_validator_signer/go.sum'
+              - '.github/workflows/govulncheck.yml'
+            workflows:
+              - '.github/**'
+
+      - name: List the components to test
+        id: components
+        env:
+          EVENT: ${{ github.event_name }}
+          AGGKIT: ${{ steps.filter.outputs.aggkit }}
+          GER_VALIDATOR_SIGNER: ${{ steps.filter.outputs.ger_validator_signer }}
+          EXIT_CERTIFICATE: ${{ steps.filter.outputs.exit_certificate }}
+          GOVULNCHECK_AGGKIT: ${{ steps.filter.outputs.govulncheck_aggkit }}
+          GOVULNCHECK_GER_VALIDATOR_SIGNER: ${{ steps.filter.outputs.govulncheck_ger_validator_signer }}
+          WORKFLOWS: ${{ steps.filter.outputs.workflows }}
+        run: |
+          set -euo pipefail
+          all=false
+          [ "$EVENT" = workflow_dispatch ] && all=true
+
+          flag() { if [ "$all" = true ] || [ "$1" = true ]; then echo true; else echo false; fi; }
+          json() { if [ $# -eq 0 ]; then echo '[]'; else printf '%s\n' "$@" | jq -R . | jq -sc .; fi; }
+
+          aggkit=$(flag "$AGGKIT")
+          ger_validator_signer=$(flag "$GER_VALIDATOR_SIGNER")
+          exit_certificate=$(flag "$EXIT_CERTIFICATE")
+          workflows=$(flag "$WORKFLOWS")
+
+          go=()
+          [ "$aggkit" = true ] && go+=(aggkit)
+          [ "$ger_validator_signer" = true ] && go+=(ger_validator_signer)
+          vuln=()
+          [ "$(flag "$GOVULNCHECK_AGGKIT")" = true ] && vuln+=(aggkit)
+          [ "$(flag "$GOVULNCHECK_GER_VALIDATOR_SIGNER")" = true ] && vuln+=(ger_validator_signer)
+
+          {
+            echo "aggkit=$aggkit"
+            echo "ger_validator_signer=$ger_validator_signer"
+            echo "exit_certificate=$exit_certificate"
+            echo "workflows=$workflows"
+            echo "go-components=$(json "${go[@]}")"
+            echo "govulncheck-components=$(json "${vuln[@]}")"
+          } | tee -a "$GITHUB_OUTPUT"
+
+  go-lint:
+    name: go-lint
+    needs: changes
+    if: needs.changes.outputs.go-components != '[]'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/go-lint.yml
+    with:
+      components: ${{ needs.changes.outputs.go-components }}
+
+  go-test-unit:
+    name: go-test-unit
+    needs: changes
+    if: needs.changes.outputs.go-components != '[]'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/go-test-unit.yml
+    with:
+      components: ${{ needs.changes.outputs.go-components }}
+
+  go-mockery:
+    name: go-mockery
+    needs: changes
+    if: needs.changes.outputs.go-components != '[]'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/go-mockery.yml
+    with:
+      components: ${{ needs.changes.outputs.go-components }}
+
+  govulncheck:
+    name: govulncheck
+    needs: changes
+    if: needs.changes.outputs.govulncheck-components != '[]'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/govulncheck.yml
+    with:
+      components: ${{ needs.changes.outputs.govulncheck-components }}
+
+  aggkit-test-go-e2e:
+    name: aggkit-test-go-e2e
+    needs: changes
+    if: needs.changes.outputs.aggkit == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/aggkit-test-go-e2e.yml
+
+  aggkit-test-e2e:
+    name: aggkit-test-e2e
+    needs: changes
+    if: needs.changes.outputs.aggkit == 'true'
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
+    uses: ./.github/workflows/aggkit-test-e2e.yml
+    secrets:
+      DATADOG_API_KEY_GHA_RECORD_E2E_TEST_RUN: ${{ secrets.DATADOG_API_KEY_GHA_RECORD_E2E_TEST_RUN }}
+
+  aggkit-test-e2e-exit-certificate:
+    name: aggkit-test-e2e-exit-certificate
+    needs: changes
+    if: needs.changes.outputs.exit_certificate == 'true' && github.event_name != 'push'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/aggkit-test-e2e-exit-certificate.yml
+
+  ger_validator_signer-test:
+    name: ger_validator_signer-test
+    needs: changes
+    if: needs.changes.outputs.ger_validator_signer == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ger_validator_signer-test.yml
+
+  lint-workflows:
+    name: lint-workflows
+    needs: changes
+    if: needs.changes.outputs.workflows == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/lint-workflows.yml
+
+  # Dependency review needs the dependency graph, and GitHub Advanced Security in a private repository
+  dependency-review:
+    name: dependency-review
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: ./.github/workflows/dependency-review.yml
+
+  ci-gate:
+    name: ci-gate
+    if: ${{ always() }}
+    needs:
+      - changes
+      - go-lint
+      - go-test-unit
+      - go-mockery
+      - govulncheck
+      - aggkit-test-go-e2e
+      - aggkit-test-e2e
+      - aggkit-test-e2e-exit-certificate
+      - ger_validator_signer-test
+      - lint-workflows
+      - dependency-review
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the result of every job
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          # A job is skipped when nothing it depends on changed. Anything else than success or skipped fails the gate,
+          # and so does a failure to detect the changes (it would skip every other job)
+          {
+            echo "| job | result |"
+            echo "| --- | --- |"
+            jq -r 'to_entries[] | "| \(.key) | \(.value.result) |"' <<<"$NEEDS"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$(jq -r '.changes.result' <<<"$NEEDS")" != success ]; then
+            echo "::error::the changed components could not be detected"
+            exit 1
+          fi
+          failed=$(jq -r 'to_entries[] | select(.value.result != "success" and .value.result != "skipped") | .key' <<<"$NEEDS")
+          if [ -n "$failed" ]; then
+            echo "::error::jobs that did not succeed: $(echo "$failed" | tr '\n' ' ')"
+            exit 1
+          fi

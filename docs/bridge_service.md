@@ -236,7 +236,7 @@ always present, whatever the `sync_status`. It refers to the **bridge service co
 tracker has its own, independent `api_revision` in `GET /tracker/v1/health`, and the two counters are
 unrelated. The revision of an environment's instance can be read with `GET /health | jq .api_revision`.
 The changes of each revision are detailed in
-[bridgeservice/docs/API_REVISIONS.md](../bridgeservice/docs/API_REVISIONS.md), which also states when a bump is required.
+[bridgeservice/docs/API_REVISIONS.md](../aggkit/bridgeservice/docs/API_REVISIONS.md), which also states when a bump is required.
 
 `sync_status` (`types.HealthSyncStatus`) is one of:
 
@@ -520,7 +520,7 @@ repeating them once per component (as they appear in the raw aggkit configuratio
 
 `components.L2GERSync.sync_mode` is not configuration — it's the GER manager mode (`Legacy` or
 `SovereignChain`) l2gersync auto-detected by probing the L2 GER contract at startup (see
-[l2_ger_syncer.go](../l2gersync/l2_ger_syncer.go)) — but useful operational information, so it's
+[l2_ger_syncer.go](../aggkit/l2gersync/l2_ger_syncer.go)) — but useful operational information, so it's
 reported alongside that component's config.
 
 `internal_config_checksum` and `public_config_checksum` are hex-encoded FNV-1a checksums (not

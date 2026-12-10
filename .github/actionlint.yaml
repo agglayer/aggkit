@@ -1,0 +1,6 @@
+# Configuration of actionlint
+self-hosted-runner:
+  # The runner groups of the organisation
+  labels:
+    - amd-runner-2204
+    - arm-runner-2204

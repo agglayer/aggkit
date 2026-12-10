@@ -1,6 +1,7 @@
 version: "2"
 run:
   tests: true
+  relative-path-mode: gomod
 linters:
   default: none
   enable:

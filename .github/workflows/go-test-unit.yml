@@ -1,0 +1,48 @@
+name: Go test unit
+
+# Runs the unit tests of the Go modules of the components.
+# Called by ci-gate for the components that changed; run it by hand to test any of them.
+
+on:
+  workflow_call:
+    inputs:
+      components:
+        description: "JSON list of the components to test"
+        type: string
+        default: '["aggkit","ger_validator_signer"]'
+  workflow_dispatch:
+    inputs:
+      components:
+        description: "JSON list of the components to test"
+        type: string
+        default: '["aggkit","ger_validator_signer"]'
+
+permissions: {}
+
+jobs:
+  test-unit:
+    name: test-unit (${{ matrix.component }})
+    permissions:
+      contents: read
+    runs-on: amd-runner-2204
+    strategy:
+      fail-fast: false
+      matrix:
+        component: ${{ fromJSON(inputs.components) }}
+    env:
+      COMPONENT: ${{ matrix.component }}
+      GOARCH: amd64
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0  # Shallow clones should be disabled for a better relevancy of analysis
+
+      - name: Install Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        with:
+          go-version: 1.27.4
+
+      - name: Test
+        run: make -C "$COMPONENT" test-unit

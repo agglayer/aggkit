@@ -1,7 +1,7 @@
 **/.DS_Store
 .env
 /dist/
-cmd/__debug_bin
+**/cmd/__debug_bin
 **__debug**
 target/
 book/
@@ -21,6 +21,6 @@ bin
 .claude/
 test.env
 
-# Local go.work (it lets the IDE see the nested modules, for example tools/ger_validator_signer)
+# Local go.work (it lets the IDE see the nested modules, for example ger_validator_signer)
 go.work
 go.work.sum

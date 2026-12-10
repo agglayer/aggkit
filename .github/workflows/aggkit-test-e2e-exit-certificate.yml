@@ -1,0 +1,127 @@
+# Runs the exit-certificate tool E2E test.
+# ci-gate runs it on the pull requests that touch files under aggkit/tools/exit_certificate/** (or the
+# test harness / this workflow itself). The test spins up a Kurtosis CDK
+# network, prepares a settled certificate and runs the exit_certificate tool.
+# Two jobs: the regular exit certificate, and the delta mode (a first certificate that leaves
+# smart-contract-locked funds behind, then two delta certificates recovering them on top of it and a third
+# one recovering Circle USDC.e with bridge Message exits, each recovery being a
+# zkevm-proof-of-ownership-kit submission built and verified by the kit).
+name: Test E2E exit-certificate tool
+
+on:
+  workflow_call: {}
+  workflow_dispatch: {}
+
+permissions: {}
+
+jobs:
+  test-e2e-exit-certificate:
+    permissions:
+      contents: read
+    name: Exit-certificate tool E2E
+    runs-on: amd-runner-2204
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        with:
+          go-version: 1.27.4
+
+      - name: Install Foundry (cast/forge)
+        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+
+      - name: Install Kurtosis CLI
+        env:
+          KURTOSIS_VERSION: "1.14.1"
+          KURTOSIS_SHA256: "0bdb71dc20eaadba4812324d19acb2ebb4f77889b1c8dc32867288835e59b4da"
+        run: |
+          archive="kurtosis-cli_${KURTOSIS_VERSION}_linux_amd64.tar.gz"
+          install_dir="${RUNNER_TEMP}/kurtosis/bin"
+          mkdir -p "${install_dir}"
+          curl -fsSL -o "${RUNNER_TEMP}/${archive}" \
+            "https://github.com/kurtosis-tech/kurtosis-cli-release-artifacts/releases/download/${KURTOSIS_VERSION}/${archive}"
+          echo "${KURTOSIS_SHA256}  ${RUNNER_TEMP}/${archive}" | sha256sum --check --strict
+          tar -xzf "${RUNNER_TEMP}/${archive}" -C "${install_dir}" kurtosis
+          echo "${install_dir}" >> "${GITHUB_PATH}"
+          "${install_dir}/kurtosis" analytics disable
+          "${install_dir}/kurtosis" version
+
+      - name: Run exit-certificate E2E test
+        env:
+          VERBOSE: "1"
+          # Exercise the claimer through its docker-compose deployment (the same
+          # artifact users deploy) instead of a host binary.
+          CLAIMER_MODE: docker
+        working-directory: aggkit
+        run: ./test/e2e-exit_certificate/run_e2e_test.sh
+
+      - name: Stop Kurtosis enclave
+        if: always()
+        working-directory: aggkit
+        run: ./test/e2e-exit_certificate/10-run_network.sh stop || true
+
+  test-e2e-exit-certificate-delta:
+    permissions:
+      contents: read
+    name: Exit-certificate tool E2E (delta mode)
+    runs-on: amd-runner-2204
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        with:
+          go-version: 1.27.4
+
+      - name: Install Foundry (cast/forge)
+        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+
+      - name: Install Kurtosis CLI
+        env:
+          KURTOSIS_VERSION: "1.14.1"
+          KURTOSIS_SHA256: "0bdb71dc20eaadba4812324d19acb2ebb4f77889b1c8dc32867288835e59b4da"
+        run: |
+          archive="kurtosis-cli_${KURTOSIS_VERSION}_linux_amd64.tar.gz"
+          install_dir="${RUNNER_TEMP}/kurtosis/bin"
+          mkdir -p "${install_dir}"
+          curl -fsSL -o "${RUNNER_TEMP}/${archive}" \
+            "https://github.com/kurtosis-tech/kurtosis-cli-release-artifacts/releases/download/${KURTOSIS_VERSION}/${archive}"
+          echo "${KURTOSIS_SHA256}  ${RUNNER_TEMP}/${archive}" | sha256sum --check --strict
+          tar -xzf "${RUNNER_TEMP}/${archive}" -C "${install_dir}" kurtosis
+          echo "${install_dir}" >> "${GITHUB_PATH}"
+          "${install_dir}/kurtosis" analytics disable
+          "${install_dir}/kurtosis" version
+
+      # The delta recoveries are real zkevm-proof-of-ownership-kit submissions (prepare-submission.sh, then
+      # verify.sh on the latest state, which certificate-to-move.sh builds for the first certificate). Pinned to
+      # a commit of the kit's main (bump it deliberately when the kit changes): 6ecc251, with #6 (recovery.json
+      # version 1), #8 (verify.sh) and #7 (certificate-to-move.sh).
+      - name: Checkout zkevm-proof-of-ownership-kit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: agglayer/zkevm-proof-of-ownership-kit
+          ref: 6ecc25172808793d2ca0e0249f6c0abd505ba7bd
+          path: zkevm-proof-of-ownership-kit
+          persist-credentials: false
+
+      - name: Run exit-certificate delta E2E test
+        env:
+          VERBOSE: "1"
+          KIT_DIR: ${{ github.workspace }}/zkevm-proof-of-ownership-kit
+          # Exercise the claimer through its docker-compose deployment (the same
+          # artifact users deploy) instead of a host binary.
+          CLAIMER_MODE: docker
+        working-directory: aggkit
+        run: ./test/e2e-exit_certificate/run_e2e_test.sh --delta
+
+      - name: Stop Kurtosis enclave
+        if: always()
+        working-directory: aggkit
+        run: ./test/e2e-exit_certificate/10-run_network.sh stop || true
