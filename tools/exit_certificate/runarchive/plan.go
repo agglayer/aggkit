@@ -35,8 +35,9 @@ type UploadPlan struct {
 //
 // It fails where Upload would: ErrRunExists when loc holds a complete run with other files,
 // ErrObjectConflict when an object exists with other content (every file is checked first; the error is the
-// one of the first conflict), and ErrNoCreatePermission when the store says the caller cannot create
-// objects. A store that cannot answer that question is not a failure: see UploadPlan.CreatePermissionErr.
+// one of the first conflict, also when a later object cannot be read), and ErrNoCreatePermission when the
+// store says the caller cannot create objects. A store that cannot answer that question is not a failure:
+// see UploadPlan.CreatePermissionErr.
 // The plan is returned along with these errors (it is nil only when the files could not be hashed).
 //
 // sources (optional) maps a relative path to the local file to hash for it, for files that Upload would
@@ -71,6 +72,9 @@ func PlanUpload(
 				firstConflict = err
 			}
 		case err != nil:
+			if firstConflict != nil { // Upload would have stopped at that conflict, before this object
+				return plan, firstConflict
+			}
 			return plan, err
 		case reused:
 			plan.Reused = append(plan.Reused, entry.Path)

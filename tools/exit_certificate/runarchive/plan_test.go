@@ -170,3 +170,31 @@ func TestPlanUploadSources(t *testing.T) {
 	_, err = runarchive.PlanUpload(context.Background(), mocks.NewObjectStore(t), testLoc, dir, files, nil, 1, nil)
 	require.ErrorContains(t, err, "metafiles/notes.md", "without a source it is read from the run directory")
 }
+
+// TestPlanUploadConflictWinsOverLaterError: Upload stops at the first conflict, so that is the error of the
+// plan even when a later object cannot be read.
+func TestPlanUploadConflictWinsOverLaterError(t *testing.T) {
+	dir := runDir(t)
+	files, err := runarchive.CollectFiles(dir, nil)
+	require.NoError(t, err)
+	errAttrs := errors.New("attrs: connection reset")
+
+	store := mocks.NewObjectStore(t)
+	store.EXPECT().NewReader(mock.Anything, testLoc.ObjectName(runarchive.ManifestFile)).
+		Return(nil, runarchive.ErrObjectNotExist)
+	store.EXPECT().Attrs(mock.Anything, testLoc.ObjectName(files[0]+".zst")).
+		Return(runarchive.ObjectAttrs{Metadata: map[string]string{runarchive.MetadataSourceSHA256: "other"}}, nil).Once()
+	store.EXPECT().Attrs(mock.Anything, testLoc.ObjectName(files[1]+".zst")).Return(runarchive.ObjectAttrs{}, errAttrs)
+
+	plan, err := runarchive.PlanUpload(context.Background(), store, testLoc, dir, files, nil, 1, nil)
+	require.ErrorIs(t, err, runarchive.ErrObjectConflict)
+	require.NotErrorIs(t, err, errAttrs)
+	require.Equal(t, []string{files[0]}, plan.Conflicts)
+
+	// Without an earlier conflict the read error is the result, as in Upload.
+	store = mocks.NewObjectStore(t)
+	store.EXPECT().NewReader(mock.Anything, mock.Anything).Return(nil, runarchive.ErrObjectNotExist)
+	store.EXPECT().Attrs(mock.Anything, mock.Anything).Return(runarchive.ObjectAttrs{}, errAttrs).Once()
+	_, err = runarchive.PlanUpload(context.Background(), store, testLoc, dir, files, nil, 1, nil)
+	require.ErrorIs(t, err, errAttrs)
+}
