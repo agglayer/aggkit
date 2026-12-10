@@ -312,7 +312,8 @@ The run starts with a `DRY RUN: no remote writes` banner and each skipped write 
   the manifest the real upload would write; no manifest file is written;
 - it fails, with the error of the real upload, where that one would fail: the run is not settled or its
   certificate does not match the settlement, the location already holds another run, or an object already
-  exists with other content (every file is checked, the error is the first conflict). It succeeds when the
+  exists with other content (every file is checked, the error is the first conflict, also when a later
+  object cannot be read). It succeeds when the
   location already holds this very run (the real upload would be a no-op);
 - it asks the store whether these credentials can create objects in the bucket (GCS `testIamPermissions`
   for `storage.objects.create`) and fails if they cannot. If the store cannot answer (an emulator, a
@@ -322,11 +323,19 @@ The run starts with a `DRY RUN: no remote writes` banner and each skipped write 
   the files a later delta needs from its `previousRun` (certificate, `step-wait-result.json`,
   `step-g-l2bridgesyncerlite.sqlite`);
 - it leaves `outputDir` byte-for-byte unchanged: no `archive-manifest.json` (which would mark the dir as
-  already uploaded), no copy of `options.archiveMetaFiles` into `metafiles/` (they are hashed where they
-  are, under the `metafiles/<file name>` path they would get), no SQLite checkpoint and nothing in
-  `<archiveCacheDir>/.upload-tmp/`. Files are not compressed, so compressed sizes are not reported. A
-  SQLite DB with a non-empty WAL gets a warning: the real upload checkpoints it first, so its size and
-  SHA-256 will differ from the plan.
+  already uploaded), no copy of `options.archiveMetaFiles` into `metafiles/`, no SQLite checkpoint and
+  nothing in `<archiveCacheDir>/.upload-tmp/`. If `outputDir` does not exist it is not created (the same
+  goes for `--dry-run --step submit`). Files are not compressed, so compressed sizes are not reported;
+- meta files are planned as the real upload would copy them: it fails with the same error when
+  `metafiles` is not a directory, a source is missing or is not a regular file, or a destination is a
+  directory; what `metafiles/` holds now is ignored (the real upload leaves only the listed files there);
+  and each one is hashed where it is, under the `metafiles/<file name>` path it would get;
+- a SQLite DB with a non-empty WAL is **not** hashed as it is: the real upload checkpoints it first, so the
+  archived file differs. The dry run copies the DB and its WAL to a new directory in the system temp dir
+  (`$TMPDIR`, which needs room for the DB), checkpoints the copy and hashes that, then removes it; it
+  logs a warning naming the DB. If the copy cannot be made (no room, or a temp dir inside `outputDir`), it
+  fails with `dry-run inconclusive` instead of giving a verdict. A WAL usually means a process still has
+  the DB open: the real upload fails if it is busy.
 
 **`--dry-run --step submit`** loads `exit-certificate-signed.json`, connects to the agglayer, runs the
 pending-certificate check and captures the latest L1 block, as the real step does. Then, instead of calling

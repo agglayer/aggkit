@@ -90,6 +90,11 @@ const FlagPendingClaimMessages = "pending-claim-messages"
 // of sending the certificate to the agglayer. Reads (RPC, agglayer queries, archive reads) still happen.
 const FlagDryRun = "dry-run"
 
+// ErrDryRunInconclusive is returned by the dry run of a step when it cannot work out what the real step
+// would do, so it gives no verdict (Step UPLOAD: a database with a WAL that could not be checkpointed in a
+// copy).
+var ErrDryRunInconclusive = errors.New("dry-run inconclusive")
+
 // ErrDryRun is returned by a step that, with --dry-run, stopped right before a remote write the steps
 // after it depend on (Step SUBMIT: the certificate was not sent, so wait cannot run).
 var ErrDryRun = errors.New("dry-run")
@@ -129,11 +134,10 @@ func Run(c *cli.Context) error {
 		logDryRunBanner()
 	}
 
-	if err := os.MkdirAll(cfg.Options.OutputDir, dirPermissions); err != nil {
-		return fmt.Errorf("create output dir: %w", err)
-	}
-
 	step := c.String("step")
+	if err := ensureOutputDir(cfg, step); err != nil {
+		return err
+	}
 	if cfg.Options.DeltaMode {
 		return runDeltaSteps(ctx, cfg, step)
 	}
@@ -146,6 +150,44 @@ func Run(c *cli.Context) error {
 		return err
 	}
 	return runStepList(ctx, cfg, step, steps)
+}
+
+// ensureOutputDir creates options.outputDir before the steps of the --step value raw run, unless this is a
+// dry run that writes nothing there (dryRunWritesNoOutput): a --dry-run upload must not leave an empty
+// directory behind when the path does not exist.
+func ensureOutputDir(cfg *Config, raw string) error {
+	if cfg.Options.DryRun && dryRunWritesNoOutput(cfg, raw) {
+		return nil
+	}
+	if err := os.MkdirAll(cfg.Options.OutputDir, dirPermissions); err != nil {
+		return fmt.Errorf("create output dir: %w", err)
+	}
+	return nil
+}
+
+// dryRunWritesNoOutput reports whether, with --dry-run, the steps of the --step value raw write nothing in
+// the output dir: only upload steps (which plan), optionally up to a submit, which fails with ErrDryRun so
+// nothing listed after it runs. Anything else (all, another step, a value that does not parse) writes there
+// or fails on its own, so the directory is created as usual.
+func dryRunWritesNoOutput(cfg *Config, raw string) bool {
+	parse := parseStepList
+	if cfg.Options.DeltaMode {
+		parse = deltaStepList
+	}
+	steps, err := parse(raw)
+	if err != nil {
+		return false
+	}
+	for _, s := range steps {
+		switch s {
+		case stepSubmit:
+			return true
+		case stepUpload:
+		default:
+			return false
+		}
+	}
+	return len(steps) > 0
 }
 
 // runStepList runs the steps parsed from the --step value raw in order, stopping at the first failure.
@@ -737,8 +779,11 @@ func logPipelineConfig(cfg *Config) {
 
 func runSingleStep(ctx context.Context, step string, cfg *Config) error {
 	dir := cfg.Options.OutputDir
-	if err := os.MkdirAll(dir, dirPermissions); err != nil {
-		return fmt.Errorf("create output dir: %w", err)
+	// A dry run of submit or upload writes nothing, not even an empty output dir.
+	if !cfg.Options.DryRun || (step != stepSubmit && step != stepUpload) {
+		if err := os.MkdirAll(dir, dirPermissions); err != nil {
+			return fmt.Errorf("create output dir: %w", err)
+		}
 	}
 
 	switch step {

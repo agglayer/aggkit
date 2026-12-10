@@ -3,9 +3,11 @@ package exit_certificate
 import (
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/agglayer/aggkit/log"
 )
@@ -34,6 +36,7 @@ func validateArchiveMetaFiles(files []string) error {
 // copyMetaFiles copies every options.archiveMetaFiles entry, as is, into <outputDir>/metafiles/<basename>
 // (files there that are no longer listed are removed). runUpload calls it right before collecting the files
 // to archive, so the meta files are uploaded, zstd-compressed once, like any other file of the run.
+// planMetaFiles mirrors it for the dry run: a change here must be reflected there.
 func copyMetaFiles(opts Options) error {
 	if len(opts.ArchiveMetaFiles) == 0 {
 		return nil
@@ -111,6 +114,59 @@ func copyMetaFile(src, dst string) (err error) {
 	}
 	if err := os.Rename(tmp, dst); err != nil {
 		return fmt.Errorf("rename %s to %s: %w", tmp, dst, err)
+	}
+	return nil
+}
+
+// planMetaFiles is copyMetaFiles without the writes, for the dry run of the upload: it goes through the same
+// steps in the same order and fails where copyMetaFiles would, with the same error, on what it can see
+// without writing (metafiles is not a directory, a source that is missing or not a regular file, a
+// destination or its .partial that is a directory). It returns what metafiles/ would hold afterwards: file
+// name → the source it would be copied from. Everything else in the directory would be removed, so it is
+// not looked at. Keep it in step with copyMetaFiles and copyMetaFile.
+func planMetaFiles(opts Options) (map[string]string, error) {
+	if len(opts.ArchiveMetaFiles) == 0 {
+		return nil, nil
+	}
+	dir := filepath.Join(opts.OutputDir, dirMetaFiles)
+	// os.MkdirAll(dir): fine when it is a directory or does not exist (the output dir does).
+	if info, err := os.Stat(dir); err == nil {
+		if !info.IsDir() {
+			return nil, fmt.Errorf("create %s: %w", dir, &fs.PathError{Op: "mkdir", Path: dir, Err: syscall.ENOTDIR})
+		}
+	} else if _, lerr := os.Lstat(dir); lerr == nil { // a dangling symlink
+		return nil, fmt.Errorf("create %s: %w", dir, &fs.PathError{Op: "mkdir", Path: dir, Err: syscall.EEXIST})
+	}
+	planned := make(map[string]string, len(opts.ArchiveMetaFiles))
+	for _, src := range opts.ArchiveMetaFiles {
+		name := filepath.Base(filepath.Clean(src))
+		if err := planMetaFile(src, filepath.Join(dir, name)); err != nil {
+			return nil, fmt.Errorf("options.archiveMetaFiles: %w", err)
+		}
+		planned[name] = src
+	}
+	return planned, nil
+}
+
+// planMetaFile is copyMetaFile without the writes (see planMetaFiles).
+func planMetaFile(src, dst string) error {
+	if err := checkMetaFile(src); err != nil {
+		return err
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return fmt.Errorf("open meta file %s: %w", src, err)
+	}
+	_ = in.Close()
+	// os.OpenFile(tmp, O_CREATE|O_WRONLY|O_TRUNC) fails on a directory.
+	tmp := dst + ".partial"
+	if info, err := os.Stat(tmp); err == nil && info.IsDir() {
+		return fmt.Errorf("create %s: %w", tmp, &fs.PathError{Op: "open", Path: tmp, Err: syscall.EISDIR})
+	}
+	// os.Rename(tmp, dst) replaces a file or a symlink, and fails on a directory.
+	if info, err := os.Lstat(dst); err == nil && info.IsDir() {
+		return fmt.Errorf("rename %s to %s: %w", tmp, dst,
+			&os.LinkError{Op: "rename", Old: tmp, New: dst, Err: syscall.EEXIST})
 	}
 	return nil
 }

@@ -3,14 +3,17 @@ package exit_certificate
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
+	"github.com/agglayer/aggkit/db"
 	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive"
 	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive/archivetest"
 	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive/mocks"
@@ -36,7 +39,13 @@ func snapshotDir(t *testing.T, dir string) map[string]string {
 			return err
 		}
 		entry := info.Mode().String()
-		if !d.IsDir() {
+		if info.Mode()&fs.ModeSymlink != 0 {
+			target, err := os.Readlink(p)
+			if err != nil {
+				return err
+			}
+			entry += " -> " + target
+		} else if !d.IsDir() {
 			content, err := os.ReadFile(p)
 			if err != nil {
 				return err
@@ -59,8 +68,6 @@ func dryRunTestRun(t *testing.T) (string, *Config) {
 	parent := t.TempDir()
 	dir := filepath.Join(parent, "output")
 	require.NoError(t, os.CopyFS(dir, os.DirFS(src)))
-	// A WAL with frames: the real upload checkpoints it (changing the dir), the dry run must not.
-	require.NoError(t, os.WriteFile(filepath.Join(dir, fileStepGLiteDB+"-wal"), []byte("pending frames"), 0o600))
 
 	metaDir := filepath.Join(parent, "meta")
 	require.NoError(t, os.MkdirAll(metaDir, 0o755))
@@ -114,7 +121,6 @@ func TestDryRunUploadWritesNothing(t *testing.T) {
 func TestDryRunUploadThenRealUpload(t *testing.T) {
 	t.Parallel()
 	_, cfg := dryRunTestRun(t)
-	require.NoError(t, os.Remove(filepath.Join(cfg.Options.OutputDir, fileStepGLiteDB+"-wal")))
 	cfg.Options.ArchiveCacheDir = t.TempDir()
 	objs := &archivetest.Objects{}
 	open := archivetest.Opener(t, objs)
@@ -280,4 +286,323 @@ func TestMissingRunFiles(t *testing.T) {
 	require.Contains(t, warnings[0], "options.previousRun")
 
 	require.Len(t, missingRunFiles(nil), 4)
+}
+
+// testWALDB is the extra SQLite database the WAL tests put in a run.
+const testWALDB = "extra.sqlite"
+
+// writeWALDatabase creates (or reopens) the database at path, runs stmt and returns the open writer: its
+// frames stay in the -wal file until a checkpoint. Closing the writer checkpoints it.
+func writeWALDatabase(t *testing.T, path, stmt string) *sql.DB {
+	t.Helper()
+	writer, err := db.NewSQLiteDB(path)
+	require.NoError(t, err)
+	_, err = writer.Exec(stmt)
+	require.NoError(t, err)
+	wal, err := os.Stat(path + "-wal")
+	require.NoError(t, err)
+	require.Positive(t, wal.Size())
+	return writer
+}
+
+func fileSHA256(t *testing.T, path string) string {
+	t.Helper()
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	sum := sha256.Sum256(content)
+	return hex.EncodeToString(sum[:])
+}
+
+// TestCheckpointedCopies: a database with a non-empty WAL is hashed from a checkpointed copy, which has the
+// very bytes the real upload's checkpoint leaves in the database, and the database is not touched.
+func TestCheckpointedCopies(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, testWALDB)
+	writer := writeWALDatabase(t, path, `CREATE TABLE t (v INTEGER); INSERT INTO t VALUES (42);`)
+	defer writer.Close()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "clean.sqlite"), []byte("no wal"), 0o600))
+	files := []string{"clean.sqlite", testWALDB, "other.json"}
+	before := snapshotDir(t, dir)
+
+	sources, remove, err := checkpointedCopies(context.Background(), dir, files, nil)
+	require.NoError(t, err)
+	require.Len(t, sources, 1, "only the database with a WAL is copied")
+	copyPath := sources[testWALDB]
+	require.False(t, isUnderDir(copyPath, dir))
+	require.Equal(t, before, snapshotDir(t, dir), "the output dir is untouched")
+	require.NotEqual(t, fileSHA256(t, path), fileSHA256(t, copyPath), "the WAL frames are in the copy only")
+	planned := fileSHA256(t, copyPath)
+
+	// A file planned from another source (a meta file) is left alone.
+	kept, removeKept, err := checkpointedCopies(context.Background(), dir, files, map[string]string{testWALDB: "x"})
+	require.NoError(t, err)
+	removeKept()
+	require.Equal(t, map[string]string{testWALDB: "x"}, kept)
+
+	// The real upload's checkpoint gives the same bytes.
+	require.NoError(t, checkpointSQLiteFiles(context.Background(), dir, files))
+	require.Equal(t, planned, fileSHA256(t, path))
+
+	remove()
+	require.NoFileExists(t, copyPath)
+	require.NoDirExists(t, filepath.Dir(filepath.Dir(copyPath)))
+}
+
+// TestDryRunUploadWithWALMatchesRealUpload: the archive was made when the database was A; locally it is A
+// plus a WAL that a checkpoint turns into B. The real upload checkpoints first and then finds another run
+// (complete prefix) or a conflicting object (incomplete prefix); the dry run must say the same, not "already
+// archived", and must leave the database and its WAL alone.
+func TestDryRunUploadWithWALMatchesRealUpload(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	loc, err := runarchive.ParseURI(testRunURI)
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name           string
+		removeManifest bool
+		want           error
+	}{
+		{"complete prefix: another run", false, runarchive.ErrRunExists},
+		{"incomplete prefix: object conflict", true, runarchive.ErrObjectConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			parent, cfg := dryRunTestRun(t)
+			cfg.Options.ArchiveCacheDir = t.TempDir()
+			cfg.Options.ArchiveMetaFiles = nil
+			dir := cfg.Options.OutputDir
+			path := filepath.Join(dir, testWALDB)
+			require.NoError(t, writeWALDatabase(t, path, `CREATE TABLE t (v INTEGER); INSERT INTO t VALUES (1);`).Close())
+
+			// The run is archived with the database in state A.
+			objs := &archivetest.Objects{}
+			cfg.Options.DryRun = false
+			require.NoError(t, runUpload(ctx, cfg, archivetest.Opener(t, objs)))
+			require.NoError(t, os.Remove(filepath.Join(dir, runarchive.ManifestFile)))
+			if tc.removeManifest {
+				objs.Delete(loc.ObjectName(runarchive.ManifestFile))
+			}
+			creates := len(objs.Creates)
+
+			// A + WAL → B.
+			writer := writeWALDatabase(t, path, `INSERT INTO t VALUES (2);`)
+			defer writer.Close()
+			before := snapshotDir(t, parent)
+
+			cfg.Options.DryRun = true
+			require.ErrorIs(t, runUpload(ctx, cfg, archivetest.Opener(t, objs)), tc.want)
+			require.Equal(t, before, snapshotDir(t, parent), "the database and its WAL are untouched")
+			require.Len(t, objs.Creates, creates)
+
+			cfg.Options.DryRun = false
+			require.ErrorIs(t, runUpload(ctx, cfg, archivetest.Opener(t, objs)), tc.want, "the real upload agrees")
+		})
+	}
+}
+
+// TestDryRunUploadInconclusive: when the checkpointed copy cannot be made the dry run gives no verdict.
+func TestDryRunUploadInconclusive(t *testing.T) {
+	parent, cfg := dryRunTestRun(t)
+	writer := writeWALDatabase(t, filepath.Join(cfg.Options.OutputDir, testWALDB), `CREATE TABLE t (v INTEGER);`)
+	defer writer.Close()
+	before := snapshotDir(t, parent)
+	objs := &archivetest.Objects{}
+
+	t.Setenv("TMPDIR", filepath.Join(parent, "no-such-dir"))
+	err := runUpload(context.Background(), cfg, archivetest.Opener(t, objs))
+	require.ErrorIs(t, err, ErrDryRunInconclusive)
+	require.ErrorContains(t, err, testWALDB)
+
+	// A temp dir inside the output dir would change it: refused too.
+	t.Setenv("TMPDIR", cfg.Options.OutputDir)
+	err = runUpload(context.Background(), cfg, archivetest.Opener(t, objs))
+	require.ErrorIs(t, err, ErrDryRunInconclusive)
+	require.ErrorContains(t, err, "inside the output dir")
+
+	require.Equal(t, before, snapshotDir(t, parent))
+	require.Empty(t, objs.Data)
+}
+
+// TestDryRunMetaFilesMatchCopyMetaFiles runs, on two copies of the same output dir, what the real upload
+// does (copyMetaFiles, then CollectFiles) and what the dry run plans (dryRunUploadFiles): same error or same
+// file list, whatever metafiles/ holds, and the dry run changes nothing.
+func TestDryRunMetaFilesMatchCopyMetaFiles(t *testing.T) {
+	t.Parallel()
+	write := func(t *testing.T, path string) {
+		t.Helper()
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte("content of "+filepath.Base(path)), 0o600))
+	}
+	mkdir := func(t *testing.T, path string) {
+		t.Helper()
+		require.NoError(t, os.MkdirAll(path, 0o755))
+	}
+
+	for _, tc := range []struct {
+		name string
+		// setup shapes the output dir; metaDir is <dir>/metafiles (not created) and srcDir holds notes.md.
+		setup   func(t *testing.T, dir, metaDir, srcDir string)
+		sources []string // names in srcDir; default notes.md
+		wantErr string
+	}{
+		{name: "no metafiles dir yet", setup: func(*testing.T, string, string, string) {}},
+		{name: "stale files and an older copy", setup: func(t *testing.T, _, metaDir, _ string) {
+			t.Helper()
+			write(t, filepath.Join(metaDir, "stale.md"))
+			write(t, filepath.Join(metaDir, "notes.md"))
+			write(t, filepath.Join(metaDir, "sub", "deep.md"))
+			write(t, filepath.Join(metaDir, "old.md.partial"))
+		}},
+		{name: "metafiles is a regular file", wantErr: "not a directory",
+			setup: func(t *testing.T, _, metaDir, _ string) {
+				t.Helper()
+				write(t, metaDir)
+			}},
+		{name: "metafiles is a dangling symlink", wantErr: "file exists",
+			setup: func(t *testing.T, dir, metaDir, _ string) {
+				t.Helper()
+				require.NoError(t, os.Symlink(filepath.Join(dir, "nowhere"), metaDir))
+			}},
+		{name: "metafiles is a symlink to a directory", wantErr: "symlinks are not archived",
+			setup: func(t *testing.T, _, metaDir, srcDir string) {
+				t.Helper()
+				mkdir(t, filepath.Join(srcDir, "elsewhere"))
+				require.NoError(t, os.Symlink(filepath.Join(srcDir, "elsewhere"), metaDir))
+			}},
+		{name: "the destination is a directory", wantErr: "file exists",
+			setup: func(t *testing.T, _, metaDir, _ string) {
+				t.Helper()
+				mkdir(t, filepath.Join(metaDir, "notes.md"))
+			}},
+		{name: "the destination .partial is a directory", wantErr: "is a directory",
+			setup: func(t *testing.T, _, metaDir, _ string) {
+				t.Helper()
+				mkdir(t, filepath.Join(metaDir, "notes.md.partial"))
+			}},
+		{name: "a stale symlink is removed, not collected", setup: func(t *testing.T, dir, metaDir, _ string) {
+			t.Helper()
+			mkdir(t, metaDir)
+			require.NoError(t, os.Symlink(filepath.Join(dir, "nowhere"), filepath.Join(metaDir, "stale-link")))
+		}},
+		{name: "the destination is a symlink", setup: func(t *testing.T, _, metaDir, srcDir string) {
+			t.Helper()
+			mkdir(t, metaDir)
+			write(t, filepath.Join(srcDir, "target.md"))
+			require.NoError(t, os.Symlink(filepath.Join(srcDir, "target.md"), filepath.Join(metaDir, "notes.md")))
+		}},
+		{name: "a missing source", sources: []string{"notes.md", "missing.md"}, wantErr: "no such file",
+			setup: func(*testing.T, string, string, string) {}},
+		{name: "a source that is a directory", sources: []string{"adir"}, wantErr: "not a regular file",
+			setup: func(t *testing.T, _, _, srcDir string) {
+				t.Helper()
+				mkdir(t, filepath.Join(srcDir, "adir"))
+			}},
+		{name: "a symlink elsewhere in the run", wantErr: "symlinks are not archived",
+			setup: func(t *testing.T, dir, _, _ string) {
+				t.Helper()
+				require.NoError(t, os.Symlink(filepath.Join(dir, "nowhere"), filepath.Join(dir, "link.json")))
+			}},
+		{name: "a meta file with a transient name", sources: []string{"notes.md", "db.sqlite-wal"},
+			setup: func(t *testing.T, _, _, srcDir string) {
+				t.Helper()
+				write(t, filepath.Join(srcDir, "db.sqlite-wal"))
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			// build makes one copy of the fixture and returns its output dir and config.
+			build := func() (string, *Config) {
+				root := t.TempDir()
+				dir, srcDir := filepath.Join(root, "output"), filepath.Join(root, "src")
+				write(t, filepath.Join(dir, fileSignedCertificate))
+				write(t, filepath.Join(dir, dirRecoveries, fileRecoveriesDelta))
+				write(t, filepath.Join(srcDir, "notes.md"))
+				tc.setup(t, dir, filepath.Join(dir, dirMetaFiles), srcDir)
+				names := tc.sources
+				if names == nil {
+					names = []string{"notes.md"}
+				}
+				cfg := &Config{Options: Options{OutputDir: dir, ArchiveCacheDir: filepath.Join(root, "cache")}}
+				for _, name := range names {
+					cfg.Options.ArchiveMetaFiles = append(cfg.Options.ArchiveMetaFiles, filepath.Join(srcDir, name))
+				}
+				return root, cfg
+			}
+
+			realRoot, realCfg := build()
+			var realFiles []string
+			realErr := copyMetaFiles(realCfg.Options)
+			if realErr == nil {
+				realFiles, realErr = runarchive.CollectFiles(realCfg.Options.OutputDir, uploadSkip(realCfg))
+			}
+
+			dryRoot, dryCfg := build()
+			before := snapshotDir(t, dryRoot)
+			dryFiles, sources, dryErr := dryRunUploadFiles(dryCfg)
+			require.Equal(t, before, snapshotDir(t, dryRoot), "the dry run changes nothing")
+
+			if tc.wantErr != "" {
+				require.ErrorContains(t, realErr, tc.wantErr)
+				require.Error(t, dryErr)
+				require.Equal(t, strings.ReplaceAll(realErr.Error(), realRoot, dryRoot), dryErr.Error())
+				return
+			}
+			require.NoError(t, realErr)
+			require.NoError(t, dryErr)
+			require.Equal(t, realFiles, dryFiles)
+			// Every planned meta file is hashed from a source with the content the real copy has.
+			for rel, src := range sources {
+				require.Equal(t, fileSHA256(t, filepath.Join(realCfg.Options.OutputDir, filepath.FromSlash(rel))),
+					fileSHA256(t, strings.ReplaceAll(src, dryRoot, realRoot)))
+			}
+		})
+	}
+}
+
+// TestDryRunDoesNotCreateOutputDir: `--dry-run --step upload` (or submit) on a path that does not exist
+// fails without leaving an empty output dir behind; a real run, or a dry run of a step that writes local
+// files, still creates it.
+func TestDryRunDoesNotCreateOutputDir(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	newCfg := func(dryRun, delta bool) (string, *Config) {
+		parent := t.TempDir()
+		return parent, &Config{L2NetworkID: deltaTestNetworkID, Options: Options{
+			OutputDir: filepath.Join(parent, "output"), ArchiveURI: testArchiveURI, DryRun: dryRun, DeltaMode: delta,
+		}}
+	}
+
+	for _, raw := range []string{"upload", "upload-", "submit", "submit,wait", "submit-", "upload,submit,wait"} {
+		for _, delta := range []bool{false, true} {
+			parent, cfg := newCfg(true, delta)
+			require.True(t, dryRunWritesNoOutput(cfg, raw), raw)
+			require.NoError(t, ensureOutputDir(cfg, raw))
+			entries, err := os.ReadDir(parent)
+			require.NoError(t, err)
+			require.Empty(t, entries, raw)
+		}
+	}
+	for _, raw := range []string{"", "all", "sign-upload", "wait", "wait-", "upload,pending_claims", "recoveries", "nope"} {
+		_, cfg := newCfg(true, false)
+		require.False(t, dryRunWritesNoOutput(cfg, raw), raw)
+		require.NoError(t, ensureOutputDir(cfg, raw))
+		require.DirExists(t, cfg.Options.OutputDir, raw)
+	}
+	_, cfg := newCfg(false, false)
+	require.NoError(t, ensureOutputDir(cfg, "upload"))
+	require.DirExists(t, cfg.Options.OutputDir, "a real upload creates it as before")
+
+	// The step itself does not create it either.
+	for _, step := range []string{stepUpload, stepSubmit} {
+		parent, cfg := newCfg(true, false)
+		before := snapshotDir(t, parent)
+		require.Error(t, runSingleStep(ctx, step, cfg))
+		require.Equal(t, before, snapshotDir(t, parent), step)
+
+		_, cfg = newCfg(false, false)
+		require.Error(t, runSingleStep(ctx, step, cfg))
+		require.DirExists(t, cfg.Options.OutputDir, step)
+	}
 }

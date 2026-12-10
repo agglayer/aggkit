@@ -21,12 +21,15 @@ import (
 //   - the archive is only read (the manifest of the location, the attributes of every object of the run and
 //     the permission to create objects): ObjectStore.Create is never called;
 //   - the output dir is left byte-for-byte as it was: no archive-manifest.json (its local copy marks the dir
-//     as already uploaded), no copy of options.archiveMetaFiles into metafiles/ (they are hashed from their
-//     source paths, under the path they would get), no WAL checkpoint of the SQLite databases, and no upload
-//     temp dir in the archive cache.
+//     as already uploaded), no copy of options.archiveMetaFiles into metafiles/ (planMetaFiles goes through
+//     what copyMetaFiles would do, and they are hashed from their source paths, under the path they would
+//     get), no WAL checkpoint of the SQLite databases (a database with a non-empty WAL is hashed from a
+//     checkpointed copy made in the system temp dir, see checkpointedCopies), and no upload temp dir in the
+//     archive cache.
 //
 // It fails where the real upload would: runarchive.ErrRunExists, runarchive.ErrObjectConflict, and
-// runarchive.ErrNoCreatePermission when the store says these credentials cannot create objects.
+// runarchive.ErrNoCreatePermission when the store says these credentials cannot create objects. When it
+// cannot work out what the real upload would hash, it fails with ErrDryRunInconclusive.
 func dryRunUpload(
 	ctx context.Context, cfg *Config, open archiveOpener, loc runarchive.Location, mode string,
 	wait *StepWaitResult, header *certificateHeader,
@@ -38,7 +41,11 @@ func dryRunUpload(
 	if err != nil {
 		return err
 	}
-	warnPendingSQLiteWAL(dir, files)
+	sources, removeCopies, err := checkpointedCopies(ctx, dir, files, sources)
+	defer removeCopies()
+	if err != nil {
+		return err
+	}
 	for _, warning := range missingRunFiles(files) {
 		log.Warnf("⚠️  %s", warning)
 	}
@@ -76,35 +83,42 @@ func dryRunUpload(
 	return nil
 }
 
-// dryRunUploadFiles lists the files the real upload would archive, without copying the meta files: the
-// output dir as it is, except that metafiles/ is replaced by what copyMetaFiles would leave there (one
-// metafiles/<basename> per options.archiveMetaFiles entry, nothing else). sources maps each of those to the
-// file it would be copied from. As in the real upload, a dir already uploaded (local manifest copy) keeps
-// the metafiles/ it has.
+// dryRunUploadFiles lists the files the real upload would archive, without copying the meta files. It
+// follows the order of the real upload: first what copyMetaFiles would do to metafiles/ (planMetaFiles, with
+// its errors), then the collection of the output dir, where metafiles/ is not walked but taken from that
+// plan: one metafiles/<basename> per options.archiveMetaFiles entry and nothing else, whatever the directory
+// holds now. sources maps each of those to the file it would be copied from. As in the real upload, a dir
+// already uploaded (local manifest copy) or without meta files configured keeps the metafiles/ it has.
 func dryRunUploadFiles(cfg *Config) (files []string, sources map[string]string, err error) {
 	dir := cfg.Options.OutputDir
-	files, err = runarchive.CollectFiles(dir, uploadSkip(cfg))
+	metaFiles := cfg.Options.ArchiveMetaFiles
+	skip := uploadSkip(cfg)
+	uploaded := fileExists(filepath.Join(dir, runarchive.ManifestFile))
+	if uploaded && len(metaFiles) > 0 {
+		log.Warnf("⚠️  %s was already archived: options.archiveMetaFiles are not copied again", dir)
+	}
+	if uploaded || len(metaFiles) == 0 {
+		files, err = runarchive.CollectFiles(dir, skip)
+		return files, nil, err
+	}
+
+	planned, err := planMetaFiles(cfg.Options)
 	if err != nil {
 		return nil, nil, err
 	}
-	metaFiles := cfg.Options.ArchiveMetaFiles
-	if fileExists(filepath.Join(dir, runarchive.ManifestFile)) {
-		if len(metaFiles) > 0 {
-			log.Warnf("⚠️  %s was already archived: options.archiveMetaFiles are not copied again", dir)
-		}
+	files, err = runarchive.CollectFiles(dir, func(rel string, isDir bool) bool {
+		// The metafiles directory is not walked: after copyMetaFiles it holds exactly the planned files.
+		return (isDir && rel == dirMetaFiles) || skip(rel, isDir)
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	if skip(dirMetaFiles, true) {
 		return files, nil, nil
 	}
-	if len(metaFiles) == 0 {
-		return files, nil, nil
-	}
-
-	files = slices.DeleteFunc(files, func(rel string) bool { return strings.HasPrefix(rel, dirMetaFiles+"/") })
-	sources = make(map[string]string, len(metaFiles))
-	for _, src := range metaFiles {
-		if err := checkMetaFile(src); err != nil {
-			return nil, nil, fmt.Errorf("options.archiveMetaFiles: %w", err)
-		}
-		rel := dirMetaFiles + "/" + filepath.Base(filepath.Clean(src))
+	sources = make(map[string]string, len(planned))
+	for name, src := range planned {
+		rel := dirMetaFiles + "/" + name
 		if runarchive.IsTransientFile(rel) { // copied, but never archived (see runarchive.CollectFiles)
 			continue
 		}
@@ -117,21 +131,76 @@ func dryRunUploadFiles(cfg *Config) (files []string, sources map[string]string, 
 	return files, sources, nil
 }
 
-// warnPendingSQLiteWAL warns about the SQLite databases of the run with frames still in their WAL: the real
-// upload checkpoints them into the main file first (checkpointSQLiteFiles), which the dry run does not do
-// because it would change the output dir.
-func warnPendingSQLiteWAL(dir string, files []string) {
+// checkpointedCopies handles the SQLite databases of the run that still have frames in their WAL. The real
+// upload moves them into the main file first (checkpointSQLiteFiles) and archives the result, so the file as
+// it is now is not what would be hashed: a plan made from it could say "already archived" or "to upload"
+// where the real upload finds another run or a conflicting object, or the other way round. The dry run
+// cannot checkpoint the database (it would change the output dir), so it copies the main file and its WAL to
+// a new directory in the system temp dir (os.TempDir, i.e. $TMPDIR), checkpoints the copy with the same
+// statement, and adds it to sources so PlanUpload hashes the copy.
+//
+// It returns sources with those entries added and the function that removes the copies (never nil). If a
+// copy cannot be made or checkpointed (no room in the temp dir, a temp dir inside the output dir, a damaged
+// WAL), the dry run fails with ErrDryRunInconclusive rather than give a verdict it cannot back.
+func checkpointedCopies(
+	ctx context.Context, dir string, files []string, sources map[string]string,
+) (map[string]string, func(), error) {
+	tmpRoot := ""
+	cleanup := func() {
+		if tmpRoot == "" {
+			return
+		}
+		if err := os.RemoveAll(tmpRoot); err != nil {
+			log.Warnf("DRY RUN: remove %s: %v", tmpRoot, err)
+		}
+	}
 	for _, rel := range files {
-		if !strings.HasSuffix(rel, ".sqlite") {
+		if _, planned := sources[rel]; planned || !strings.HasSuffix(rel, ".sqlite") {
 			continue
 		}
 		p := filepath.Join(dir, filepath.FromSlash(rel))
 		if info, err := os.Stat(p + "-wal"); err != nil || info.Size() == 0 {
 			continue
 		}
-		log.Warnf("⚠️  DRY RUN: %s has a non-empty WAL. The real upload checkpoints it first (and fails if a "+
-			"process still uses the database), so its size and sha256 will differ from this plan", p)
+		inconclusive := func(err error) error {
+			return fmt.Errorf("%w: %s has a non-empty WAL, which the real upload checkpoints before hashing the "+
+				"database, and a checkpointed copy could not be made in %s (point TMPDIR at a directory outside "+
+				"the output dir with room for the database, or close the process that has it open): %w",
+				ErrDryRunInconclusive, p, os.TempDir(), err)
+		}
+		if tmpRoot == "" {
+			if isUnderDir(os.TempDir(), dir) {
+				return sources, cleanup, inconclusive(
+					fmt.Errorf("the temp dir %s is inside the output dir", os.TempDir()))
+			}
+			root, err := os.MkdirTemp("", "exit-certificate-dry-run-*")
+			if err != nil {
+				return sources, cleanup, inconclusive(err)
+			}
+			tmpRoot = root
+		}
+		log.Warnf("⚠️  DRY RUN: %s has a non-empty WAL (is a process still using it? the real upload fails if the "+
+			"database is busy). Hashing a checkpointed copy made in %s; the database itself is not touched", p, tmpRoot)
+		copyDir, err := os.MkdirTemp(tmpRoot, "db-*")
+		if err != nil {
+			return sources, cleanup, inconclusive(err)
+		}
+		copyPath := filepath.Join(copyDir, filepath.Base(p))
+		if err := copyFile(p, copyPath); err != nil {
+			return sources, cleanup, inconclusive(err)
+		}
+		if err := copyFile(p+"-wal", copyPath+"-wal"); err != nil {
+			return sources, cleanup, inconclusive(err)
+		}
+		if err := checkpointSQLite(ctx, copyPath); err != nil {
+			return sources, cleanup, inconclusive(fmt.Errorf("checkpoint the copy: %w", err))
+		}
+		if sources == nil {
+			sources = map[string]string{}
+		}
+		sources[rel] = copyPath
 	}
+	return sources, cleanup, nil
 }
 
 // missingRunFiles returns one warning per file a later reader of the archived run expects and the run does
