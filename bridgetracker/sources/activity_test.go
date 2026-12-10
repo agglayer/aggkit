@@ -8,7 +8,9 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -28,6 +30,9 @@ import (
 
 const testFromAddress = "0x1111111111111111111111111111111111111111"
 
+// testFromOwner is the from_address lookup of testFromAddress
+var testFromOwner = domain.FromOwner(common.HexToAddress(testFromAddress))
+
 // mustNewActivitySource builds an ActivitySource for tests with the RPC-based fallback disabled
 // (zero-value config, matching ActivitySource's behavior before that fallback existed), failing
 // the test immediately if construction errors — it never should for this fixed, RPC-disabled
@@ -43,7 +48,7 @@ func mustNewActivitySource(
 }
 
 // fakeActivityBridgeService emulates the bridge-service endpoints ActivitySource consumes:
-// GET /bridge/v1/bridges (paginated, filtered by network_id/from_address) and
+// GET /bridge/v1/bridges (paginated, filtered by network_id and from_address or txn_sender) and
 // GET /bridge/v1/claims (filtered by network_id/global_index).
 type fakeActivityBridgeService struct {
 	// bridgesByNetwork holds every bridge served for a network, in page order
@@ -69,6 +74,26 @@ type fakeActivityBridgeService struct {
 	// served, with the requested page number: lets a test change the listing in the middle of a
 	// scan by writing bridgesByNetwork directly
 	beforeBridges func(page int)
+	// filters records the from_address and txn_sender query parameters of every GET
+	// /bridge/v1/bridges request, in order (an absent parameter is recorded as absent, not "")
+	filters []bridgesFilter
+	// ignoreTxnSender emulates a bridge service that predates the txn_sender filter: the
+	// parameter is ignored and every bridge of the network is listed
+	ignoreTxnSender bool
+}
+
+// bridgesFilter is the filter of one GET /bridge/v1/bridges request: each parameter, and whether
+// it was sent at all
+type bridgesFilter struct {
+	fromAddress, txnSender       string
+	hasFromAddress, hasTxnSender bool
+}
+
+// requestedFilters returns the filter of every GET /bridge/v1/bridges request received so far
+func (f *fakeActivityBridgeService) requestedFilters() []bridgesFilter {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.filters)
 }
 
 // setBridges replaces the listing served for networkID
@@ -117,6 +142,10 @@ func (f *fakeActivityBridgeService) start(t *testing.T) string {
 			f.pages = make(map[int]int)
 		}
 		f.pages[pageNumber]++
+		filter := bridgesFilter{fromAddress: q.Get("from_address"), txnSender: q.Get("txn_sender")}
+		_, filter.hasFromAddress = q["from_address"]
+		_, filter.hasTxnSender = q["txn_sender"]
+		f.filters = append(f.filters, filter)
 		if f.beforeBridges != nil {
 			f.beforeBridges(pageNumber)
 		}
@@ -129,6 +158,10 @@ func (f *fakeActivityBridgeService) start(t *testing.T) string {
 		var matching []*bridgeservicetypes.BridgeResponse
 		for _, b := range f.bridgesByNetwork[uint32(networkID)] {
 			if from := q.Get("from_address"); from != "" && (b.FromAddress == nil || string(*b.FromAddress) != from) {
+				continue
+			}
+			if sender := q.Get("txn_sender"); sender != "" && !f.ignoreTxnSender &&
+				!strings.EqualFold(string(b.TxnSender), sender) {
 				continue
 			}
 			matching = append(matching, b)
@@ -425,7 +458,7 @@ func TestScanBridgeService_Pagination(t *testing.T) {
 	client, err := source.services.aggkitBridgeClientFor(1)
 	require.NoError(t, err)
 
-	scan, err := scanBridgeService(t.Context(), client, 1, testFromAddress, 2, nil, testLogger)
+	scan, err := scanBridgeService(t.Context(), client, 1, testFromOwner, 2, nil, testLogger)
 	require.NoError(t, err)
 	require.Len(t, scan.bridges, 3)
 	require.Empty(t, scan.removed)
@@ -457,7 +490,7 @@ func TestScanBridgeService_StopsAtFirstKnownFinalBridge(t *testing.T) {
 	known := map[domain.BridgeKey]domain.KnownBridge{
 		keyOf(known2): knownBridge(known2, domain.ActivitySourceBridgeService, true),
 	}
-	scan, err := scanBridgeService(t.Context(), client, 1, testFromAddress, 1, known, testLogger)
+	scan, err := scanBridgeService(t.Context(), client, 1, testFromOwner, 1, known, testLogger)
 	require.NoError(t, err)
 	require.Len(t, scan.bridges, 1)
 	require.Equal(t, int64(3), scan.bridges[0].Bridge.GlobalIndex.ToBigInt().Int64())
@@ -489,7 +522,7 @@ func TestScanBridgeService_UpgradesSourceOnceBridgeServiceCatchesUp(t *testing.T
 		{NetworkID: 1, DepositCount: 1}: {Source: domain.ActivitySourceRPC, NetworkID: 1, DepositCount: 1, TxHash: "0x2"},
 		keyOf(finalBridge):              knownBridge(finalBridge, domain.ActivitySourceBridgeService, true),
 	}
-	scan, err := scanBridgeService(t.Context(), client, 1, testFromAddress, 10, known, testLogger)
+	scan, err := scanBridgeService(t.Context(), client, 1, testFromOwner, 10, known, testLogger)
 	require.NoError(t, err)
 	require.Len(t, scan.bridges, 1, "the older, final bridge (index 1) is not returned again")
 	require.Equal(t, int64(2), scan.bridges[0].Bridge.GlobalIndex.ToBigInt().Int64())
@@ -719,7 +752,7 @@ type stubRPCScanner struct {
 }
 
 func (s stubRPCScanner) BridgesFrom(
-	_ context.Context, networkID uint32, _ common.Address,
+	_ context.Context, networkID uint32, _ domain.ActivityOwner,
 ) (activityRPCScanResult, error) {
 	if s.err != nil {
 		return activityRPCScanResult{}, s.err
@@ -1099,7 +1132,7 @@ func TestScanBridgeService_ValidatesTheResponse(t *testing.T) {
 			svc, err := source.services.aggkitBridgeClientFor(networkID)
 			require.NoError(t, err)
 
-			scan, err := scanBridgeService(t.Context(), svc, networkID, testFromAddress, tt.pageSize, nil, testLogger)
+			scan, err := scanBridgeService(t.Context(), svc, networkID, testFromOwner, tt.pageSize, nil, testLogger)
 			requireInvalidResponse(t, err)
 			require.ErrorContains(t, err, tt.wantContext)
 			require.Empty(t, scan.bridges)
@@ -1117,7 +1150,7 @@ func TestScanBridgeService_ValidatesTheResponse(t *testing.T) {
 		svc, err := source.services.aggkitBridgeClientFor(networkID)
 		require.NoError(t, err)
 
-		scan, err := scanBridgeService(t.Context(), svc, networkID, testFromAddress, 2, nil, testLogger)
+		scan, err := scanBridgeService(t.Context(), svc, networkID, testFromOwner, 2, nil, testLogger)
 		require.NoError(t, err)
 		require.Len(t, scan.bridges, 3)
 		require.Equal(t, b3, scan.bridges[0].Bridge)
