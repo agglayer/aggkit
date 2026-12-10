@@ -23,6 +23,10 @@ type bridgesFromAddressTarget struct {
 	networkIDs []uint32
 }
 
+// bridgesAddressFilters are the address filters of GET /bridge/v1/bridges: from_address, the direct caller of the
+// bridge contract, and txn_sender, the sender of the bridge transaction (tx.from).
+var bridgesAddressFilters = []string{"from_address", "txn_sender"}
+
 // getBridgesRaw performs GET baseURL/bridge/v1/<endpoint>?<query> and returns the status code and the body. The
 // typed client always sends a well formed request, so the malformed values of this test need a raw one.
 func getBridgesRaw(
@@ -45,6 +49,7 @@ func getBridgesRaw(
 // sender's. The same went for origin_token_address of GET /bridge/v1/token-mappings. A malformed address filter
 // must be an HTTP 400 naming the parameter, a well formed address that matches nothing must be an empty 200 (not
 // the unfiltered page), and an empty value must stay the explicit no-filter case.
+// txn_sender, the other address filter of GET /bridge/v1/bridges, is held to the same rules.
 //
 // It asks the bridge service of aggkit-001 directly (its L1 and its L2 syncer) and, when the env has one, the
 // aggkit-proxy, which forwards the status and the body of the bridge service it routes to. The values are not
@@ -88,39 +93,44 @@ func TestBridgesMalformedAddressFilterIsRejected(t *testing.T) {
 				networkIDStr := strconv.Itoa(int(networkID))
 
 				for _, value := range malformed {
-					status, body := getBridgesRaw(ctx, t, target.baseURL, "bridges", url.Values{
-						"network_id": {networkIDStr}, "from_address": {value},
-					})
-					require.Equal(t, http.StatusBadRequest, status,
-						"from_address=%q must be rejected, not ignored; body (first 300 bytes): %.300s", value, body)
-					var errResp types.ErrorResponse
-					require.NoError(t, json.Unmarshal(body, &errResp), "body: %s", body)
-					require.Contains(t, errResp.Error, "from_address")
+					for _, param := range bridgesAddressFilters {
+						status, body := getBridgesRaw(ctx, t, target.baseURL, "bridges", url.Values{
+							"network_id": {networkIDStr}, param: {value},
+						})
+						require.Equal(t, http.StatusBadRequest, status,
+							"%s=%q must be rejected, not ignored; body (first 300 bytes): %.300s", param, value, body)
+						var errResp types.ErrorResponse
+						require.NoError(t, json.Unmarshal(body, &errResp), "body: %s", body)
+						require.Contains(t, errResp.Error, param)
+					}
 
-					status, body = getBridgesRaw(ctx, t, target.baseURL, "token-mappings", url.Values{
+					status, body := getBridgesRaw(ctx, t, target.baseURL, "token-mappings", url.Values{
 						"network_id": {networkIDStr}, "origin_token_address": {value},
 					})
 					require.Equal(t, http.StatusBadRequest, status,
 						"origin_token_address=%q must be rejected, not ignored; body (first 300 bytes): %.300s", value, body)
+					var errResp types.ErrorResponse
 					require.NoError(t, json.Unmarshal(body, &errResp), "body: %s", body)
 					require.Contains(t, errResp.Error, "origin_token_address")
 				}
 
-				// a well formed address nobody bridged from: an empty result, not the unfiltered page
-				status, body := getBridgesRaw(ctx, t, target.baseURL, "bridges", url.Values{
-					"network_id": {networkIDStr}, "from_address": {unknownAddr},
-				})
-				require.Equal(t, http.StatusOK, status, "body: %s", body)
-				var result types.BridgesResult
-				require.NoError(t, json.Unmarshal(body, &result), "body: %s", body)
-				require.Zero(t, result.Count, "a sender that never bridged has no bridges")
-				require.Empty(t, result.Bridges)
+				for _, param := range bridgesAddressFilters {
+					// a well formed address nobody bridged from: an empty result, not the unfiltered page
+					status, body := getBridgesRaw(ctx, t, target.baseURL, "bridges", url.Values{
+						"network_id": {networkIDStr}, param: {unknownAddr},
+					})
+					require.Equal(t, http.StatusOK, status, "%s: body: %s", param, body)
+					var result types.BridgesResult
+					require.NoError(t, json.Unmarshal(body, &result), "body: %s", body)
+					require.Zero(t, result.Count, "%s: a sender that never bridged has no bridges", param)
+					require.Empty(t, result.Bridges, param)
 
-				// an empty from_address is still the no-filter case
-				status, body = getBridgesRaw(ctx, t, target.baseURL, "bridges", url.Values{
-					"network_id": {networkIDStr}, "from_address": {""},
-				})
-				require.Equal(t, http.StatusOK, status, "body: %s", body)
+					// an empty value is still the no-filter case
+					status, body = getBridgesRaw(ctx, t, target.baseURL, "bridges", url.Values{
+						"network_id": {networkIDStr}, param: {""},
+					})
+					require.Equal(t, http.StatusOK, status, "%s: body: %s", param, body)
+				}
 			})
 		}
 	}
