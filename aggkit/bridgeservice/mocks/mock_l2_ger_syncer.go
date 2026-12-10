@@ -5,8 +5,10 @@ package mocks
 import (
 	context "context"
 
-	l2gersync "github.com/agglayer/aggkit/aggkit/l2gersync"
 	common "github.com/ethereum/go-ethereum/common"
+
+	l2gersync "github.com/agglayer/aggkit/aggkit/l2gersync"
+
 	mock "github.com/stretchr/testify/mock"
 )
 
