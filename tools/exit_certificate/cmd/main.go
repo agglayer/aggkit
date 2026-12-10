@@ -87,7 +87,11 @@ Pipeline steps (run in order by default):
 Use --step to run a single step (e.g. --step a), a list (h,i,sign) or a range (a-c). An open
 range starting at or before sign stops at sign (f- never submits); one starting at submit, wait
 or upload runs to the end (submit- = submit, wait, upload). When running steps individually
-the output files from previous steps must already exist in the output directory.`
+the output files from previous steps must already exist in the output directory.
+
+Use --dry-run to rehearse the steps that write remotely: upload reports what it would archive
+(checks, existing objects, write permission) without writing anything, and submit stops with an
+error right before sending the certificate.`
 	app.Flags = []cli.Flag{
 		&cli.StringFlag{
 			Name:    "config",
@@ -105,6 +109,12 @@ the output files from previous steps must already exist in the output directory.
 		&cli.BoolFlag{
 			Name:  "verbose",
 			Usage: "Enable debug logging",
+		},
+		&cli.BoolFlag{
+			Name: exit_certificate.FlagDryRun,
+			Usage: "Make no remote write: step upload runs its checks, reads the archive and reports what it would " +
+				"upload, without creating any object nor touching the output dir; step submit runs its checks and " +
+				"then fails instead of sending the certificate (so wait does not run). Reads still happen",
 		},
 		&cli.BoolFlag{
 			Name: exit_certificate.FlagPendingClaimMessages,

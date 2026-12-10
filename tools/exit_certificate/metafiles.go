@@ -69,14 +69,22 @@ func copyMetaFiles(opts Options) error {
 	return nil
 }
 
-// copyMetaFile copies src to dst (through dst+".partial", renamed once complete).
-func copyMetaFile(src, dst string) (err error) {
+// checkMetaFile checks that the meta file src exists and is a regular file.
+func checkMetaFile(src string) error {
 	info, err := os.Stat(src)
 	if err != nil {
 		return fmt.Errorf("meta file %s: %w", src, err)
 	}
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("meta file %s is not a regular file", src)
+	}
+	return nil
+}
+
+// copyMetaFile copies src to dst (through dst+".partial", renamed once complete).
+func copyMetaFile(src, dst string) (err error) {
+	if err := checkMetaFile(src); err != nil {
+		return err
 	}
 	in, err := os.Open(src)
 	if err != nil {

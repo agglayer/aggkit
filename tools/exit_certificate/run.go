@@ -43,6 +43,14 @@ func printStartupBanner(cfg *Config) {
 	log.Infof("Command line: %s", shellQuoteArgs(os.Args))
 }
 
+// logDryRunBanner tells, at start, that --dry-run is on (info level: a warning carries a stack trace).
+func logDryRunBanner() {
+	log.Info("╔═══════════════════════════════════════════╗")
+	log.Info("║   DRY RUN: no remote writes               ║")
+	log.Info("╚═══════════════════════════════════════════╝")
+	log.Info("--dry-run: nothing is uploaded to the archive and no certificate is sent to the agglayer")
+}
+
 // shellQuoteArgs joins argv into a single, copy-pasteable command line,
 // single-quoting any argument that contains characters the shell would
 // otherwise interpret (spaces, quotes, globs, …) so argument boundaries are
@@ -77,8 +85,20 @@ func isShellSafeRune(r rune) bool {
 // PENDING_CLAIMS also lists the unclaimed pre-certificate L2→L1 messages).
 const FlagPendingClaimMessages = "pending-claim-messages"
 
+// FlagDryRun is the global CLI flag that turns every remote write off: Step UPLOAD plans the upload without
+// creating any object in the archive nor touching the output dir, and Step SUBMIT fails (ErrDryRun) instead
+// of sending the certificate to the agglayer. Reads (RPC, agglayer queries, archive reads) still happen.
+const FlagDryRun = "dry-run"
+
+// ErrDryRun is returned by a step that, with --dry-run, stopped right before a remote write the steps
+// after it depend on (Step SUBMIT: the certificate was not sent, so wait cannot run).
+var ErrDryRun = errors.New("dry-run")
+
 // applyCLIOverrides applies the CLI flags that override config options, only when they are given.
 func applyCLIOverrides(c *cli.Context, cfg *Config) {
+	if c.Bool(FlagDryRun) {
+		cfg.Options.DryRun = true
+	}
 	if c.IsSet(FlagPendingClaimMessages) {
 		cfg.Options.PendingClaimMessages = c.Bool(FlagPendingClaimMessages)
 	}
@@ -105,6 +125,9 @@ func Run(c *cli.Context) error {
 	applyCLIOverrides(c, cfg)
 
 	printStartupBanner(cfg)
+	if cfg.Options.DryRun {
+		logDryRunBanner()
+	}
 
 	if err := os.MkdirAll(cfg.Options.OutputDir, dirPermissions); err != nil {
 		return fmt.Errorf("create output dir: %w", err)

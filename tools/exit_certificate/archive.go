@@ -230,11 +230,7 @@ func (s *settledRun) checkManifest(m *runarchive.Manifest) error {
 // the certificate loadPreviousRun uses, the settlement record, the exit-tree DB, and the balance state
 // recoveriesStateDir looks for.
 func selectPreviousRunFiles(m *runarchive.Manifest) ([]string, error) {
-	cert := fileFullCertificate
-	if _, ok := m.File(cert); !ok {
-		cert = fileSignedCertificate
-	}
-	required := []string{cert, fileStepWaitResult, fileStepGLiteDB}
+	required := previousRunRequiredFiles(m)
 	for _, f := range required {
 		if _, ok := m.File(f); !ok {
 			return nil, fmt.Errorf("the archived run has no %s: it cannot be the previous run of a delta", f)
@@ -255,6 +251,16 @@ func selectPreviousRunFiles(m *runarchive.Manifest) ([]string, error) {
 	return files, nil
 }
 
+// previousRunRequiredFiles lists the files a run must have to be the previous run of a delta: its
+// certificate (the full one of a delta run, else the signed one), the settlement record and the exit-tree DB.
+func previousRunRequiredFiles(m *runarchive.Manifest) []string {
+	cert := fileFullCertificate
+	if _, ok := m.File(cert); !ok {
+		cert = fileSignedCertificate
+	}
+	return []string{cert, fileStepWaitResult, fileStepGLiteDB}
+}
+
 // runUpload is the `--step upload` entry point: it archives options.outputDir under
 // <options.archiveURI>/<networkID>/<height>, the run of the certificate's height (zero-padded, see
 // runarchive.Location.Run), every file compressed with zstd.
@@ -262,6 +268,9 @@ func selectPreviousRunFiles(m *runarchive.Manifest) ([]string, error) {
 // Info Tree databases are left out. Run every other step on this output dir (pending_claims included)
 // before: the archive is write-once and the prefix is fixed by the certificate height, so files added
 // afterwards are never archived.
+//
+// With options.DryRun (--dry-run) it runs the same checks and then dryRunUpload: nothing is written, neither
+// to the archive nor to the output dir.
 func runUpload(ctx context.Context, cfg *Config, open archiveOpener) error {
 	log.Info("═══════════════════════════════════════════")
 	log.Info(" STEP UPLOAD — Archive the settled run")
@@ -300,6 +309,9 @@ func runUpload(ctx context.Context, cfg *Config, open archiveOpener) error {
 		return err
 	}
 	loc := base.Run(header.NetworkID, header.Height)
+	if cfg.Options.DryRun {
+		return dryRunUpload(ctx, cfg, open, loc, mode, &wait, header)
+	}
 
 	// The meta files join the run here, right before it is archived. Once uploaded (local manifest copy
 	// present) they are not copied again: the archive is write-once and holds the copies it was made with.
@@ -319,25 +331,9 @@ func runUpload(ctx context.Context, cfg *Config, open archiveOpener) error {
 		return err
 	}
 
-	info := map[string]string{
-		"tool":                       "exit_certificate",
-		"toolVersion":                aggkit.Version,
-		"mode":                       mode,
-		"l2NetworkId":                strconv.FormatUint(uint64(cfg.L2NetworkID), decimalBase),
-		"certificateHash":            wait.CertificateHash.Hex(),
-		"height":                     strconv.FormatUint(header.Height, decimalBase),
-		"prevLocalExitRoot":          header.PrevLocalExitRoot.Hex(),
-		manifestInfoNewLocalExitRoot: header.NewLocalExitRoot.Hex(),
-		"createdAt":                  time.Now().UTC().Format(time.RFC3339),
-	}
-	if cfg.Options.DeltaMode {
-		var manifest DeltaManifest
-		if err := loadOptionalJSON(dir, fileDeltaManifest, &manifest); err != nil {
-			return err
-		}
-		if manifest.PreviousRunArchive != "" {
-			info["previousRunArchive"] = manifest.PreviousRunArchive
-		}
+	info, err := uploadManifestInfo(cfg, mode, &wait, header)
+	if err != nil {
+		return err
 	}
 
 	store, closeStore, err := open(ctx, loc.Bucket)
@@ -367,6 +363,33 @@ func runUpload(ctx context.Context, cfg *Config, open archiveOpener) error {
 		loc, res.ManifestSHA256)
 	log.Info("STEP UPLOAD complete")
 	return nil
+}
+
+// uploadManifestInfo builds the info of the archive manifest of the run in options.outputDir.
+func uploadManifestInfo(
+	cfg *Config, mode string, wait *StepWaitResult, header *certificateHeader,
+) (map[string]string, error) {
+	info := map[string]string{
+		"tool":                       "exit_certificate",
+		"toolVersion":                aggkit.Version,
+		"mode":                       mode,
+		"l2NetworkId":                strconv.FormatUint(uint64(cfg.L2NetworkID), decimalBase),
+		"certificateHash":            wait.CertificateHash.Hex(),
+		"height":                     strconv.FormatUint(header.Height, decimalBase),
+		"prevLocalExitRoot":          header.PrevLocalExitRoot.Hex(),
+		manifestInfoNewLocalExitRoot: header.NewLocalExitRoot.Hex(),
+		"createdAt":                  time.Now().UTC().Format(time.RFC3339),
+	}
+	if cfg.Options.DeltaMode {
+		var manifest DeltaManifest
+		if err := loadOptionalJSON(cfg.Options.OutputDir, fileDeltaManifest, &manifest); err != nil {
+			return nil, err
+		}
+		if manifest.PreviousRunArchive != "" {
+			info["previousRunArchive"] = manifest.PreviousRunArchive
+		}
+	}
+	return info, nil
 }
 
 // checkUploadSettled ties the run about to be archived to the certificate step WAIT saw settle, offline. Step

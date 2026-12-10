@@ -139,6 +139,10 @@ type Options struct {
 	// the archive of that run (gs://<bucket>/<prefix>, uploaded by --step upload): the files a delta needs
 	// are then downloaded into ArchiveCacheDir and verified against the archive manifest.
 	PreviousRun string `json:"previousRun"`
+	// DryRun is set by the --dry-run CLI flag (never read from the config file): the steps make no remote
+	// write. Step UPLOAD plans the upload without creating any object nor touching the output dir, and Step
+	// SUBMIT fails with ErrDryRun instead of sending the certificate. Reads still happen.
+	DryRun bool `json:"-"`
 	// PreviousRunArchive / PreviousRunArchiveManifestSHA256 are set at run time when PreviousRun was an
 	// archive URI: the URI and the SHA-256 of its manifest (recorded in the delta manifest).
 	PreviousRunArchive               string `json:"-"`
