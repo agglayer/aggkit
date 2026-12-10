@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"testing"
 
-	dbmigrations "github.com/agglayer/aggkit/db/migrations/testutils"
+	dbmigrations "github.com/agglayer/aggkit/aggkit/db/migrations/testutils"
 	"github.com/russross/meddler"
 	"github.com/stretchr/testify/require"
 )

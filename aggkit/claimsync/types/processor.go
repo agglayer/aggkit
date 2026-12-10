@@ -3,8 +3,8 @@ package types
 import (
 	"context"
 
-	dbtypes "github.com/agglayer/aggkit/db/types"
-	"github.com/agglayer/aggkit/sync"
+	dbtypes "github.com/agglayer/aggkit/aggkit/db/types"
+	"github.com/agglayer/aggkit/aggkit/sync"
 )
 
 type EmbeddedProcessor interface {

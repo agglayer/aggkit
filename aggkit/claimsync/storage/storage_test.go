@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	claimsynctypes "github.com/agglayer/aggkit/claimsync/types"
-	"github.com/agglayer/aggkit/db"
-	logger "github.com/agglayer/aggkit/log"
-	treetypes "github.com/agglayer/aggkit/tree/types"
+	claimsynctypes "github.com/agglayer/aggkit/aggkit/claimsync/types"
+	"github.com/agglayer/aggkit/aggkit/db"
+	logger "github.com/agglayer/aggkit/aggkit/log"
+	treetypes "github.com/agglayer/aggkit/aggkit/tree/types"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 )

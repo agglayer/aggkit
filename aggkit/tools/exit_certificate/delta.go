@@ -11,12 +11,12 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/agglayer/aggkit/agglayer"
-	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
-	bridgetypes "github.com/agglayer/aggkit/bridgesync/types"
-	"github.com/agglayer/aggkit/log"
-	"github.com/agglayer/aggkit/tools/exit_certificate/bridgesyncerlite"
-	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive"
+	"github.com/agglayer/aggkit/aggkit/agglayer"
+	agglayertypes "github.com/agglayer/aggkit/aggkit/agglayer/types"
+	bridgetypes "github.com/agglayer/aggkit/aggkit/bridgesync/types"
+	"github.com/agglayer/aggkit/aggkit/log"
+	"github.com/agglayer/aggkit/aggkit/tools/exit_certificate/bridgesyncerlite"
+	"github.com/agglayer/aggkit/aggkit/tools/exit_certificate/runarchive"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
 )

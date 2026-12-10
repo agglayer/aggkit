@@ -5,9 +5,9 @@ import (
 	"errors"
 	"fmt"
 
-	dbtypes "github.com/agglayer/aggkit/db/types"
-	mdtypes "github.com/agglayer/aggkit/multidownloader/types"
-	aggkittypes "github.com/agglayer/aggkit/types"
+	dbtypes "github.com/agglayer/aggkit/aggkit/db/types"
+	mdtypes "github.com/agglayer/aggkit/aggkit/multidownloader/types"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 	"github.com/jmoiron/sqlx"
 	"github.com/russross/meddler"
 )

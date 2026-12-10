@@ -4,9 +4,9 @@ import (
 	"context"
 	"time"
 
-	"github.com/agglayer/aggkit/bridgetracker/domain"
-	"github.com/agglayer/aggkit/bridgetracker/metrics"
-	aggkitcommon "github.com/agglayer/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/domain"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/metrics"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
 )
 
 // DefaultMetricsSampleInterval is how often the Prometheus gauges are refreshed

@@ -3,7 +3,7 @@
 package mocks
 
 import (
-	types "github.com/agglayer/aggkit/types"
+	types "github.com/agglayer/aggkit/aggkit/types"
 	mock "github.com/stretchr/testify/mock"
 )
 

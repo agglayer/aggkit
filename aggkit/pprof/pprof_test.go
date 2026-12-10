@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agglayer/aggkit/prometheus"
+	"github.com/agglayer/aggkit/aggkit/prometheus"
 	"github.com/stretchr/testify/require"
 )
 

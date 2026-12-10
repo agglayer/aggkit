@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/agglayer/aggkit/bridgetracker/types"
-	aggkitcommon "github.com/agglayer/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
 )
 
 // WaitingGERInjectionSource is the driven port to the Global Exit Root injection state on a

@@ -6,12 +6,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agglayer/aggkit/aggsender/mocks"
-	"github.com/agglayer/aggkit/aggsender/types"
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	ethermantypesmocks "github.com/agglayer/aggkit/etherman/types/mocks"
-	"github.com/agglayer/aggkit/log"
-	aggkitsync "github.com/agglayer/aggkit/sync"
+	"github.com/agglayer/aggkit/aggkit/aggsender/mocks"
+	"github.com/agglayer/aggkit/aggkit/aggsender/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	ethermantypesmocks "github.com/agglayer/aggkit/aggkit/etherman/types/mocks"
+	"github.com/agglayer/aggkit/aggkit/log"
+	aggkitsync "github.com/agglayer/aggkit/aggkit/sync"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )

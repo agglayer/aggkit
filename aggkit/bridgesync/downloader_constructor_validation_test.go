@@ -3,8 +3,8 @@ package bridgesync
 import (
 	"testing"
 
-	bridgesynctypes "github.com/agglayer/aggkit/bridgesync/types"
-	cfgtypes "github.com/agglayer/aggkit/config/types"
+	bridgesynctypes "github.com/agglayer/aggkit/aggkit/bridgesync/types"
+	cfgtypes "github.com/agglayer/aggkit/aggkit/config/types"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 )

@@ -7,9 +7,9 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/agglayer/aggkit/log"
-	exitcertificate "github.com/agglayer/aggkit/tools/exit_certificate"
-	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive"
+	"github.com/agglayer/aggkit/aggkit/log"
+	exitcertificate "github.com/agglayer/aggkit/aggkit/tools/exit_certificate"
+	"github.com/agglayer/aggkit/aggkit/tools/exit_certificate/runarchive"
 )
 
 // inheritPendingBridges gives the run a claimer starts with, when it comes from the archive layout without

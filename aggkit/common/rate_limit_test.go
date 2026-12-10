@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agglayer/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/common"
 	"github.com/stretchr/testify/require"
 )
 

@@ -4,11 +4,11 @@ import (
 	"fmt"
 	"math"
 
-	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
-	"github.com/agglayer/aggkit/bridgesync"
-	claimsynctypes "github.com/agglayer/aggkit/claimsync/types"
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	"github.com/agglayer/aggkit/l1infotreesync"
+	agglayertypes "github.com/agglayer/aggkit/aggkit/agglayer/types"
+	"github.com/agglayer/aggkit/aggkit/bridgesync"
+	claimsynctypes "github.com/agglayer/aggkit/aggkit/claimsync/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/l1infotreesync"
 	"github.com/ethereum/go-ethereum/common"
 )
 

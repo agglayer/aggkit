@@ -3,8 +3,8 @@ package l1infotreesync_test
 import (
 	"time"
 
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	"github.com/agglayer/aggkit/config/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/config/types"
 )
 
 // fastRetryAfterError is the multidownloader RetryAfterError policy for tests on a simulated chain: a step that

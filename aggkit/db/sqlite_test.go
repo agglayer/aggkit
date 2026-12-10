@@ -4,8 +4,8 @@ import (
 	"path"
 	"testing"
 
-	"github.com/agglayer/aggkit/db/types"
-	"github.com/agglayer/aggkit/log"
+	"github.com/agglayer/aggkit/aggkit/db/types"
+	"github.com/agglayer/aggkit/aggkit/log"
 	"github.com/stretchr/testify/require"
 )
 

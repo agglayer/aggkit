@@ -3,8 +3,8 @@ package query
 import (
 	"fmt"
 
-	"github.com/agglayer/aggkit/aggsender/types"
-	aggkitcommon "github.com/agglayer/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/aggsender/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
 	"github.com/ethereum/go-ethereum/common"
 )
 

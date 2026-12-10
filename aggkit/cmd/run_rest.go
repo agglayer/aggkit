@@ -1,9 +1,9 @@
 package main
 
 import (
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	"github.com/agglayer/aggkit/healthcheck"
-	"github.com/agglayer/aggkit/log"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/healthcheck"
+	"github.com/agglayer/aggkit/aggkit/log"
 	"github.com/gin-gonic/gin"
 )
 

@@ -10,9 +10,9 @@ import (
 	"time"
 
 	"github.com/0xPolygon/cdk-contracts-tooling/contracts/aggchain-multisig/aggoraclecommittee"
-	"github.com/agglayer/aggkit/aggoracle/gervalidator"
-	"github.com/agglayer/aggkit/aggoracle/types"
-	"github.com/agglayer/aggkit/log"
+	"github.com/agglayer/aggkit/aggkit/aggoracle/gervalidator"
+	"github.com/agglayer/aggkit/aggkit/aggoracle/types"
+	"github.com/agglayer/aggkit/aggkit/log"
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"

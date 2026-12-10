@@ -7,12 +7,12 @@ import (
 	"os"
 
 	"github.com/0xPolygon/cdk-contracts-tooling/contracts/aggchain-multisig/agglayermanager"
-	bridgesynctypes "github.com/agglayer/aggkit/bridgesync/types"
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	"github.com/agglayer/aggkit/etherman"
-	ethermanconfig "github.com/agglayer/aggkit/etherman/config"
-	ethermanquerier "github.com/agglayer/aggkit/etherman/querier"
-	aggkittypes "github.com/agglayer/aggkit/types"
+	bridgesynctypes "github.com/agglayer/aggkit/aggkit/bridgesync/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/etherman"
+	ethermanconfig "github.com/agglayer/aggkit/aggkit/etherman/config"
+	ethermanquerier "github.com/agglayer/aggkit/aggkit/etherman/querier"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/urfave/cli/v2"
 )

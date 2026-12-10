@@ -3,12 +3,12 @@
 package mocks
 
 import (
-	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
+	agglayertypes "github.com/agglayer/aggkit/aggkit/agglayer/types"
 	common "github.com/ethereum/go-ethereum/common"
 
 	context "context"
 
-	l2gersync "github.com/agglayer/aggkit/l2gersync"
+	l2gersync "github.com/agglayer/aggkit/aggkit/l2gersync"
 
 	mock "github.com/stretchr/testify/mock"
 )

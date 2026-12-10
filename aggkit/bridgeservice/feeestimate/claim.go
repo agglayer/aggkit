@@ -6,8 +6,8 @@ import (
 	"math/big"
 	"time"
 
-	"github.com/agglayer/aggkit/bridgeservice/types"
-	claimsynctypes "github.com/agglayer/aggkit/claimsync/types"
+	"github.com/agglayer/aggkit/aggkit/bridgeservice/types"
+	claimsynctypes "github.com/agglayer/aggkit/aggkit/claimsync/types"
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/jellydator/ttlcache/v3"

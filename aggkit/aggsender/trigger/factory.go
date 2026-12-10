@@ -4,11 +4,11 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/agglayer/aggkit/agglayer"
-	"github.com/agglayer/aggkit/aggsender/config"
-	"github.com/agglayer/aggkit/aggsender/types"
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	aggkittypes "github.com/agglayer/aggkit/types"
+	"github.com/agglayer/aggkit/aggkit/agglayer"
+	"github.com/agglayer/aggkit/aggkit/aggsender/config"
+	"github.com/agglayer/aggkit/aggkit/aggsender/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 )
 
 // NewCertificateSendTrigger creates and returns a new CertificateSendTrigger instance

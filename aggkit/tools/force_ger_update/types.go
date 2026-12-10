@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	aggoracletypes "github.com/agglayer/aggkit/aggoracle/types"
+	aggoracletypes "github.com/agglayer/aggkit/aggkit/aggoracle/types"
 )
 
 // GERUpdateEvent represents an observed UpdateL1InfoTree event on L1: the block in which the GER

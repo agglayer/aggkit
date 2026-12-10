@@ -7,7 +7,7 @@ import (
 	"math/big"
 	"testing"
 
-	tree "github.com/agglayer/aggkit/tree/types"
+	tree "github.com/agglayer/aggkit/aggkit/tree/types"
 	"github.com/ethereum/go-ethereum/common"
 	sqlite "github.com/mattn/go-sqlite3"
 	"github.com/russross/meddler"

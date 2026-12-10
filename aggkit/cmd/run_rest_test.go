@@ -7,10 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	aggsenderrpc "github.com/agglayer/aggkit/aggsender/rpc"
-	aggsendertypes "github.com/agglayer/aggkit/aggsender/types"
-	"github.com/agglayer/aggkit/config"
-	"github.com/agglayer/aggkit/log"
+	aggsenderrpc "github.com/agglayer/aggkit/aggkit/aggsender/rpc"
+	aggsendertypes "github.com/agglayer/aggkit/aggkit/aggsender/types"
+	"github.com/agglayer/aggkit/aggkit/config"
+	"github.com/agglayer/aggkit/aggkit/log"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )

@@ -4,10 +4,10 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/agglayer/aggkit/agglayer"
-	triggertypes "github.com/agglayer/aggkit/aggsender/trigger/types"
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	ethermantypes "github.com/agglayer/aggkit/etherman/types"
+	"github.com/agglayer/aggkit/aggkit/agglayer"
+	triggertypes "github.com/agglayer/aggkit/aggkit/aggsender/trigger/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	ethermantypes "github.com/agglayer/aggkit/aggkit/etherman/types"
 )
 
 const (

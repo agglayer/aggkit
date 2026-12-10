@@ -5,11 +5,11 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/agglayer/aggkit/agglayer"
-	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
-	"github.com/agglayer/aggkit/aggsender/db"
-	"github.com/agglayer/aggkit/aggsender/types"
-	aggkitdb "github.com/agglayer/aggkit/db"
+	"github.com/agglayer/aggkit/aggkit/agglayer"
+	agglayertypes "github.com/agglayer/aggkit/aggkit/agglayer/types"
+	"github.com/agglayer/aggkit/aggkit/aggsender/db"
+	"github.com/agglayer/aggkit/aggkit/aggsender/types"
+	aggkitdb "github.com/agglayer/aggkit/aggkit/db"
 )
 
 const (

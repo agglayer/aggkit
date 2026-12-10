@@ -6,11 +6,11 @@ import (
 	"math/big"
 	"strings"
 
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	ethermanconfig "github.com/agglayer/aggkit/etherman/config"
-	"github.com/agglayer/aggkit/log"
-	"github.com/agglayer/aggkit/opnode"
-	aggkittypes "github.com/agglayer/aggkit/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	ethermanconfig "github.com/agglayer/aggkit/aggkit/etherman/config"
+	"github.com/agglayer/aggkit/aggkit/log"
+	"github.com/agglayer/aggkit/aggkit/opnode"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/rpc"
 )

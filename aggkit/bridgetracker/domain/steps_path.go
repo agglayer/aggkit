@@ -3,7 +3,7 @@ package domain
 import (
 	"time"
 
-	"github.com/agglayer/aggkit/bridgetracker/types"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/types"
 )
 
 // PendingPath materializes the expected path of a freshly resolved bridge: every step of the

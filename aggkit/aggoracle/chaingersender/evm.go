@@ -7,9 +7,9 @@ import (
 
 	"github.com/0xPolygon/cdk-contracts-tooling/contracts/aggchain-multisig/agglayergerl2"
 	"github.com/0xPolygon/zkevm-ethtx-manager/ethtxmanager"
-	"github.com/agglayer/aggkit/aggoracle/types"
-	cfgtypes "github.com/agglayer/aggkit/config/types"
-	"github.com/agglayer/aggkit/log"
+	"github.com/agglayer/aggkit/aggkit/aggoracle/types"
+	cfgtypes "github.com/agglayer/aggkit/aggkit/config/types"
+	"github.com/agglayer/aggkit/aggkit/log"
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"

@@ -4,8 +4,8 @@ import (
 	"math/big"
 	"testing"
 
-	"github.com/agglayer/aggkit/aggsender/converters"
-	claimsynctypes "github.com/agglayer/aggkit/claimsync/types"
+	"github.com/agglayer/aggkit/aggkit/aggsender/converters"
+	claimsynctypes "github.com/agglayer/aggkit/aggkit/claimsync/types"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 )

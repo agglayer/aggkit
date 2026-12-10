@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/agglayer/aggkit/tools/ger_validator_signer/config"
+	"github.com/agglayer/aggkit/ger_validator_signer/config"
 	"github.com/agglayer/go_signer/signer/mocks"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"

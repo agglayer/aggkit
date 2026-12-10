@@ -36,7 +36,7 @@ const docTemplate = `{
                     "200": {
                         "description": "Health status, version and sync status information",
                         "schema": {
-                            "$ref": "#/definitions/github_com_agglayer_aggkit_bridgeservice_types.HealthCheckResponse"
+                            "$ref": "#/definitions/github_com_agglayer_aggkit_aggkit_bridgeservice_types.HealthCheckResponse"
                         }
                     }
                 }
@@ -632,7 +632,7 @@ const docTemplate = `{
                     "200": {
                         "description": "Health status, version and sync status information",
                         "schema": {
-                            "$ref": "#/definitions/github_com_agglayer_aggkit_bridgeservice_types.HealthCheckResponse"
+                            "$ref": "#/definitions/github_com_agglayer_aggkit_aggkit_bridgeservice_types.HealthCheckResponse"
                         }
                     }
                 }
@@ -1502,7 +1502,7 @@ const docTemplate = `{
                 "GasToken"
             ]
         },
-        "github_com_agglayer_aggkit_bridgeservice_types.HealthCheckResponse": {
+        "github_com_agglayer_aggkit_aggkit_bridgeservice_types.HealthCheckResponse": {
             "description": "Contains basic health‐check information for the bridge service",
             "type": "object",
             "properties": {

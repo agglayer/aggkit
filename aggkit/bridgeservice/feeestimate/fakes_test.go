@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	claimsynctypes "github.com/agglayer/aggkit/claimsync/types"
+	claimsynctypes "github.com/agglayer/aggkit/aggkit/claimsync/types"
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 	ethtypes "github.com/ethereum/go-ethereum/core/types"

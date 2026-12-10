@@ -7,7 +7,7 @@ import (
 	"math/big"
 	"time"
 
-	"github.com/agglayer/aggkit/bridgeservice/client"
+	"github.com/agglayer/aggkit/aggkit/bridgeservice/client"
 )
 
 func ExampleNew() {

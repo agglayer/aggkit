@@ -6,12 +6,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agglayer/aggkit/aggsender/mocks"
-	"github.com/agglayer/aggkit/bridgesync"
-	claimsynctypes "github.com/agglayer/aggkit/claimsync/types"
-	claimsynctypesmocks "github.com/agglayer/aggkit/claimsync/types/mocks"
-	"github.com/agglayer/aggkit/log"
-	treetypes "github.com/agglayer/aggkit/tree/types"
+	"github.com/agglayer/aggkit/aggkit/aggsender/mocks"
+	"github.com/agglayer/aggkit/aggkit/bridgesync"
+	claimsynctypes "github.com/agglayer/aggkit/aggkit/claimsync/types"
+	claimsynctypesmocks "github.com/agglayer/aggkit/aggkit/claimsync/types/mocks"
+	"github.com/agglayer/aggkit/aggkit/log"
+	treetypes "github.com/agglayer/aggkit/aggkit/tree/types"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 )

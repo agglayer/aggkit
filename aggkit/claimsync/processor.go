@@ -7,11 +7,11 @@ import (
 	"fmt"
 	"time"
 
-	claimsynctypes "github.com/agglayer/aggkit/claimsync/types"
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	"github.com/agglayer/aggkit/db/compatibility"
-	dbtypes "github.com/agglayer/aggkit/db/types"
-	"github.com/agglayer/aggkit/sync"
+	claimsynctypes "github.com/agglayer/aggkit/aggkit/claimsync/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/db/compatibility"
+	dbtypes "github.com/agglayer/aggkit/aggkit/db/types"
+	"github.com/agglayer/aggkit/aggkit/sync"
 )
 
 type processor struct {

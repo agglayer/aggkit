@@ -3,8 +3,8 @@ package types
 import (
 	"fmt"
 
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	aggkittypes "github.com/agglayer/aggkit/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 )
 
 type ReorgData struct {

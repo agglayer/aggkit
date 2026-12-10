@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"sync"
 
-	"github.com/agglayer/aggkit/log"
+	"github.com/agglayer/aggkit/aggkit/log"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )

@@ -6,10 +6,10 @@ import (
 	"strings"
 	"time"
 
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	"github.com/agglayer/aggkit/db/migrations"
-	"github.com/agglayer/aggkit/db/types"
-	"github.com/agglayer/aggkit/log"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/db/migrations"
+	"github.com/agglayer/aggkit/aggkit/db/types"
+	"github.com/agglayer/aggkit/aggkit/log"
 	_ "github.com/mattn/go-sqlite3"
 	migrate "github.com/rubenv/sql-migrate"
 )

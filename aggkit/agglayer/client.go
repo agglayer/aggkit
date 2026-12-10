@@ -3,9 +3,9 @@ package agglayer
 import (
 	"context"
 
-	"github.com/agglayer/aggkit/agglayer/grpc"
-	"github.com/agglayer/aggkit/agglayer/types"
-	aggkitcommon "github.com/agglayer/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/agglayer/grpc"
+	"github.com/agglayer/aggkit/aggkit/agglayer/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
 	"github.com/ethereum/go-ethereum/common"
 )
 

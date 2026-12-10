@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agglayer/aggkit/bridgeservicefinder/mocks"
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	"github.com/agglayer/aggkit/config/types"
-	"github.com/agglayer/aggkit/log"
-	aggkittypes "github.com/agglayer/aggkit/types"
+	"github.com/agglayer/aggkit/aggkit/bridgeservicefinder/mocks"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/config/types"
+	"github.com/agglayer/aggkit/aggkit/log"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )

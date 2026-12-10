@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/agglayer/aggkit/log"
+	"github.com/agglayer/aggkit/aggkit/log"
 	"github.com/ethereum/go-ethereum/common"
 )
 

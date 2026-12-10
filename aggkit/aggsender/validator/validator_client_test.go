@@ -7,12 +7,12 @@ import (
 	"testing"
 
 	typesv1 "buf.build/gen/go/agglayer/interop/protocolbuffers/go/agglayer/interop/types/v1"
-	agglayergrpc "github.com/agglayer/aggkit/agglayer/grpc"
-	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
-	"github.com/agglayer/aggkit/aggsender/mocks"
-	v1 "github.com/agglayer/aggkit/aggsender/validator/proto/v1"
-	bridgetypes "github.com/agglayer/aggkit/bridgesync/types"
-	aggkitcommon "github.com/agglayer/aggkit/common"
+	agglayergrpc "github.com/agglayer/aggkit/aggkit/agglayer/grpc"
+	agglayertypes "github.com/agglayer/aggkit/aggkit/agglayer/types"
+	"github.com/agglayer/aggkit/aggkit/aggsender/mocks"
+	v1 "github.com/agglayer/aggkit/aggkit/aggsender/validator/proto/v1"
+	bridgetypes "github.com/agglayer/aggkit/aggkit/bridgesync/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 )

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	bridgeservicetypes "github.com/agglayer/aggkit/bridgeservice/types"
+	bridgeservicetypes "github.com/agglayer/aggkit/aggkit/bridgeservice/types"
 	"github.com/stretchr/testify/require"
 )
 

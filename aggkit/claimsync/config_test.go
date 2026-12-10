@@ -3,8 +3,8 @@ package claimsync
 import (
 	"testing"
 
-	configtypes "github.com/agglayer/aggkit/config/types"
-	aggkittypes "github.com/agglayer/aggkit/types"
+	configtypes "github.com/agglayer/aggkit/aggkit/config/types"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 	"github.com/stretchr/testify/require"
 )
 

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive"
+	"github.com/agglayer/aggkit/aggkit/tools/exit_certificate/runarchive"
 	"github.com/stretchr/testify/require"
 )
 

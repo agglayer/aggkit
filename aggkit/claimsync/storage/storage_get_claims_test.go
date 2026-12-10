@@ -6,7 +6,7 @@ import (
 	"math/big"
 	"testing"
 
-	claimsynctypes "github.com/agglayer/aggkit/claimsync/types"
+	claimsynctypes "github.com/agglayer/aggkit/aggkit/claimsync/types"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 )

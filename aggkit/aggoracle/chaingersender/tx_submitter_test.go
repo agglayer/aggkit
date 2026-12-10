@@ -7,8 +7,8 @@ import (
 	"time"
 
 	ethtxtypes "github.com/0xPolygon/zkevm-ethtx-manager/types"
-	"github.com/agglayer/aggkit/aggoracle/mocks"
-	"github.com/agglayer/aggkit/log"
+	"github.com/agglayer/aggkit/aggkit/aggoracle/mocks"
+	"github.com/agglayer/aggkit/aggkit/log"
 	"github.com/ethereum/go-ethereum/common"
 	gethtypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/stretchr/testify/mock"

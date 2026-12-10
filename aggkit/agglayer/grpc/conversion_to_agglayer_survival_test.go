@@ -8,8 +8,8 @@ import (
 
 	v1nodetypes "buf.build/gen/go/agglayer/agglayer/protocolbuffers/go/agglayer/node/types/v1"
 	v1types "buf.build/gen/go/agglayer/interop/protocolbuffers/go/agglayer/interop/types/v1"
-	agglayergrpc "github.com/agglayer/aggkit/agglayer/grpc"
-	validatorv1 "github.com/agglayer/aggkit/aggsender/validator/proto/v1"
+	agglayergrpc "github.com/agglayer/aggkit/aggkit/agglayer/grpc"
+	validatorv1 "github.com/agglayer/aggkit/aggkit/aggsender/validator/proto/v1"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"

@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/agglayer/aggkit/db/types"
+	"github.com/agglayer/aggkit/aggkit/db/types"
 	"github.com/russross/meddler"
 )
 

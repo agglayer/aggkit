@@ -3,12 +3,12 @@ package validator
 import (
 	"fmt"
 
-	"github.com/agglayer/aggkit/agglayer"
-	aggsendertypes "github.com/agglayer/aggkit/aggsender/types"
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	"github.com/agglayer/aggkit/config/types"
-	aggkitgrpc "github.com/agglayer/aggkit/grpc"
-	aggkittypes "github.com/agglayer/aggkit/types"
+	"github.com/agglayer/aggkit/aggkit/agglayer"
+	aggsendertypes "github.com/agglayer/aggkit/aggkit/aggsender/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/config/types"
+	aggkitgrpc "github.com/agglayer/aggkit/aggkit/grpc"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 	signertypes "github.com/agglayer/go_signer/signer/types"
 	ethCommon "github.com/ethereum/go-ethereum/common"
 )

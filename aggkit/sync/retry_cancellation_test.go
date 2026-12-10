@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	compmocks "github.com/agglayer/aggkit/db/compatibility/mocks"
-	"github.com/agglayer/aggkit/reorgdetector"
+	compmocks "github.com/agglayer/aggkit/aggkit/db/compatibility/mocks"
+	"github.com/agglayer/aggkit/aggkit/reorgdetector"
 	"github.com/stretchr/testify/require"
 )
 

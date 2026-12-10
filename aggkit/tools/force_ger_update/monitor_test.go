@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	configtypes "github.com/agglayer/aggkit/config/types"
-	aggkittypes "github.com/agglayer/aggkit/types"
-	"github.com/agglayer/aggkit/types/mocks"
+	configtypes "github.com/agglayer/aggkit/aggkit/config/types"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
+	"github.com/agglayer/aggkit/aggkit/types/mocks"
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"

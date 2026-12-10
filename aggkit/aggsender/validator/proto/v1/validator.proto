@@ -1,6 +1,6 @@
 syntax = "proto3";
 
-option go_package = "github.com/agglayer/aggkit/aggsender/validator/proto/v1";
+option go_package = "github.com/agglayer/aggkit/aggkit/aggsender/validator/proto/v1";
 package aggkit.aggsender.validator.v1;
 
 import "agglayer/node/types/v1/certificate.proto";

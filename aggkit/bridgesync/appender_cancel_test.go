@@ -6,9 +6,9 @@ import (
 	"time"
 
 	"github.com/0xPolygon/cdk-contracts-tooling/contracts/aggchain-multisig/agglayerbridge"
-	"github.com/agglayer/aggkit/log"
-	"github.com/agglayer/aggkit/sync"
-	"github.com/agglayer/aggkit/types/mocks"
+	"github.com/agglayer/aggkit/aggkit/log"
+	"github.com/agglayer/aggkit/aggkit/sync"
+	"github.com/agglayer/aggkit/aggkit/types/mocks"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )

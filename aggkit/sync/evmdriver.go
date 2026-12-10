@@ -7,11 +7,11 @@ import (
 	"sync"
 	"time"
 
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	"github.com/agglayer/aggkit/db/compatibility"
-	"github.com/agglayer/aggkit/log"
-	"github.com/agglayer/aggkit/reorgdetector"
-	aggkittypes "github.com/agglayer/aggkit/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/db/compatibility"
+	"github.com/agglayer/aggkit/aggkit/log"
+	"github.com/agglayer/aggkit/aggkit/reorgdetector"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 	"github.com/ethereum/go-ethereum/common"
 )
 

@@ -5,12 +5,12 @@ import (
 	"slices"
 	"time"
 
-	"github.com/agglayer/aggkit/agglayer"
-	"github.com/agglayer/aggkit/bridgetracker/api"
-	"github.com/agglayer/aggkit/bridgetracker/finality"
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	"github.com/agglayer/aggkit/config/types"
-	aggkittypes "github.com/agglayer/aggkit/types"
+	"github.com/agglayer/aggkit/aggkit/agglayer"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/api"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/finality"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/config/types"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 	"github.com/ethereum/go-ethereum/common"
 )
 

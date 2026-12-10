@@ -11,8 +11,8 @@ import (
 
 	"github.com/0xPolygon/zkevm-ethtx-manager/ethtxmanager"
 	"github.com/0xPolygon/zkevm-ethtx-manager/types"
-	"github.com/agglayer/aggkit/aggoracle/mocks"
-	"github.com/agglayer/aggkit/log"
+	"github.com/agglayer/aggkit/aggkit/aggoracle/mocks"
+	"github.com/agglayer/aggkit/aggkit/log"
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/mock"

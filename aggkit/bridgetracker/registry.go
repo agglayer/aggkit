@@ -5,8 +5,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/agglayer/aggkit/bridgetracker/domain"
-	"github.com/agglayer/aggkit/bridgetracker/types"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/domain"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/types"
 )
 
 // bridgeEntry is the registry record of a supervised bridge

@@ -10,11 +10,11 @@ import (
 	v1nodetypes "buf.build/gen/go/agglayer/agglayer/protocolbuffers/go/agglayer/node/types/v1"
 	v1 "buf.build/gen/go/agglayer/agglayer/protocolbuffers/go/agglayer/node/v1"
 	v1types "buf.build/gen/go/agglayer/interop/protocolbuffers/go/agglayer/interop/types/v1"
-	"github.com/agglayer/aggkit/agglayer/types"
-	"github.com/agglayer/aggkit/bridgesync"
-	bridgetypes "github.com/agglayer/aggkit/bridgesync/types"
-	aggkitgrpc "github.com/agglayer/aggkit/grpc"
-	treetypes "github.com/agglayer/aggkit/tree/types"
+	"github.com/agglayer/aggkit/aggkit/agglayer/types"
+	"github.com/agglayer/aggkit/aggkit/bridgesync"
+	bridgetypes "github.com/agglayer/aggkit/aggkit/bridgesync/types"
+	aggkitgrpc "github.com/agglayer/aggkit/aggkit/grpc"
+	treetypes "github.com/agglayer/aggkit/aggkit/tree/types"
 	"github.com/ethereum/go-ethereum/common"
 )
 

@@ -4,9 +4,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agglayer/aggkit/common"
-	"github.com/agglayer/aggkit/config/types"
-	aggkitgrpc "github.com/agglayer/aggkit/grpc"
+	"github.com/agglayer/aggkit/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/config/types"
+	aggkitgrpc "github.com/agglayer/aggkit/aggkit/grpc"
 	"github.com/stretchr/testify/require"
 )
 

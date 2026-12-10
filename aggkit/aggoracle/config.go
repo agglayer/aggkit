@@ -6,9 +6,9 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/agglayer/aggkit/aggoracle/chaingersender"
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	"github.com/agglayer/aggkit/config/types"
+	"github.com/agglayer/aggkit/aggkit/aggoracle/chaingersender"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/config/types"
 	"github.com/ethereum/go-ethereum/common"
 )
 

@@ -7,12 +7,12 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/agglayer/aggkit/db"
-	"github.com/agglayer/aggkit/db/compatibility"
-	dbtypes "github.com/agglayer/aggkit/db/types"
-	"github.com/agglayer/aggkit/l2gersync/migrations"
-	"github.com/agglayer/aggkit/log"
-	"github.com/agglayer/aggkit/sync"
+	"github.com/agglayer/aggkit/aggkit/db"
+	"github.com/agglayer/aggkit/aggkit/db/compatibility"
+	dbtypes "github.com/agglayer/aggkit/aggkit/db/types"
+	"github.com/agglayer/aggkit/aggkit/l2gersync/migrations"
+	"github.com/agglayer/aggkit/aggkit/log"
+	"github.com/agglayer/aggkit/aggkit/sync"
 	ethcommon "github.com/ethereum/go-ethereum/common"
 	"github.com/russross/meddler"
 )

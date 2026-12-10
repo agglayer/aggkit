@@ -8,10 +8,10 @@ import (
 	"math/big"
 	"strconv"
 
-	bridgetypes "github.com/agglayer/aggkit/bridgeservice/types"
-	"github.com/agglayer/aggkit/bridgesync"
-	claimsynctypes "github.com/agglayer/aggkit/claimsync/types"
-	"github.com/agglayer/aggkit/l1infotreesync"
+	bridgetypes "github.com/agglayer/aggkit/aggkit/bridgeservice/types"
+	"github.com/agglayer/aggkit/aggkit/bridgesync"
+	claimsynctypes "github.com/agglayer/aggkit/aggkit/claimsync/types"
+	"github.com/agglayer/aggkit/aggkit/l1infotreesync"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/gin-gonic/gin"
 )

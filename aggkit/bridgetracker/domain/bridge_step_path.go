@@ -3,7 +3,7 @@ package domain
 import (
 	"time"
 
-	"github.com/agglayer/aggkit/bridgetracker/types"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/types"
 )
 
 // BridgeStepPath is the domain-internal representation of one step of the expected path of a

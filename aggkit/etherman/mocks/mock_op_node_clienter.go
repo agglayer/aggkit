@@ -3,7 +3,7 @@
 package mocks
 
 import (
-	opnode "github.com/agglayer/aggkit/opnode"
+	opnode "github.com/agglayer/aggkit/aggkit/opnode"
 	mock "github.com/stretchr/testify/mock"
 )
 

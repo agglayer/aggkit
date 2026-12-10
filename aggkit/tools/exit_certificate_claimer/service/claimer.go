@@ -6,13 +6,13 @@ import (
 	"fmt"
 	"math/big"
 
-	"github.com/agglayer/aggkit/bridgesync"
-	"github.com/agglayer/aggkit/l1infotreesync"
-	"github.com/agglayer/aggkit/log"
-	exitcertificate "github.com/agglayer/aggkit/tools/exit_certificate"
-	"github.com/agglayer/aggkit/tools/exit_certificate/bridgesyncerlite"
-	"github.com/agglayer/aggkit/tree"
-	treetypes "github.com/agglayer/aggkit/tree/types"
+	"github.com/agglayer/aggkit/aggkit/bridgesync"
+	"github.com/agglayer/aggkit/aggkit/l1infotreesync"
+	"github.com/agglayer/aggkit/aggkit/log"
+	exitcertificate "github.com/agglayer/aggkit/aggkit/tools/exit_certificate"
+	"github.com/agglayer/aggkit/aggkit/tools/exit_certificate/bridgesyncerlite"
+	"github.com/agglayer/aggkit/aggkit/tree"
+	treetypes "github.com/agglayer/aggkit/aggkit/tree/types"
 	"github.com/ethereum/go-ethereum/common"
 )
 

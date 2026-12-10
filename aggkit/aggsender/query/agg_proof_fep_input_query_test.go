@@ -4,8 +4,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/agglayer/aggkit/aggsender/mocks"
-	"github.com/agglayer/aggkit/aggsender/types"
+	"github.com/agglayer/aggkit/aggkit/aggsender/mocks"
+	"github.com/agglayer/aggkit/aggkit/aggsender/types"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"

@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	ethermanconfig "github.com/agglayer/aggkit/etherman/config"
-	"github.com/agglayer/aggkit/log"
-	aggkittypes "github.com/agglayer/aggkit/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	ethermanconfig "github.com/agglayer/aggkit/aggkit/etherman/config"
+	"github.com/agglayer/aggkit/aggkit/log"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 )

@@ -575,7 +575,7 @@ const docTemplatebridgetracker = `{
                     ]
                 },
                 "expected_duration": {
-                    "$ref": "#/definitions/github_com_agglayer_aggkit_bridgetracker_types.Duration"
+                    "$ref": "#/definitions/github_com_agglayer_aggkit_aggkit_bridgetracker_types.Duration"
                 },
                 "result": {
                     "description": "Result is the data the step has produced so far; its shape depends on Step:\n*types.GERUpdateResult (StepWaitingGERUpdate), *types.InjectedGERResult\n(StepWaitingGERInjection), *types.LERUpdateResult (StepWaitingLERUpdate),\n*types.PendingInclusionResult (StepPendingInclusion), *types.CertificateData\n(StepCertificatePending), *types.L1SettledGERResult or, while its own backwards search is\nstill in progress, *types.SettlementSearchProgress (StepWaitL1SettledGER),\n*types.L1InfoLeafAvailableResult (StepWaitingL1InfoLeafAvailable) or *types.ClaimResult\n(StepClaimed). nil until\nthe step produces one, and for steps that never do. Most steps only set this once Done,\nbut StepCertificatePending (Status still InProgress) may already carry the certificate's\ncurrent, not yet settled, status — see domain.ErrCertificateNotSettled"
@@ -659,7 +659,7 @@ const docTemplatebridgetracker = `{
                 }
             }
         },
-        "github_com_agglayer_aggkit_bridgetracker_types.Duration": {
+        "github_com_agglayer_aggkit_aggkit_bridgetracker_types.Duration": {
             "type": "object",
             "properties": {
                 "time.Duration": {

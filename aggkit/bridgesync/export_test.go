@@ -4,9 +4,9 @@ import (
 	"path"
 	"testing"
 
-	"github.com/agglayer/aggkit/bridgesync/migrations"
-	mocksbridgesync "github.com/agglayer/aggkit/bridgesync/mocks"
-	"github.com/agglayer/aggkit/log"
+	"github.com/agglayer/aggkit/aggkit/bridgesync/migrations"
+	mocksbridgesync "github.com/agglayer/aggkit/aggkit/bridgesync/mocks"
+	"github.com/agglayer/aggkit/aggkit/log"
 	"github.com/russross/meddler"
 	"github.com/stretchr/testify/require"
 )

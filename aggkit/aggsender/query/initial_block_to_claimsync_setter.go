@@ -5,13 +5,13 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/agglayer/aggkit/agglayer"
-	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
-	"github.com/agglayer/aggkit/aggsender/types"
-	claimsynctypes "github.com/agglayer/aggkit/claimsync/types"
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	commontypes "github.com/agglayer/aggkit/common/types"
-	configtypes "github.com/agglayer/aggkit/config/types"
+	"github.com/agglayer/aggkit/aggkit/agglayer"
+	agglayertypes "github.com/agglayer/aggkit/aggkit/agglayer/types"
+	"github.com/agglayer/aggkit/aggkit/aggsender/types"
+	claimsynctypes "github.com/agglayer/aggkit/aggkit/claimsync/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	commontypes "github.com/agglayer/aggkit/aggkit/common/types"
+	configtypes "github.com/agglayer/aggkit/aggkit/config/types"
 )
 
 type SetInitialBlockToClaimSyncer struct {

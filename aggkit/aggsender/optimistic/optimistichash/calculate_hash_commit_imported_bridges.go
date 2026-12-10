@@ -3,9 +3,9 @@ package optimistichash
 import (
 	"math/big"
 
-	"github.com/agglayer/aggkit/aggsender/converters"
-	claimsynctypes "github.com/agglayer/aggkit/claimsync/types"
-	aggkitcommon "github.com/agglayer/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/aggsender/converters"
+	claimsynctypes "github.com/agglayer/aggkit/aggkit/claimsync/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
 )

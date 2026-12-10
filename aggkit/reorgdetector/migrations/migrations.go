@@ -3,8 +3,8 @@ package migrations
 import (
 	_ "embed"
 
-	"github.com/agglayer/aggkit/db"
-	"github.com/agglayer/aggkit/db/types"
+	"github.com/agglayer/aggkit/aggkit/db"
+	"github.com/agglayer/aggkit/aggkit/db/types"
 )
 
 //go:embed reorgdetector0001.sql

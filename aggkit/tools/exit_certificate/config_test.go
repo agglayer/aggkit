@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	aggkittypes "github.com/agglayer/aggkit/types"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 	signertypes "github.com/agglayer/go_signer/signer/types"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"

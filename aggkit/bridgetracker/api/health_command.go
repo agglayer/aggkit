@@ -4,8 +4,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/agglayer/aggkit/bridgeservicefinder"
-	"github.com/agglayer/aggkit/bridgetracker/types"
+	"github.com/agglayer/aggkit/aggkit/bridgeservicefinder"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/types"
 	"github.com/gin-gonic/gin"
 )
 

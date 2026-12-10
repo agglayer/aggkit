@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"strings"
 
-	aggkitcommon "github.com/agglayer/aggkit/common"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/gin-gonic/gin"
 )

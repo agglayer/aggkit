@@ -5,7 +5,7 @@ import (
 	"fmt"
 
 	"github.com/0xPolygon/cdk-rpc/rpc"
-	aggkitcommon "github.com/agglayer/aggkit/common"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
 	"github.com/ethereum/go-ethereum/common"
 )
 

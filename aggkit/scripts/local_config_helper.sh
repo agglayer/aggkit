@@ -12,7 +12,7 @@ export LOCAL_GER_VALIDATORS=${LOCAL_GER_VALIDATORS:=1}
 # The validator number N listens locally on GER_VALIDATOR_LOCAL_BASE_PORT + N
 export GER_VALIDATOR_LOCAL_BASE_PORT=${GER_VALIDATOR_LOCAL_BASE_PORT:=18080}
 export GER_VALIDATOR_TEMPLATE_FILE=test/config/ger-validator-signer.toml.template
-# Debug image of the GER validator (make build-docker-debug-ger_validator_signer): dlv listens on DEBUG_BASE_PORT + N
+# Debug image of the GER validator (make -C ../ger_validator_signer build-docker-debug): dlv listens on DEBUG_BASE_PORT + N
 export GER_VALIDATOR_DEBUG_IMAGE=${GER_VALIDATOR_DEBUG_IMAGE:=ger_validator_signer:local-debug}
 export GER_VALIDATOR_DEBUG_BASE_PORT=${GER_VALIDATOR_DEBUG_BASE_PORT:=40000}
 # Components of the local aggkit: the ones of aggkit-001 in kurtosis (aggsender, aggoracle) plus the bridge service
@@ -578,7 +578,7 @@ function print_ger_validators_instructions() {
         echo "  validator that fails or is stopped in the debugger. To make it required, deploy the enclave with"
         echo "  agg_oracle_committee_threshold = agg_oracle_committee_total_validators"
     fi
-    echo "  Run the local GER validator with the debug image (make build-docker-debug-ger_validator_signer): dlv listens"
+    echo "  Run the local GER validator with the debug image (make -C ../ger_validator_signer build-docker-debug): dlv listens"
     echo "  on 40000 + N, attach to it with the launch.json entry below (host network: the L1 is on localhost)"
     for _INDEX in ${LOCAL_GER_VALIDATORS//,/ }; do
         [[ " $GER_VALIDATORS_LOCAL_CONFIGS" == *" $_INDEX:"* ]] || continue
@@ -591,7 +591,7 @@ function print_ger_validators_instructions() {
     echo "  or without docker, from a terminal (or with the \"Debug ger_validator_signer\" entry of launch.json):"
     for _INDEX in ${LOCAL_GER_VALIDATORS//,/ }; do
         [[ " $GER_VALIDATORS_LOCAL_CONFIGS" == *" $_INDEX:"* ]] || continue
-        echo "    (cd tools/ger_validator_signer && go run ./cmd run --cfg $(realpath $DEST/ger_validator_$_INDEX/config.toml))"
+        echo "    (cd ../ger_validator_signer && go run ./cmd run --cfg $(realpath $DEST/ger_validator_$_INDEX/config.toml))"
     done
     echo " "
 }
@@ -610,7 +610,7 @@ function print_ger_validators_launch_json() {
                 "host": "127.0.0.1",
                 "port": $((GER_VALIDATOR_DEBUG_BASE_PORT + _INDEX)),
                 "substitutePath": [
-                    { "from": "\${workspaceFolder}/tools/ger_validator_signer", "to": "/app" },
+                    { "from": "\${workspaceFolder}/../ger_validator_signer", "to": "/app" },
                 ]
             },
             {
@@ -618,8 +618,8 @@ function print_ger_validators_launch_json() {
                 "type": "go",
                 "request": "launch",
                 "mode": "auto",
-                "program": "\${workspaceFolder}/tools/ger_validator_signer/cmd",
-                "cwd": "\${workspaceFolder}/tools/ger_validator_signer",
+                "program": "\${workspaceFolder}/../ger_validator_signer/cmd",
+                "cwd": "\${workspaceFolder}/../ger_validator_signer",
                 "args":[
                     "run",
                     "--cfg", "$(realpath $DEST/ger_validator_$_INDEX/config.toml)",

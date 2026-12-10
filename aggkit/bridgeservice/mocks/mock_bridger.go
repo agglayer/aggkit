@@ -7,8 +7,8 @@ import (
 
 	context "context"
 
-	bridgesync "github.com/agglayer/aggkit/bridgesync"
-	types "github.com/agglayer/aggkit/tree/types"
+	bridgesync "github.com/agglayer/aggkit/aggkit/bridgesync"
+	types "github.com/agglayer/aggkit/aggkit/tree/types"
 	common "github.com/ethereum/go-ethereum/common"
 	mock "github.com/stretchr/testify/mock"
 )

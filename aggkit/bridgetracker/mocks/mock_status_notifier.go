@@ -3,7 +3,7 @@
 package mocks
 
 import (
-	domain "github.com/agglayer/aggkit/bridgetracker/domain"
+	domain "github.com/agglayer/aggkit/aggkit/bridgetracker/domain"
 	mock "github.com/stretchr/testify/mock"
 )
 

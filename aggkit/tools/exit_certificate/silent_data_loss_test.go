@@ -14,7 +14,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	aggkittypes "github.com/agglayer/aggkit/types"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 )

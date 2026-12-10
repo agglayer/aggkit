@@ -7,7 +7,7 @@ import (
 
 	common "github.com/ethereum/go-ethereum/common"
 
-	l1 "github.com/agglayer/aggkit/tools/ger_validator_signer/l1"
+	l1 "github.com/agglayer/aggkit/ger_validator_signer/l1"
 
 	mock "github.com/stretchr/testify/mock"
 )

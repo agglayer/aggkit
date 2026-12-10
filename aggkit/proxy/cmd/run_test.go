@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	ethermanconfig "github.com/agglayer/aggkit/etherman/config"
+	ethermanconfig "github.com/agglayer/aggkit/aggkit/etherman/config"
 	"github.com/stretchr/testify/require"
 )
 

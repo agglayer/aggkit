@@ -9,12 +9,12 @@ import (
 	"time"
 
 	"github.com/0xPolygon/cdk-contracts-tooling/contracts/aggchain-multisig/agglayerbridge"
-	cfgtypes "github.com/agglayer/aggkit/config/types"
-	"github.com/agglayer/aggkit/log"
-	"github.com/agglayer/aggkit/multidownloader/sync/mdrsynctest"
-	mdrtypes "github.com/agglayer/aggkit/multidownloader/types"
-	aggkittypes "github.com/agglayer/aggkit/types"
-	mocksethclient "github.com/agglayer/aggkit/types/mocks"
+	cfgtypes "github.com/agglayer/aggkit/aggkit/config/types"
+	"github.com/agglayer/aggkit/aggkit/log"
+	"github.com/agglayer/aggkit/aggkit/multidownloader/sync/mdrsynctest"
+	mdrtypes "github.com/agglayer/aggkit/aggkit/multidownloader/types"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
+	mocksethclient "github.com/agglayer/aggkit/aggkit/types/mocks"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 )

@@ -6,7 +6,7 @@ import (
 	"sync"
 	"testing"
 
-	aggkitcommon "github.com/agglayer/aggkit/common"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
 	"github.com/stretchr/testify/require"
 )
 

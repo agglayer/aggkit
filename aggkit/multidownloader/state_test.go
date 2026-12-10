@@ -3,9 +3,9 @@ package multidownloader
 import (
 	"testing"
 
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	mdrtypes "github.com/agglayer/aggkit/multidownloader/types"
-	aggkittypes "github.com/agglayer/aggkit/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	mdrtypes "github.com/agglayer/aggkit/aggkit/multidownloader/types"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 )

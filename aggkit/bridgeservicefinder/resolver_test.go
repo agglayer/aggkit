@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/agglayer/aggkit/bridgeservicefinder/mocks"
+	"github.com/agglayer/aggkit/aggkit/bridgeservicefinder/mocks"
 	"github.com/stretchr/testify/require"
 )
 

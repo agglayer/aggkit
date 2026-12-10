@@ -5,9 +5,9 @@ import (
 	"errors"
 	"fmt"
 
-	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
-	"github.com/agglayer/aggkit/aggsender/db"
-	"github.com/agglayer/aggkit/aggsender/types"
+	agglayertypes "github.com/agglayer/aggkit/aggkit/agglayer/types"
+	"github.com/agglayer/aggkit/aggkit/aggsender/db"
+	"github.com/agglayer/aggkit/aggkit/aggsender/types"
 	signertypes "github.com/agglayer/go_signer/signer/types"
 )
 

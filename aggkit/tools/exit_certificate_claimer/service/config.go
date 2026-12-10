@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive"
+	"github.com/agglayer/aggkit/aggkit/tools/exit_certificate/runarchive"
 	"github.com/pelletier/go-toml/v2"
 )
 

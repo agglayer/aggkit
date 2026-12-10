@@ -5,7 +5,7 @@ package mocks
 import (
 	context "context"
 
-	types "github.com/agglayer/aggkit/etherman/types"
+	types "github.com/agglayer/aggkit/aggkit/etherman/types"
 	mock "github.com/stretchr/testify/mock"
 )
 

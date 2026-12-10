@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	configtypes "github.com/agglayer/aggkit/config/types"
-	"github.com/agglayer/aggkit/log"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	configtypes "github.com/agglayer/aggkit/aggkit/config/types"
+	"github.com/agglayer/aggkit/aggkit/log"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )

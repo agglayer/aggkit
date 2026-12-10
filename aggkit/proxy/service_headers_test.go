@@ -8,8 +8,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/agglayer/aggkit/bridgeservicefinder"
-	aggkitcommon "github.com/agglayer/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/bridgeservicefinder"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
 	"github.com/stretchr/testify/require"
 )
 

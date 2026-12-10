@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/agglayer/aggkit/bridgetracker/types"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/types"
 )
 
 type TrackingBridgeTx struct {

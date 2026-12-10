@@ -4,11 +4,11 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/agglayer/aggkit/bridgesync"
-	"github.com/agglayer/aggkit/claimsync"
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	"github.com/agglayer/aggkit/config"
-	configtypes "github.com/agglayer/aggkit/config/types"
+	"github.com/agglayer/aggkit/aggkit/bridgesync"
+	"github.com/agglayer/aggkit/aggkit/claimsync"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/config"
+	configtypes "github.com/agglayer/aggkit/aggkit/config/types"
 	"github.com/stretchr/testify/require"
 )
 

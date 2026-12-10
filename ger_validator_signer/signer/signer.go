@@ -9,7 +9,7 @@ import (
 	"log/slog"
 	"math/big"
 
-	"github.com/agglayer/aggkit/tools/ger_validator_signer/config"
+	"github.com/agglayer/aggkit/ger_validator_signer/config"
 	gosigner "github.com/agglayer/go_signer/signer"
 	signertypes "github.com/agglayer/go_signer/signer/types"
 	"github.com/ethereum/go-ethereum/common"

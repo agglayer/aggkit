@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/agglayer/aggkit/config/types"
-	"github.com/agglayer/aggkit/log"
+	"github.com/agglayer/aggkit/aggkit/config/types"
+	"github.com/agglayer/aggkit/aggkit/log"
 )
 
 var (

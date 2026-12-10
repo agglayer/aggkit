@@ -3,7 +3,7 @@ package common
 import (
 	"testing"
 
-	"github.com/agglayer/aggkit/common/types/mocks"
+	"github.com/agglayer/aggkit/aggkit/common/types/mocks"
 	"github.com/stretchr/testify/require"
 )
 

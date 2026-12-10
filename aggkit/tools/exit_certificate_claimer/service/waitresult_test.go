@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/agglayer/aggkit/l1infotreesync"
-	exitcertificate "github.com/agglayer/aggkit/tools/exit_certificate"
+	"github.com/agglayer/aggkit/aggkit/l1infotreesync"
+	exitcertificate "github.com/agglayer/aggkit/aggkit/tools/exit_certificate"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 )

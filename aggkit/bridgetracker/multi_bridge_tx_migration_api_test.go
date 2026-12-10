@@ -4,10 +4,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/agglayer/aggkit/bridgetracker"
-	"github.com/agglayer/aggkit/bridgetracker/db/migrations"
-	"github.com/agglayer/aggkit/bridgetracker/types"
-	aggkitdb "github.com/agglayer/aggkit/db"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/db/migrations"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/types"
+	aggkitdb "github.com/agglayer/aggkit/aggkit/db"
 	gethtypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/stretchr/testify/require"
 )

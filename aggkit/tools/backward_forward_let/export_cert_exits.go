@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/0xPolygon/cdk-rpc/rpc"
-	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
+	agglayertypes "github.com/agglayer/aggkit/aggkit/agglayer/types"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/urfave/cli/v2"
 )

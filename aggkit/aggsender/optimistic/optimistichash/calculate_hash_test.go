@@ -3,7 +3,7 @@ package optimistichash
 import (
 	"testing"
 
-	"github.com/agglayer/aggkit/aggsender/types"
+	"github.com/agglayer/aggkit/aggkit/aggsender/types"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 )

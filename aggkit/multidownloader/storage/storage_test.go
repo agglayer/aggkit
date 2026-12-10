@@ -5,9 +5,9 @@ import (
 	"path"
 	"testing"
 
-	"github.com/agglayer/aggkit/log"
-	mdrtypes "github.com/agglayer/aggkit/multidownloader/types"
-	aggkittypes "github.com/agglayer/aggkit/types"
+	"github.com/agglayer/aggkit/aggkit/log"
+	mdrtypes "github.com/agglayer/aggkit/aggkit/multidownloader/types"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/stretchr/testify/require"

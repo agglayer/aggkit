@@ -3,10 +3,10 @@ package main
 import (
 	"os"
 
-	"github.com/agglayer/aggkit"
-	"github.com/agglayer/aggkit/common"
-	"github.com/agglayer/aggkit/config"
-	"github.com/agglayer/aggkit/log"
+	"github.com/agglayer/aggkit/aggkit"
+	"github.com/agglayer/aggkit/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/config"
+	"github.com/agglayer/aggkit/aggkit/log"
 	"github.com/urfave/cli/v2"
 )
 

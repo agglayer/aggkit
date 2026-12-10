@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/agglayer/aggkit/tools/ger_validator_signer/version"
+	"github.com/agglayer/aggkit/ger_validator_signer/version"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 )

@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agglayer/aggkit/bridgeservice"
-	bridgetypes "github.com/agglayer/aggkit/bridgeservice/types"
-	cfgtypes "github.com/agglayer/aggkit/config/types"
-	"github.com/agglayer/aggkit/l1infotreesync"
-	"github.com/agglayer/aggkit/log"
+	"github.com/agglayer/aggkit/aggkit/bridgeservice"
+	bridgetypes "github.com/agglayer/aggkit/aggkit/bridgeservice/types"
+	cfgtypes "github.com/agglayer/aggkit/aggkit/config/types"
+	"github.com/agglayer/aggkit/aggkit/l1infotreesync"
+	"github.com/agglayer/aggkit/aggkit/log"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )

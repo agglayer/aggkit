@@ -3,7 +3,7 @@ package types
 import (
 	"context"
 
-	claimsynctypes "github.com/agglayer/aggkit/claimsync/types"
+	claimsynctypes "github.com/agglayer/aggkit/aggkit/claimsync/types"
 	"github.com/ethereum/go-ethereum/common"
 )
 

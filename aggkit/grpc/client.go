@@ -10,8 +10,8 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/agglayer/aggkit"
-	"github.com/agglayer/aggkit/config/types"
+	"github.com/agglayer/aggkit/aggkit"
+	"github.com/agglayer/aggkit/aggkit/config/types"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/backoff"

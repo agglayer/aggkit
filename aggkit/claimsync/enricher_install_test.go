@@ -3,8 +3,8 @@ package claimsync
 import (
 	"testing"
 
-	mdrsync "github.com/agglayer/aggkit/multidownloader/sync"
-	aggsync "github.com/agglayer/aggkit/sync"
+	mdrsync "github.com/agglayer/aggkit/aggkit/multidownloader/sync"
+	aggsync "github.com/agglayer/aggkit/aggkit/sync"
 	"github.com/stretchr/testify/require"
 )
 

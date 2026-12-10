@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"sync"
 
-	mdrtypes "github.com/agglayer/aggkit/multidownloader/types"
+	mdrtypes "github.com/agglayer/aggkit/aggkit/multidownloader/types"
 	"github.com/ethereum/go-ethereum/common"
 )
 

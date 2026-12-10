@@ -5,12 +5,12 @@ import (
 	"errors"
 	"testing"
 
-	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
-	"github.com/agglayer/aggkit/aggsender/mocks"
-	aggsendertypes "github.com/agglayer/aggkit/aggsender/types"
-	validatorcfg "github.com/agglayer/aggkit/aggsender/validator"
-	aggkitgrpc "github.com/agglayer/aggkit/grpc"
-	"github.com/agglayer/aggkit/log"
+	agglayertypes "github.com/agglayer/aggkit/aggkit/agglayer/types"
+	"github.com/agglayer/aggkit/aggkit/aggsender/mocks"
+	aggsendertypes "github.com/agglayer/aggkit/aggkit/aggsender/types"
+	validatorcfg "github.com/agglayer/aggkit/aggkit/aggsender/validator"
+	aggkitgrpc "github.com/agglayer/aggkit/aggkit/grpc"
+	"github.com/agglayer/aggkit/aggkit/log"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )

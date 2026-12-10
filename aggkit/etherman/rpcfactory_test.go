@@ -3,8 +3,8 @@ package etherman
 import (
 	"testing"
 
-	ethermanconfig "github.com/agglayer/aggkit/etherman/config"
-	"github.com/agglayer/aggkit/log"
+	ethermanconfig "github.com/agglayer/aggkit/aggkit/etherman/config"
+	"github.com/agglayer/aggkit/aggkit/log"
 	"github.com/stretchr/testify/require"
 )
 

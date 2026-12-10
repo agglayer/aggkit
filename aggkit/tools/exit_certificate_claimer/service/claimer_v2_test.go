@@ -4,9 +4,9 @@ import (
 	"context"
 	"testing"
 
-	"github.com/agglayer/aggkit/bridgesync"
-	exitcertificate "github.com/agglayer/aggkit/tools/exit_certificate"
-	"github.com/agglayer/aggkit/tree"
+	"github.com/agglayer/aggkit/aggkit/bridgesync"
+	exitcertificate "github.com/agglayer/aggkit/aggkit/tools/exit_certificate"
+	"github.com/agglayer/aggkit/aggkit/tree"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"

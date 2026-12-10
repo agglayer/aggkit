@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"cloud.google.com/go/storage"
-	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive"
-	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive/archivetest"
+	"github.com/agglayer/aggkit/aggkit/tools/exit_certificate/runarchive"
+	"github.com/agglayer/aggkit/aggkit/tools/exit_certificate/runarchive/archivetest"
 	"github.com/stretchr/testify/require"
 )
 

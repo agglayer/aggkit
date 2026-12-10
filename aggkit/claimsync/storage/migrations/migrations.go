@@ -4,10 +4,10 @@ import (
 	"database/sql"
 	_ "embed"
 
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	"github.com/agglayer/aggkit/db"
-	dbmigrations "github.com/agglayer/aggkit/db/migrations"
-	"github.com/agglayer/aggkit/db/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/db"
+	dbmigrations "github.com/agglayer/aggkit/aggkit/db/migrations"
+	"github.com/agglayer/aggkit/aggkit/db/types"
 )
 
 //go:embed claimsync0001.sql

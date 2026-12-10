@@ -4,9 +4,9 @@ import (
 	"context"
 	"math/big"
 
-	"github.com/agglayer/aggkit/db/compatibility"
-	dbtypes "github.com/agglayer/aggkit/db/types"
-	aggsync "github.com/agglayer/aggkit/sync"
+	"github.com/agglayer/aggkit/aggkit/db/compatibility"
+	dbtypes "github.com/agglayer/aggkit/aggkit/db/types"
+	aggsync "github.com/agglayer/aggkit/aggkit/sync"
 	"github.com/ethereum/go-ethereum/common"
 )
 

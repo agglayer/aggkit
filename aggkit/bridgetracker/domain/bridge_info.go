@@ -3,7 +3,7 @@ package domain
 import (
 	"math/big"
 
-	"github.com/agglayer/aggkit/bridgetracker/types"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/types"
 	"github.com/ethereum/go-ethereum/common"
 )
 

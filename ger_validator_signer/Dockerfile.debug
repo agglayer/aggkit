@@ -6,7 +6,7 @@
 # The arguments of the validator go in CMD, as in the normal image (Dockerfile), so a `cmd` that replaces them (docker
 # run, kurtosis) works the same. dlv starts it with --continue: the validator serves requests without waiting for a
 # debugger, that can attach at any time (and detach, --accept-multiclient). The source paths of the binary are /app/...
-# (the WORKDIR of the build): a debugger has to map them to tools/ger_validator_signer.
+# (the WORKDIR of the build): a debugger has to map them to ger_validator_signer.
 
 # ================================
 # STAGE 1: Build debug binary + dlv
@@ -33,10 +33,10 @@ ARG BUILD_DATE=unknown
 
 # No inlining nor optimizations, and no -trimpath, so the debugger can follow the code
 RUN CGO_ENABLED=1 go build -gcflags="all=-N -l" \
-    -ldflags "-X 'github.com/agglayer/aggkit/tools/ger_validator_signer/version.Version=${VERSION}' \
-              -X 'github.com/agglayer/aggkit/tools/ger_validator_signer/version.GitRev=${GIT_REV}' \
-              -X 'github.com/agglayer/aggkit/tools/ger_validator_signer/version.GitBranch=${GIT_BRANCH}' \
-              -X 'github.com/agglayer/aggkit/tools/ger_validator_signer/version.BuildDate=${BUILD_DATE}'" \
+    -ldflags "-X 'github.com/agglayer/aggkit/ger_validator_signer/version.Version=${VERSION}' \
+              -X 'github.com/agglayer/aggkit/ger_validator_signer/version.GitRev=${GIT_REV}' \
+              -X 'github.com/agglayer/aggkit/ger_validator_signer/version.GitBranch=${GIT_BRANCH}' \
+              -X 'github.com/agglayer/aggkit/ger_validator_signer/version.BuildDate=${BUILD_DATE}'" \
     -o /out/ger_validator_signer ./cmd
 
 # ================================

@@ -6,8 +6,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/agglayer/aggkit/db"
-	"github.com/agglayer/aggkit/db/types"
+	"github.com/agglayer/aggkit/aggkit/db"
+	"github.com/agglayer/aggkit/aggkit/db/types"
 )
 
 /*

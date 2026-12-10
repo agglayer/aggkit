@@ -5,7 +5,7 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/agglayer/aggkit/aggsender/types"
+	"github.com/agglayer/aggkit/aggkit/aggsender/types"
 )
 
 var (

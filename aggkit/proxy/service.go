@@ -17,9 +17,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/agglayer/aggkit/bridgeservicefinder"
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	"github.com/agglayer/aggkit/config/types"
+	"github.com/agglayer/aggkit/aggkit/bridgeservicefinder"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/config/types"
 	"github.com/gin-gonic/gin"
 )
 

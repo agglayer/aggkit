@@ -4,15 +4,15 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/agglayer/aggkit/agglayer"
-	"github.com/agglayer/aggkit/aggsender/config"
-	triggertypes "github.com/agglayer/aggkit/aggsender/trigger/types"
-	"github.com/agglayer/aggkit/aggsender/types"
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	etherman "github.com/agglayer/aggkit/etherman/block_notifier"
-	ethermantypes "github.com/agglayer/aggkit/etherman/types"
-	"github.com/agglayer/aggkit/log"
-	aggkittypes "github.com/agglayer/aggkit/types"
+	"github.com/agglayer/aggkit/aggkit/agglayer"
+	"github.com/agglayer/aggkit/aggkit/aggsender/config"
+	triggertypes "github.com/agglayer/aggkit/aggkit/aggsender/trigger/types"
+	"github.com/agglayer/aggkit/aggkit/aggsender/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	etherman "github.com/agglayer/aggkit/aggkit/etherman/block_notifier"
+	ethermantypes "github.com/agglayer/aggkit/aggkit/etherman/types"
+	"github.com/agglayer/aggkit/aggkit/log"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 )
 
 // epochBasedTrigger is a trigger implementation that executes operations based on epoch transitions.

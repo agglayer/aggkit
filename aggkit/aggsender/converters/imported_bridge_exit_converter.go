@@ -4,12 +4,12 @@ import (
 	"context"
 	"fmt"
 
-	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
-	"github.com/agglayer/aggkit/aggsender/types"
-	"github.com/agglayer/aggkit/bridgesync"
-	bridgetypes "github.com/agglayer/aggkit/bridgesync/types"
-	claimsynctypes "github.com/agglayer/aggkit/claimsync/types"
-	"github.com/agglayer/aggkit/tree"
+	agglayertypes "github.com/agglayer/aggkit/aggkit/agglayer/types"
+	"github.com/agglayer/aggkit/aggkit/aggsender/types"
+	"github.com/agglayer/aggkit/aggkit/bridgesync"
+	bridgetypes "github.com/agglayer/aggkit/aggkit/bridgesync/types"
+	claimsynctypes "github.com/agglayer/aggkit/aggkit/claimsync/types"
+	"github.com/agglayer/aggkit/aggkit/tree"
 	"github.com/ethereum/go-ethereum/common"
 )
 

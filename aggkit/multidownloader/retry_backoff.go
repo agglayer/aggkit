@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	commontypes "github.com/agglayer/aggkit/common/types"
+	commontypes "github.com/agglayer/aggkit/aggkit/common/types"
 )
 
 // logEveryNFailures is how often a persistent error is logged again, besides the first occurrence and every

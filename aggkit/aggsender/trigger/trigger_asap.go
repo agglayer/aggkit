@@ -6,9 +6,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/agglayer/aggkit/aggsender/config"
-	"github.com/agglayer/aggkit/aggsender/types"
-	aggkitcommon "github.com/agglayer/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/aggsender/config"
+	"github.com/agglayer/aggkit/aggkit/aggsender/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
 )
 
 // defaultDelay is the default delay before sending a trigger event

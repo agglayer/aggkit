@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	aggkitcommon "github.com/agglayer/aggkit/common"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
 )
 
 // httpHealthChecker is the default HealthChecker. It issues an HTTP GET against baseURL + the

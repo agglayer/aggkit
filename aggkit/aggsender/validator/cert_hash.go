@@ -1,8 +1,8 @@
 package validator
 
 import (
-	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
-	aggkitcommon "github.com/agglayer/aggkit/common"
+	agglayertypes "github.com/agglayer/aggkit/aggkit/agglayer/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
 )

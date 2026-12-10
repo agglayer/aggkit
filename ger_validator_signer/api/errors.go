@@ -5,7 +5,7 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/agglayer/aggkit/tools/ger_validator_signer/service"
+	"github.com/agglayer/aggkit/ger_validator_signer/service"
 )
 
 // retryAfterSeconds is what the clients are told to wait before asking again when the answer can change

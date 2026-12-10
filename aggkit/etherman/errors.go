@@ -4,7 +4,7 @@ import (
 	"errors"
 	"strings"
 
-	aggkittypes "github.com/agglayer/aggkit/types"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 )
 
 var (

@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/agglayer/aggkit/bridgeservicefinder/mocks"
+	"github.com/agglayer/aggkit/aggkit/bridgeservicefinder/mocks"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"

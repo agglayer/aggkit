@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"github.com/0xPolygon/cdk-contracts-tooling/contracts/aggchain-multisig/agglayerbridge"
-	"github.com/agglayer/aggkit/log"
-	mocksethclient "github.com/agglayer/aggkit/types/mocks"
+	"github.com/agglayer/aggkit/aggkit/log"
+	mocksethclient "github.com/agglayer/aggkit/aggkit/types/mocks"
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/mock"

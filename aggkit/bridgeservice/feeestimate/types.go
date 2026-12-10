@@ -8,7 +8,7 @@ package feeestimate
 import (
 	"errors"
 
-	"github.com/agglayer/aggkit/bridgeservice/types"
+	"github.com/agglayer/aggkit/aggkit/bridgeservice/types"
 )
 
 // Sentinel errors returned by FeeEstimator implementations. The HTTP handlers map them with

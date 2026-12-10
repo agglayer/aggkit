@@ -4,7 +4,7 @@ import (
 	"math/big"
 	"testing"
 
-	aggkitabi "github.com/agglayer/aggkit/abi"
+	aggkitabi "github.com/agglayer/aggkit/aggkit/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 )

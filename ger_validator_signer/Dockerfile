@@ -1,6 +1,6 @@
-# Image of the GER validator signer. The build context is this directory (tools/ger_validator_signer):
+# Image of the GER validator signer. The build context is this directory (ger_validator_signer):
 #
-#   docker build -t ger_validator_signer:local tools/ger_validator_signer
+#   docker build -t ger_validator_signer:local ger_validator_signer
 #   make build-docker-ger_validator_signer
 #
 # It is its own Go module and its own image, separate from the aggkit one.
@@ -28,10 +28,10 @@ ARG GIT_BRANCH=unknown
 ARG BUILD_DATE=unknown
 
 RUN CGO_ENABLED=1 go build -trimpath \
-    -ldflags "-X 'github.com/agglayer/aggkit/tools/ger_validator_signer/version.Version=${VERSION}' \
-              -X 'github.com/agglayer/aggkit/tools/ger_validator_signer/version.GitRev=${GIT_REV}' \
-              -X 'github.com/agglayer/aggkit/tools/ger_validator_signer/version.GitBranch=${GIT_BRANCH}' \
-              -X 'github.com/agglayer/aggkit/tools/ger_validator_signer/version.BuildDate=${BUILD_DATE}'" \
+    -ldflags "-X 'github.com/agglayer/aggkit/ger_validator_signer/version.Version=${VERSION}' \
+              -X 'github.com/agglayer/aggkit/ger_validator_signer/version.GitRev=${GIT_REV}' \
+              -X 'github.com/agglayer/aggkit/ger_validator_signer/version.GitBranch=${GIT_BRANCH}' \
+              -X 'github.com/agglayer/aggkit/ger_validator_signer/version.BuildDate=${BUILD_DATE}'" \
     -o /out/ger_validator_signer ./cmd
 
 # ================================

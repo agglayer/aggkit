@@ -7,8 +7,8 @@ import (
 	_ "embed"
 	"fmt"
 
-	"github.com/agglayer/aggkit/db"
-	"github.com/agglayer/aggkit/db/types"
+	"github.com/agglayer/aggkit/aggkit/db"
+	"github.com/agglayer/aggkit/aggkit/db/types"
 )
 
 //go:embed bridgetracker0001.sql

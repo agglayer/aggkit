@@ -3,8 +3,8 @@ package bridgetracker
 import (
 	"context"
 
-	"github.com/agglayer/aggkit/bridgetracker/domain"
-	aggkitcommon "github.com/agglayer/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/domain"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
 )
 
 // SampleMetricsOnce runs a single metrics sampling pass, for tests in package bridgetracker_test

@@ -3,9 +3,9 @@ package types
 import (
 	"testing"
 
-	agglayer "github.com/agglayer/aggkit/agglayer/types"
-	bridgetypes "github.com/agglayer/aggkit/bridgesync/types"
-	"github.com/agglayer/aggkit/l1infotreesync"
+	agglayer "github.com/agglayer/aggkit/aggkit/agglayer/types"
+	bridgetypes "github.com/agglayer/aggkit/aggkit/bridgesync/types"
+	"github.com/agglayer/aggkit/aggkit/l1infotreesync"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 )

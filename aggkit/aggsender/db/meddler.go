@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 
-	"github.com/agglayer/aggkit/aggsender/types"
-	"github.com/agglayer/aggkit/db"
+	"github.com/agglayer/aggkit/aggkit/aggsender/types"
+	"github.com/agglayer/aggkit/aggkit/db"
 )
 
 func init() {

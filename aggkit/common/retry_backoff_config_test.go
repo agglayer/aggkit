@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agglayer/aggkit/config/types"
+	"github.com/agglayer/aggkit/aggkit/config/types"
 	"github.com/stretchr/testify/require"
 )
 

@@ -1,6 +1,5 @@
-# Version control — exclude credential files that actions/checkout writes
-# but keep the rest of .git so git describe / git rev-parse work correctly.
-.git/config
+# Version control (the version information comes as build arguments)
+.git
 .gitignore
 
 # Sensitive / secret files

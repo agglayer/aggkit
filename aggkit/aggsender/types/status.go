@@ -3,8 +3,8 @@ package types
 import (
 	"time"
 
-	"github.com/agglayer/aggkit"
-	aggkitcommon "github.com/agglayer/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
 )
 
 type AggsenderStatusType string

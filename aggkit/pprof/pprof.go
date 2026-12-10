@@ -8,8 +8,8 @@ import (
 	"net/http/pprof"
 	"time"
 
-	"github.com/agglayer/aggkit/log"
-	"github.com/agglayer/aggkit/prometheus"
+	"github.com/agglayer/aggkit/aggkit/log"
+	"github.com/agglayer/aggkit/aggkit/prometheus"
 )
 
 const serverShutdownTimeout = 5 * time.Second

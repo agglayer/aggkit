@@ -9,9 +9,9 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	claimsynctypes "github.com/agglayer/aggkit/claimsync/types"
-	claimmocks "github.com/agglayer/aggkit/claimsync/types/mocks"
-	logger "github.com/agglayer/aggkit/log"
+	claimsynctypes "github.com/agglayer/aggkit/aggkit/claimsync/types"
+	claimmocks "github.com/agglayer/aggkit/aggkit/claimsync/types/mocks"
+	logger "github.com/agglayer/aggkit/aggkit/log"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )

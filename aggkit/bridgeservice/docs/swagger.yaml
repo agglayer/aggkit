@@ -193,7 +193,7 @@ definitions:
     - WrappedERC20
     - OriginNativeERC20
     - GasToken
-  github_com_agglayer_aggkit_bridgeservice_types.HealthCheckResponse:
+  github_com_agglayer_aggkit_aggkit_bridgeservice_types.HealthCheckResponse:
     description: Contains basic health‐check information for the bridge service
     properties:
       api_revision:
@@ -1133,7 +1133,7 @@ paths:
         "200":
           description: Health status, version and sync status information
           schema:
-            $ref: '#/definitions/github_com_agglayer_aggkit_bridgeservice_types.HealthCheckResponse'
+            $ref: '#/definitions/github_com_agglayer_aggkit_aggkit_bridgeservice_types.HealthCheckResponse'
       summary: Get health status
       tags:
       - health
@@ -1577,7 +1577,7 @@ paths:
         "200":
           description: Health status, version and sync status information
           schema:
-            $ref: '#/definitions/github_com_agglayer_aggkit_bridgeservice_types.HealthCheckResponse'
+            $ref: '#/definitions/github_com_agglayer_aggkit_aggkit_bridgeservice_types.HealthCheckResponse'
       summary: Get health status
       tags:
       - health

@@ -3,7 +3,7 @@ package db
 import (
 	"fmt"
 
-	dbtypes "github.com/agglayer/aggkit/db/types"
+	dbtypes "github.com/agglayer/aggkit/aggkit/db/types"
 )
 
 // Retain policy:

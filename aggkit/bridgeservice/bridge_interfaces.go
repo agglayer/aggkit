@@ -4,11 +4,11 @@ import (
 	"context"
 	"math/big"
 
-	"github.com/agglayer/aggkit/bridgesync"
-	claimsynctype "github.com/agglayer/aggkit/claimsync/types"
-	"github.com/agglayer/aggkit/l1infotreesync"
-	"github.com/agglayer/aggkit/l2gersync"
-	tree "github.com/agglayer/aggkit/tree/types"
+	"github.com/agglayer/aggkit/aggkit/bridgesync"
+	claimsynctype "github.com/agglayer/aggkit/aggkit/claimsync/types"
+	"github.com/agglayer/aggkit/aggkit/l1infotreesync"
+	"github.com/agglayer/aggkit/aggkit/l2gersync"
+	tree "github.com/agglayer/aggkit/aggkit/tree/types"
 	"github.com/ethereum/go-ethereum/common"
 )
 

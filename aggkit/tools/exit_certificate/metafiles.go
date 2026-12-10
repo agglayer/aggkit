@@ -9,7 +9,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/agglayer/aggkit/log"
+	"github.com/agglayer/aggkit/aggkit/log"
 )
 
 // dirMetaFiles is the subdirectory of options.outputDir where --step upload copies options.archiveMetaFiles.

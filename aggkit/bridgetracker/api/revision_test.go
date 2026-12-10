@@ -43,6 +43,6 @@ func TestCurrentAPIRevisionHasHistoryEntry(t *testing.T) {
 // stale again
 func TestAPIDocSampleMatchesCurrentAPIRevision(t *testing.T) {
 	require.Equal(t, CurrentAPIRevision,
-		latestRevision(t, "../../docs/bridgetracker/API.md", regexp.MustCompile(`(?m)^\s*"api_revision": (\d+),`)),
+		latestRevision(t, "../../../docs/bridgetracker/API.md", regexp.MustCompile(`(?m)^\s*"api_revision": (\d+),`)),
 		"the api_revision sample of docs/bridgetracker/API.md is not the current revision")
 }

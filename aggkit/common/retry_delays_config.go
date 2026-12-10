@@ -3,8 +3,8 @@ package common
 import (
 	"fmt"
 
-	commontypes "github.com/agglayer/aggkit/common/types"
-	"github.com/agglayer/aggkit/config/types"
+	commontypes "github.com/agglayer/aggkit/aggkit/common/types"
+	"github.com/agglayer/aggkit/aggkit/config/types"
 )
 
 var _ commontypes.RetryPolicyConfigurer = (*RetryDelaysConfig)(nil)

@@ -9,14 +9,14 @@ import (
 	"sync"
 	"time"
 
-	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
-	"github.com/agglayer/aggkit/aggsender/db"
-	"github.com/agglayer/aggkit/aggsender/metrics"
-	"github.com/agglayer/aggkit/aggsender/types"
-	"github.com/agglayer/aggkit/aggsender/validator"
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	"github.com/agglayer/aggkit/grpc"
-	aggkittypes "github.com/agglayer/aggkit/types"
+	agglayertypes "github.com/agglayer/aggkit/aggkit/agglayer/types"
+	"github.com/agglayer/aggkit/aggkit/aggsender/db"
+	"github.com/agglayer/aggkit/aggkit/aggsender/metrics"
+	"github.com/agglayer/aggkit/aggkit/aggsender/types"
+	"github.com/agglayer/aggkit/aggkit/aggsender/validator"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/grpc"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 	signertypes "github.com/agglayer/go_signer/signer/types"
 )
 

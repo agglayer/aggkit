@@ -3,8 +3,8 @@ package bridgetracker
 import (
 	"context"
 
-	"github.com/agglayer/aggkit/bridgetracker/domain"
-	"github.com/agglayer/aggkit/bridgetracker/types"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/domain"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/types"
 	"github.com/ethereum/go-ethereum/common"
 )
 

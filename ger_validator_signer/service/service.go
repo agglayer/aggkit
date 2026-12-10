@@ -9,9 +9,9 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/agglayer/aggkit/tools/ger_validator_signer/cache"
-	"github.com/agglayer/aggkit/tools/ger_validator_signer/finality"
-	"github.com/agglayer/aggkit/tools/ger_validator_signer/l1"
+	"github.com/agglayer/aggkit/ger_validator_signer/cache"
+	"github.com/agglayer/aggkit/ger_validator_signer/finality"
+	"github.com/agglayer/aggkit/ger_validator_signer/l1"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
 	"golang.org/x/sync/singleflight"

@@ -1,4 +1,4 @@
-module github.com/agglayer/aggkit
+module github.com/agglayer/aggkit/aggkit
 
 go 1.27.0
 

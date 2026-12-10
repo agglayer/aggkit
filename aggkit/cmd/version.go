@@ -3,7 +3,7 @@ package main
 import (
 	"os"
 
-	"github.com/agglayer/aggkit"
+	"github.com/agglayer/aggkit/aggkit"
 	"github.com/urfave/cli/v2"
 )
 

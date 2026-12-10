@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/agglayer/aggkit/config/types"
-	aggkittypes "github.com/agglayer/aggkit/types"
+	"github.com/agglayer/aggkit/aggkit/config/types"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 )
 
 const (

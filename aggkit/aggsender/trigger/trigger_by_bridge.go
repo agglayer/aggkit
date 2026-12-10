@@ -3,9 +3,9 @@ package trigger
 import (
 	"context"
 
-	"github.com/agglayer/aggkit/aggsender/types"
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	aggkitsync "github.com/agglayer/aggkit/sync"
+	"github.com/agglayer/aggkit/aggkit/aggsender/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	aggkitsync "github.com/agglayer/aggkit/aggkit/sync"
 )
 
 // preconfTrigger handles preconfirmation operations by listening to L2 bridge synchronization

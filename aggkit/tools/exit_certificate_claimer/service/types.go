@@ -4,7 +4,7 @@ import (
 	"encoding/hex"
 	"math/big"
 
-	treetypes "github.com/agglayer/aggkit/tree/types"
+	treetypes "github.com/agglayer/aggkit/aggkit/tree/types"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
 )

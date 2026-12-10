@@ -36,7 +36,7 @@
 # (51-archive_run.sh uploaded it to <base>/<networkID>/<height>) instead of its local output dir: the tool
 # downloads and verifies it (options.previousRun = gs://...).
 #
-# Needs the kit (it is not part of this repo): KIT_DIR (default: ../zkevm-proof-of-ownership-kit next to this
+# Needs the kit (it is not part of this repo): KIT_DIR (default: ../../zkevm-proof-of-ownership-kit, next to the
 # repo), a checkout with submission/verify.sh and recovery-tx/certificate-to-move.sh (kit PRs #8 and #7), with
 # docker, cast, jq, zstd, xxd, gzip and perl. The forks the kit starts read the L2 over RPC, which is frozen
 # (30-stop_sequencer.sh) so its head is stable, as the kit requires. KIT_ANVIL_PORT (default 18546) is the port
@@ -66,7 +66,7 @@ done
 # shellcheck source=/dev/null
 source "$DELTA_STATE_FILE"
 
-KIT_DIR="${KIT_DIR:-$(cd "${AGGKIT_DIR}/.." && pwd)/zkevm-proof-of-ownership-kit}"
+KIT_DIR="${KIT_DIR:-$(cd "${AGGKIT_DIR}/../.." && pwd)/zkevm-proof-of-ownership-kit}"
 KIT_ANVIL_PORT="${KIT_ANVIL_PORT:-18546}"
 # The kit's archive of states (what verify.sh reads as STATE_URI). Local: the e2e never touches a real bucket.
 KIT_STATE_URI="${KIT_STATE_URI:-${TMP_DIR}/kit-state-archive}"

@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/agglayer/aggkit/log"
+	"github.com/agglayer/aggkit/aggkit/log"
 )
 
 // ErrNoCreatePermission is returned by PlanUpload when the store says the caller cannot create objects.
