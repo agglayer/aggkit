@@ -234,8 +234,8 @@ and CRC32C and each file's size and SHA-256 against the run's
 already there are re-verified and only missing or different ones are downloaded again.
 
 **Versions.** The manifest of an archived run has a `version` (the manifest format) and a `dataVersion` (the
-format of the run files; a manifest without it is `dataVersion` 1). This claimer supports manifest version 1
-and data version 1 (`SupportedDataVersions` in `service/archive.go`; extend it when the claimer learns to read
+format of the run files; a manifest without it is `dataVersion` 1). This claimer supports manifest versions 1
+and 2 (version 2 adds the run's parameters, which the claimer does not read nor download) and data version 1 (`SupportedDataVersions` in `service/archive.go`; extend it when the claimer learns to read
 a new format). A run of any other version was written by a newer exit_certificate: at **startup the claimer
 refuses it and exits** with a clear error (nothing is downloaded, and it never falls back to an older run);
 in follow mode it keeps serving the run it has (below).

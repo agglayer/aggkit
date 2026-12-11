@@ -260,7 +260,8 @@ the next check. No error text is exposed here (it could carry internal URLs): th
 
 **Version policy of the archived data.** The manifest of an archived run carries `version` (manifest format)
 and `dataVersion` (format of the run files: certificate JSON, exit-tree DB schema, `step-wait-result.json`,
-`step-pending-l2-bridges.json`; absent = 1). A claimer supports a fixed range of each (today: 1 and 1). A run
+`step-pending-l2-bridges.json`; absent = 1). A claimer supports a fixed range of each (today: manifest versions 1 and 2, data version 1; manifest version 2
+only adds the run's parameters, which the claimer does not read). A run
 outside it is refused at startup (the process exits with an error) and never switched to in follow mode
 (`blocked_by_unsupported_version`). The exit_certificate tool bumps `dataVersion` whenever a change would
 break an older claimer, so an old claimer never serves data it does not understand.
