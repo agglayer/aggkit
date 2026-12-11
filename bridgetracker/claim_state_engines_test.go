@@ -36,7 +36,7 @@ func (c cacheActivityClaims) IsClaimed(ctx context.Context, bridge *domain.Scann
 	return c.states.CheckFresh(ctx, ClaimStateKey{
 		DestinationNetwork: bridge.Bridge.DestinationNetwork, SourceNetwork: bridge.NetworkID,
 		DepositCount: bridge.Bridge.DepositCount,
-	}, c.from)
+	}, c.from, common.Address{})
 }
 
 func (cacheActivityClaims) ClaimInfo(context.Context, *domain.ScannedBridge) (*bridgeservicetypes.ClaimResponse, error) {
@@ -119,7 +119,7 @@ func (f *claimStateEnginesFixture) trackerClaimStatus(t *testing.T) types.Tracke
 func (f *claimStateEnginesFixture) activityClaimStatus(t *testing.T) types.TrackerClaimStatus {
 	t.Helper()
 	entries, _, _, err := f.activity.GetActivity(
-		t.Context(), testFromAddress, false, types.ActivityFilterAll, allActivity)
+		t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
 	return entries[0].TrackerClaimStatus
@@ -142,7 +142,7 @@ func TestClaimSeenFirstByActivityTriggersTracker(t *testing.T) {
 	f.onChain.Store(true)
 	f.advance(time.Second)
 	key := ClaimStateKey{DestinationNetwork: 2, SourceNetwork: testScannedNetworkID, DepositCount: 5}
-	claimed, err := f.states.CheckFresh(t.Context(), key, testFromAddress)
+	claimed, err := f.states.CheckFresh(t.Context(), key, testFromAddress, common.Address{})
 	require.NoError(t, err)
 	require.True(t, claimed)
 
@@ -167,7 +167,7 @@ func TestClaimReorgPropagatesToBothEngines(t *testing.T) {
 	f.tracker.Start(ctx)
 	f.activityEngine.Start(ctx)
 
-	ready, err := f.activity.RegisterAndAwait(testFromAddress, false, 5*time.Second)
+	ready, err := f.activity.RegisterAndAwait(domain.FromOwner(testFromAddress), false, 5*time.Second)
 	require.NoError(t, err)
 	require.True(t, ready)
 	require.Eventually(t, func() bool {
@@ -178,7 +178,7 @@ func TestClaimReorgPropagatesToBothEngines(t *testing.T) {
 	// reorg: the claim is gone and the activity refresh sees it first
 	f.onChain.Store(false)
 	f.advance(time.Second)
-	f.activityEngine.refreshOne(t.Context(), testFromAddress)
+	f.activityEngine.refreshOne(t.Context(), domain.FromOwner(testFromAddress))
 	require.Equal(t, types.TrackerClaimStatusReadyToClaim, f.activityClaimStatus(t))
 	require.Eventually(t, func() bool {
 		return !f.trackerClaimStatus(t).IsClaimed()
@@ -214,7 +214,7 @@ func TestFinalClaimNotRecheckedByTracker(t *testing.T) {
 	f.onChain.Store(false)
 	f.advance(time.Hour)
 	key := ClaimStateKey{DestinationNetwork: 2, SourceNetwork: testScannedNetworkID, DepositCount: 5}
-	_, err := f.states.CheckFresh(t.Context(), key, testFromAddress)
+	_, err := f.states.CheckFresh(t.Context(), key, testFromAddress, common.Address{})
 	require.NoError(t, err)
 	time.Sleep(50 * time.Millisecond) // give the engine loop the change notification
 	require.Equal(t, int32(2), f.rpcCalls.Load(), "only the activity's own call")

@@ -36,6 +36,7 @@ const (
 	txHashParam      = "tx_hash"
 	networkIDParam   = "network_id"
 	fromAddressParam = "from_address"
+	txnSenderParam   = "txn_sender"
 
 	// includeTrackingQueryParam, when set to "true", makes the activity endpoint additionally
 	// register every still-unclaimed bridge it finds with the bridge tracker (see
@@ -47,12 +48,13 @@ const (
 	filterBridgesQueryParam = "filterBridges"
 
 	// flushCacheQueryParam, when set to "true", discards whatever is already cached for this
-	// request's key before answering it — the activity endpoint's per-from_address cache (see
-	// domain.ActivityQuerier.FlushActivity), or the tracker's supervised entry for this
-	// network_id/tx_hash (see domain.SupervisedStore.Forget) — forcing a fresh recheck instead
-	// of reusing cached state. Supported by the tracker's REST endpoint, its WebSocket
-	// endpoint, and the activity endpoint. It is a debugging aid, only honored in developer mode
-	// (see flushCacheRequested)
+	// request's key before answering it — the activity endpoints' per-owner cache (the lookup
+	// kind of the route plus the address, see domain.ActivityOwner and
+	// domain.ActivityQuerier.FlushActivity: flushing /activity/from/{a} never touches
+	// /activity/txn_sender/{a}), or the tracker's supervised entry for this network_id/tx_hash
+	// (see domain.SupervisedStore.Forget) — forcing a fresh recheck instead of reusing cached
+	// state. Supported by the tracker's REST endpoint, its WebSocket endpoint, and both activity
+	// endpoints. It is a debugging aid, only honored in developer mode (see flushCacheRequested)
 	flushCacheQueryParam = "flush_cache"
 
 	// logIndexQueryParam selects, on the tracker's REST and WebSocket endpoints, which of the
@@ -60,7 +62,7 @@ const (
 	// Optional: without it the tx must have emitted a single BridgeEvent
 	logIndexQueryParam = "log_index"
 
-	// pageNumberQueryParam/pageSizeQueryParam paginate the activity endpoint's result, same
+	// pageNumberQueryParam/pageSizeQueryParam paginate the activity endpoints' result, same
 	// parameter names and 1-based page numbering as the bridge service's own paginated
 	// endpoints (see bridgeservice.pageNumberParam/pageSizeParam)
 	pageNumberQueryParam = "page_number"
@@ -82,9 +84,12 @@ type API struct {
 	getTxStatusCmd *getTxStatusCommand
 	healthCmd      *healthCommand
 	wsHandler      *wsHandler
-	// activityCmd serves GET /activity/from/{from_address}; nil (when NewAPI is given a nil
-	// activity) leaves the route unregistered entirely — see RegisterRoutes
-	activityCmd *activityCommand
+	// activityFromCmd serves GET /activity/from/{from_address} and activityTxnSenderCmd
+	// GET /activity/txn_sender/{txn_sender}: the same command over the same registry, each
+	// parameterised by its route's lookup kind (see domain.ActivityLookupKind); both nil (when
+	// NewAPI is given a nil activity) leaves both routes unregistered entirely — see RegisterRoutes
+	activityFromCmd      *activityCommand
+	activityTxnSenderCmd *activityCommand
 	// bridgeAddressCmd serves GET /bridge-address and GET /bridge-address/{network_id}; nil
 	// (when NewAPI is given a nil bridgeAddressResolver) leaves both routes unregistered
 	// entirely — see RegisterRoutes
@@ -95,16 +100,17 @@ type API struct {
 // registerResolveTimeout is how long GetTxStatus waits, the first time a tx is registered, for
 // the tracking engine's immediate resolution attempt to produce an update before answering (see
 // getTxStatusCommand); <= 0 disables the wait. activityRegisterResolveTimeout is the same idea
-// for the activity endpoint's first request for a freshly registered from_address (see
-// activityCommand); <= 0 disables that wait. activityPollInterval is the activity engine's own
-// background refresh cadence, reported as the Retry-After value of a 503 response when that
+// for the activity endpoints' first request for a freshly registered owner (see activityCommand);
+// <= 0 disables that wait. activityPollInterval is the activity engine's own background refresh
+// cadence, reported as the Retry-After value of a 503 response when that
 // wait elapses with nothing ready yet. cors governs which origins may open the WebSocket
-// endpoint (see wsHandler). activity may be nil, in which case the
-// GET /activity/from/{from_address} endpoint is not registered at all (see RegisterRoutes).
+// endpoint (see wsHandler). activity may be nil, in which case neither
+// GET /activity/from/{from_address} nor GET /activity/txn_sender/{txn_sender} is registered at all
+// (see RegisterRoutes).
 // bridgeAddressResolver may be nil, in which case neither GET /bridge-address nor
 // GET /bridge-address/{network_id} is registered at all (see RegisterRoutes). pendingLister may
 // be nil, in which case the health endpoint simply omits pending_networks. developerMode enables
-// the flush_cache query parameter on the three endpoints that accept it (see
+// the flush_cache query parameter on the four endpoints that accept it (see
 // flushCacheRequested); false, the production setting, makes them ignore it. claimStates may be
 // nil; set, the tracker endpoints' flush also forces a fresh claim check (see flushTracking).
 func NewAPI(
@@ -138,10 +144,14 @@ func NewAPI(
 		wsHandler: newWSHandler(logger, supervised, cors, developerMode, claimStates),
 	}
 	if activity != nil {
-		api.activityCmd = &activityCommand{
-			registry: activity, resolveTimeout: activityRegisterResolveTimeout, pollInterval: activityPollInterval,
-			developerMode: developerMode,
+		newActivityCmd := func(kind domain.ActivityLookupKind) *activityCommand {
+			return &activityCommand{
+				kind: kind, registry: activity, resolveTimeout: activityRegisterResolveTimeout,
+				pollInterval: activityPollInterval, developerMode: developerMode,
+			}
 		}
+		api.activityFromCmd = newActivityCmd(domain.ActivityLookupFrom)
+		api.activityTxnSenderCmd = newActivityCmd(domain.ActivityLookupTxnSender)
 	}
 	if bridgeAddressResolver != nil {
 		api.bridgeAddressCmd = &bridgeAddressCommand{resolver: bridgeAddressResolver}
@@ -178,8 +188,9 @@ func flushCacheRequested(c *gin.Context, developerMode bool) bool {
 
 // RegisterRoutes registers all bridge tracker routes on router. Route-level documentation
 // (see swagger.json/swagger.yaml, generated via `make generate-swagger-docs`) lives on the
-// actual handler each route dispatches to: getTxStatusCommand.Execute, healthCommand.Execute
-// and wsHandler.TxStatusWSHandler
+// actual handler each route dispatches to: getTxStatusCommand.Execute, healthCommand.Execute,
+// wsHandler.TxStatusWSHandler, and API.activityFrom/API.activityTxnSender (one documented handler
+// per activity route, both running the same activityCommand)
 func (a *API) RegisterRoutes(router gin.IRouter) {
 	trackerGroup := router.Group(TrackerV1Prefix)
 	{
@@ -187,9 +198,9 @@ func (a *API) RegisterRoutes(router gin.IRouter) {
 		trackerGroup.GET("/network/:"+networkIDParam+"/tx/:"+txHashParam,
 			func(c *gin.Context) { runCommand(c, a.getTxStatusCmd) })
 		trackerGroup.GET("/network/:"+networkIDParam+"/tx/:"+txHashParam+"/ws", a.wsHandler.TxStatusWSHandler)
-		if a.activityCmd != nil {
-			trackerGroup.GET("/activity/from/:"+fromAddressParam,
-				func(c *gin.Context) { runCommand(c, a.activityCmd) })
+		if a.activityFromCmd != nil {
+			trackerGroup.GET("/activity/from/:"+fromAddressParam, a.activityFrom)
+			trackerGroup.GET("/activity/txn_sender/:"+txnSenderParam, a.activityTxnSender)
 		}
 		if a.bridgeAddressCmd != nil {
 			trackerGroup.GET("/bridge-address",

@@ -86,7 +86,7 @@ func TestActivityRPCScanner_BridgesFrom_EmptyWindow(t *testing.T) {
 	expectRange(client, 200, 100) // from (200) > to (100)
 	scanner := newActivityRPCScannerForTest(t, client)
 
-	result, err := scanner.BridgesFrom(t.Context(), activityRPCTestNetworkID, common.HexToAddress(testFromAddress))
+	result, err := scanner.BridgesFrom(t.Context(), activityRPCTestNetworkID, testFromOwner)
 	require.NoError(t, err)
 	require.Empty(t, result.Bridges)
 	require.Equal(t, uint64(200), result.FromBlock)
@@ -108,7 +108,7 @@ func TestActivityRPCScanner_BridgesFrom_MatchingBridge(t *testing.T) {
 		Return(&gethtypes.Header{Time: testBlockTimestamp}, nil)
 
 	scanner := newActivityRPCScannerForTest(t, client)
-	result, err := scanner.BridgesFrom(t.Context(), activityRPCTestNetworkID, common.HexToAddress(testFromAddress))
+	result, err := scanner.BridgesFrom(t.Context(), activityRPCTestNetworkID, testFromOwner)
 	require.NoError(t, err)
 	require.Len(t, result.Bridges, 1)
 	items := result.Bridges
@@ -131,7 +131,7 @@ func TestActivityRPCScanner_BridgesFrom_FiltersOtherSenders(t *testing.T) {
 	expectTxSender(t, client, common.HexToAddress("0x2222222222222222222222222222222222222222"))
 
 	scanner := newActivityRPCScannerForTest(t, client)
-	result, err := scanner.BridgesFrom(t.Context(), activityRPCTestNetworkID, common.HexToAddress(testFromAddress))
+	result, err := scanner.BridgesFrom(t.Context(), activityRPCTestNetworkID, testFromOwner)
 	require.NoError(t, err)
 	require.Empty(t, result.Bridges)
 }
@@ -144,6 +144,6 @@ func TestActivityRPCScanner_BridgesFrom_FilterLogsError(t *testing.T) {
 	client.EXPECT().FilterLogs(mock.Anything, mock.Anything).Return(nil, errors.New("rpc unavailable"))
 
 	scanner := newActivityRPCScannerForTest(t, client)
-	_, err := scanner.BridgesFrom(t.Context(), activityRPCTestNetworkID, common.HexToAddress(testFromAddress))
+	_, err := scanner.BridgesFrom(t.Context(), activityRPCTestNetworkID, testFromOwner)
 	require.ErrorContains(t, err, "rpc unavailable")
 }

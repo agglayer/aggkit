@@ -44,7 +44,9 @@ func TestMetricsSamplerDiskBackedWithActivity(t *testing.T) {
 	store := &cacheStatsStore{SupervisedStore: mocks.NewSupervisedStore(t), stats: domain.CacheStats{SizeBytes: 4096}}
 	store.EXPECT().GetTrackerActives((*uint32)(nil)).Return([]*domain.TrackingData{{}, {}}, nil)
 	activity := mocks.NewActivityRegistry(t)
-	activity.EXPECT().GetActiveAddresses().Return([]common.Address{{1}, {2}, {3}}, nil)
+	activity.EXPECT().GetActiveAddresses().Return([]domain.ActivityOwner{
+		domain.FromOwner(common.Address{1}), domain.TxnSenderOwner(common.Address{1}), domain.FromOwner(common.Address{3}),
+	}, nil)
 
 	sampleOnce(store, activity)
 

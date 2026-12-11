@@ -24,18 +24,28 @@ type bridgeAddressResolver interface {
 	BridgeAddress(ctx context.Context, networkID uint32) (common.Address, error)
 }
 
-// activityRPCScanner implements the RPC-based fallback half of GET /activity/from/{from_address}
-// (see agglayer/aggkit#1837): for one network, it scans that network's own bridge contract
-// directly via RPC over a small, configurable, recent block window for BridgeEvent logs sent by
-// a given address — a safety net for a bridge that network's own bridge-service instance has not
-// indexed yet. ActivitySource.BridgesFrom runs this in parallel with, and merges its result into,
-// the existing bridge-service-backed scan (see scanBridgeService).
+// activityRPCScanner implements the RPC-based fallback half of the activity endpoints (see
+// agglayer/aggkit#1837): for one network, it scans that network's own bridge contract directly
+// via RPC over a small, configurable, recent block window for the BridgeEvent logs of a given
+// owner (see domain.ActivityOwner) — a safety net for a bridge that network's own bridge-service
+// instance has not indexed yet. ActivitySource.BridgesFrom runs this in parallel with, and merges
+// its result into, the existing bridge-service-backed scan (see scanBridgeService).
 //
-// Known limitation: it never calls debug_traceTransaction, so an Asset bridge routed through an
-// intermediate contract (not sent directly to the bridge contract) can't have its real sender
-// resolved here and is dropped from this fallback's results — it still surfaces once the
-// bridge-service indexer (which does trace) catches up. This keeps the fallback cheap for the
-// common case and lets it run against RPC providers that don't expose the debug namespace.
+// It never calls debug_traceTransaction (only eth_getTransactionByHash, see
+// bridgesync.ExtractTxnAddresses with syncFromInBridges=false), which keeps the fallback cheap and
+// lets it run against RPC providers that don't expose the debug namespace. What that means for
+// each lookup kind:
+//   - from_address (ActivityLookupFrom): a bridge matches its resolved depositor — tx.from for a
+//     tx sent straight to the bridge contract, the origin address for a Message bridge. Known
+//     limitation: an Asset bridge routed through an intermediate contract can't have its real
+//     depositor resolved without a trace and is dropped from this fallback's results — it still
+//     surfaces once the bridge-service indexer (which does trace) catches up.
+//   - txn_sender (ActivityLookupTxnSender): a bridge matches tx.from, which needs no trace, so an
+//     Asset bridge routed through an intermediate contract IS found here. Its from_address is then
+//     unknown (nil), exactly like the bridge service reports it until it has traced the tx; once
+//     the bridge service reports it, its version (from_address filled in) replaces this one under
+//     the same BridgeKey without being read as a different bridge (see domain.SameBridge, which
+//     does not compare from_address).
 type activityRPCScanner struct {
 	ethClients EthClientResolver
 	finder     bridgeAddressResolver
@@ -75,16 +85,16 @@ type activityRPCScanResult struct {
 	FromBlock, ToBlock uint64
 }
 
-// BridgesFrom scans networkID's own bridge contract via RPC for BridgeEvent logs sent by
-// fromAddress within [fromBlock, toBlock], converting each match into a domain.ScannedBridge via
-// the same bridgeservice.NewBridgeResponse converter the bridge-service instance itself uses, so
-// an RPC-discovered bridge is byte-for-byte comparable (same GlobalIndex, same BridgeHash) to
-// whatever that instance would eventually report for it. Returns an empty Bridges slice, nil
-// error, for an empty (fromBlock > toBlock) window — that is not itself a failure; FromBlock/
-// ToBlock are only meaningfully populated once both resolve, so a caller must check the error
-// first.
+// BridgesFrom scans networkID's own bridge contract via RPC for the BridgeEvent logs of owner
+// within [fromBlock, toBlock] (see activityRPCScanner for what matches each lookup kind),
+// converting each match into a domain.ScannedBridge via the same bridgeservice.NewBridgeResponse
+// converter the bridge-service instance itself uses, so an RPC-discovered bridge is byte-for-byte
+// comparable (same GlobalIndex, same BridgeHash) to whatever that instance would eventually report
+// for it. Returns an empty Bridges slice, nil error, for an empty (fromBlock > toBlock) window —
+// that is not itself a failure; FromBlock/ToBlock are only meaningfully populated once both
+// resolve, so a caller must check the error first.
 func (r *activityRPCScanner) BridgesFrom(
-	ctx context.Context, networkID uint32, fromAddress common.Address,
+	ctx context.Context, networkID uint32, owner domain.ActivityOwner,
 ) (activityRPCScanResult, error) {
 	client, err := r.ethClients.RPCClientFor(ctx, networkID)
 	if err != nil {
@@ -147,17 +157,14 @@ func (r *activityRPCScanner) BridgesFrom(
 		// syncFromInBridges=false: unlike the bridge-service indexer's own historical sync, this
 		// fallback never pays for debug_traceTransaction. An Asset bridge routed through an
 		// intermediate contract (the tx wasn't sent directly to the bridge) then comes back with
-		// a nil depositorAddr and is silently dropped just below — that same bridge still surfaces
-		// once the bridge-service indexer (which does trace) catches up, so this stays cheap and
-		// keeps working against RPC providers that don't expose the debug namespace at all.
+		// a nil depositorAddr, while txnSender (tx.from) is always resolved — see rpcBridgeMatches
+		// for what that means for each lookup kind.
 		txnSender, depositorAddr, toAddr, err := bridgesync.ExtractTxnAddresses(
 			ctx, ethClient, bridgeAddr, l.TxHash, event, txLogger, false)
 		if err != nil {
 			return window, fmt.Errorf("extracting sender of %s on network %d: %w", l.TxHash, networkID, err)
 		}
-		if depositorAddr == nil || *depositorAddr != fromAddress {
-			// not a bridge sent by fromAddress — or an indirect Asset bridge whose sender this
-			// fallback can't resolve without tracing (see syncFromInBridges note above)
+		if !rpcBridgeMatches(owner, txnSender, depositorAddr) {
 			continue
 		}
 
@@ -193,4 +200,16 @@ func (r *activityRPCScanner) BridgesFrom(
 	}
 	window.Bridges = out
 	return window, nil
+}
+
+// rpcBridgeMatches reports whether a bridge whose tx was signed by txnSender and whose depositor
+// resolved without a trace to depositor (nil when it cannot be, see activityRPCScanner) is one of
+// owner's: for a from_address lookup the depositor must be known and be owner's address — an
+// indirect Asset bridge, whose depositor is unknown here, is dropped; for a txn_sender lookup
+// txnSender (tx.from, always known) must be owner's address, whatever the depositor
+func rpcBridgeMatches(owner domain.ActivityOwner, txnSender common.Address, depositor *common.Address) bool {
+	if owner.Kind == domain.ActivityLookupTxnSender {
+		return txnSender == owner.Address
+	}
+	return depositor != nil && *depositor == owner.Address
 }

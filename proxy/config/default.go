@@ -124,13 +124,14 @@ RetentionPeriod = "10m"
 # not stay in memory forever. Only enforced by the default in-memory adapter -- see DBPath.
 IdleTimeout = "30m"
 
-# ActivityIdleTimeout: how long a from_address's activity cache (GET /activity/from/{address})
-# stays supervised with no request for it, before being forgotten entirely -- same idea as
-# IdleTimeout, a separate knob because it governs a different cache.
+# ActivityIdleTimeout: how long an address's activity cache (GET /activity/from/{address} or
+# GET /activity/txn_sender/{address}, each lookup aged on its own) stays supervised with no request
+# for it, before being forgotten entirely -- same idea as IdleTimeout, a separate knob because it
+# governs a different cache.
 ActivityIdleTimeout = "30m"
 
-# ActivityPollInterval: how often the activity engine refreshes every supervised from_address in
-# the background, independent of any incoming request.
+# ActivityPollInterval: how often the activity engine refreshes every supervised address (of both
+# activity endpoints) in the background, independent of any incoming request.
 ActivityPollInterval = "30s"
 
 # MetricsSampleInterval: how often the Prometheus gauges (bridgetracker_cache_size_bytes,
@@ -138,15 +139,15 @@ ActivityPollInterval = "30s"
 # [Prometheus] is enabled.
 MetricsSampleInterval = "15s"
 
-# ActivityRegisterResolveTimeout: how long the first request for a freshly registered
-# from_address waits for the activity engine's immediate refresh attempt before answering, so it
-# has a shot at real data instead of an empty result; a lookup of an already-registered address
-# never waits.
+# ActivityRegisterResolveTimeout: how long the first request for a freshly registered address
+# (on either activity endpoint) waits for the activity engine's immediate refresh attempt before
+# answering, so it has a shot at real data instead of an empty result; a lookup of an
+# already-registered address never waits.
 ActivityRegisterResolveTimeout = "10s"
 
-# ActivityMaxConcurrentRefreshes: how many supervised addresses the activity engine's poll tick
-# refreshes at once -- each refresh is a full multi-network scan, so this is kept lower than
-# MaxConcurrentResolutions.
+# ActivityMaxConcurrentRefreshes: how many supervised addresses (an address watched on both
+# activity endpoints counts twice) the activity engine's poll tick refreshes at once -- each
+# refresh is a full multi-network scan, so this is kept lower than MaxConcurrentResolutions.
 ActivityMaxConcurrentRefreshes = 10
 
 # RegisterResolveTimeout: how long the first request for a freshly registered tx waits for the
@@ -212,18 +213,19 @@ MaxConcurrentResolutions = 50
 
 [Tracker.ActivitySourceBridgeService]
 # PageSize: page size used while paging through a network's own GET /bridge/v1/bridges scanning
-# for a given from_address.
+# for a given from_address or txn_sender.
 PageSize = 100
 
-# MaxConcurrentNetworkScans: how many networks GET /activity/from/{address} scans at once --
-# each one, in turn, queries this bridge-service source and the RPC fallback concurrently, so the
-# actual number of in-flight calls is up to twice this.
+# MaxConcurrentNetworkScans: how many networks an activity refresh (GET /activity/from/{address},
+# GET /activity/txn_sender/{address}) scans at once -- each one, in turn, queries this
+# bridge-service source and the RPC fallback concurrently, so the actual number of in-flight calls
+# is up to twice this.
 MaxConcurrentNetworkScans = 10
 
 [Tracker.ActivitySourceRPC]
-# Enabled: when true, GET /activity/from/{address} additionally scans each network's own bridge
+# Enabled: when true, the activity endpoints additionally scan each network's own bridge
 # contract directly via RPC over [RangeFromBlock, RangeToBlock], in parallel with
-# ActivitySourceBridgeService, and merges in whatever bridges that bridge service has not indexed
+# ActivitySourceBridgeService, and merge in whatever bridges that bridge service has not indexed
 # yet -- a safety net for a bridge just submitted while the bridge service is lagging or
 # resyncing (agglayer/aggkit#1837). false disables the fallback entirely (bridge-service-only,
 # today's behavior).

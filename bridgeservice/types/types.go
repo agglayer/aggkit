@@ -471,7 +471,7 @@ type HealthCheckResponse struct {
 	// client can tell which contract shape the responding instance speaks. It is independent of the
 	// bridge tracker's own api_revision. Purely informational, and always present, whatever the
 	// SyncStatus.
-	APIRevision int `json:"api_revision" example:"1"`
+	APIRevision int `json:"api_revision" example:"2"`
 
 	// SyncStatus summarizes bridge synchronization health as one of "done", "pending" or
 	// "error". It never affects the HTTP status code of this endpoint (always 200) so that

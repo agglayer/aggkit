@@ -109,7 +109,10 @@ type GetBridgesParams struct {
 	PageSize     *uint32
 	DepositCount *uint64
 	FromAddress  *string
-	NetworkIDs   []uint32
+	// TxnSender filters by the sender of the bridge transaction (tx.from), unlike FromAddress, which is the
+	// direct caller of the bridge contract: both differ when the bridge is made through an intermediate contract
+	TxnSender  *string
+	NetworkIDs []uint32
 }
 
 // GetClaimsParams contains parameters for GetClaims
@@ -188,6 +191,9 @@ func (c *Client) GetBridges(ctx context.Context, params GetBridgesParams) (*type
 	}
 	if params.FromAddress != nil {
 		query.Set("from_address", *params.FromAddress)
+	}
+	if params.TxnSender != nil {
+		query.Set("txn_sender", *params.TxnSender)
 	}
 	if len(params.NetworkIDs) > 0 {
 		ids := make([]string, 0, len(params.NetworkIDs))
