@@ -126,14 +126,14 @@ func TestTxStatusWSFlushCacheDeveloperMode(t *testing.T) {
 func TestActivityFlushCacheDeveloperMode(t *testing.T) {
 	for _, developerMode := range []bool{true, false} {
 		registry := newETagTestRegistry(etagTestRevision)
-		cmd := &activityCommand{registry: registry, developerMode: developerMode}
+		cmd := &activityCommand{kind: domain.ActivityLookupFrom, registry: registry, developerMode: developerMode}
 
 		code, _, errCode, _ := executeActivity(cmd, "flush_cache=true")
 		require.Zero(t, errCode)
 		require.Equal(t, http.StatusOK, code, "the request is served either way")
 		if developerMode {
 			require.Contains(t, registry.calls, "FlushActivity")
-			require.Equal(t, testActivityFromAddress, registry.lastFlushAddress)
+			require.Equal(t, domain.FromOwner(testActivityFromAddress), registry.lastFlushOwner)
 		} else {
 			require.NotContains(t, registry.calls, "FlushActivity", "flush_cache is ignored outside developer mode")
 		}

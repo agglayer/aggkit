@@ -75,7 +75,7 @@ func (s *metricsSampler) sample() {
 
 	if s.activity != nil {
 		if addrs, err := s.activity.GetActiveAddresses(); err != nil {
-			s.logger.Warnf("bridgetracker: metrics counting active activity addresses: %v", err)
+			s.logger.Warnf("bridgetracker: metrics counting active activity owners: %v", err)
 		} else {
 			metrics.SetAliveActivities(len(addrs))
 		}

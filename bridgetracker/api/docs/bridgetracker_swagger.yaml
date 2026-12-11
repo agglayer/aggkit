@@ -91,9 +91,9 @@ definitions:
     properties:
       bridges:
         description: |-
-          Bridges holds this page of the bridges found for FromAddress across every configured
-          bridge service, most recent first (see CreationTimestamp), restricted to filterBridges
-          and sliced to page_number/page_size
+          Bridges holds this page of the bridges found for the requested address across every
+          configured bridge service, most recent first (see CreationTimestamp), restricted to
+          filterBridges and sliced to page_number/page_size
         items:
           $ref: '#/definitions/api.ActivityItem'
         type: array
@@ -103,13 +103,17 @@ definitions:
           len(Bridges) — mirroring bridgeservice's BridgesResult/ClaimsResult "count" field
         type: integer
       from_address:
-        description: FromAddress is the address requested
+        description: |-
+          FromAddress is the address requested from GET /activity/from/{from_address}, matched against
+          each bridge's from_address (the direct caller of the bridge contract). Always present in that
+          endpoint's responses; omitted in GET /activity/txn_sender/{txn_sender}'s
         items:
           type: integer
         type: array
       revision:
         description: |-
-          Revision is FromAddress's revision (see domain.ActivityRevisionReader), an opaque string
+          Revision is the requested owner's revision (see domain.ActivityRevisionReader: the same
+          address has an independent revision on each endpoint), an opaque string
           that is a hash of the address's activity (e.g. "v2:" followed by hex), present in every
           response whatever filterBridges/page_number/page_size say: it covers all of the address's
           bridges, not just this page. It changes when a bridge is added or removed, changes
@@ -122,6 +126,14 @@ definitions:
           bridges
         example: v2:0000000000000000000000000000000000000000000000000000000000000000
         type: string
+      txn_sender:
+        description: |-
+          TxnSender is the address requested from GET /activity/txn_sender/{txn_sender}, matched against
+          each bridge's txn_sender (the EOA that signed the bridge transaction, tx.from). Always present
+          in that endpoint's responses; omitted in GET /activity/from/{from_address}'s
+        items:
+          type: integer
+        type: array
       warnings:
         description: |-
           Warnings lists every network whose bridge service could not be scanned this call; absent
@@ -860,6 +872,127 @@ paths:
           schema:
             $ref: '#/definitions/types.ErrorData'
       summary: Get bridge activity by sender address
+      tags:
+      - bridge-tracker
+  /activity/txn_sender/{txn_sender}:
+    get:
+      description: |-
+        Registers txn_sender as supervised and reports whatever the activity engine's
+        background refresh has cached for it so far — on a first-time address, this
+        request waits briefly for that first refresh before answering, and answers 503
+        with a Retry-After header (the engine's poll interval) if it is still not ready
+        by then, instead of an empty 200 indistinguishable from "no activity" (see
+        RegisterResolveTimeout-equivalent config). Results are cached: a bridge already
+        known to be claimed, with its claim record already fetched, is not rechecked on a
+        later refresh. Passing includeTracking=true additionally marks the address so a
+        following background refresh registers every still-unclaimed bridge with the
+        bridge tracker and includes its current tracking snapshot. filterBridges
+        restricts the result to bridges with only that claim state (claimed / still
+        pending / ready to claim / errored while checking). flush_cache=true discards
+        whatever is already cached for txn_sender, so the next background refresh
+        rechecks everything from scratch; it is a debugging aid, only honored when the
+        service runs in developer mode ([Tracker] DeveloperMode = true) and ignored
+        otherwise. A network whose bridge service could not be
+        scanned is skipped and reported in the "warnings" field instead of failing the
+        whole request. Bridges are sorted most recent first and paginated via
+        page_number/page_size (same names and 1-based numbering as the bridge service's
+        own paginated endpoints); "count" reports how many bridges matched in total,
+        across every page. "revision" is an opaque string, a hash of the address's
+        activity: it changes when a bridge is added or removed, changes claim_status or is
+        corrected after a reorg, wherever it sits in the sorted result, and does not change
+        when an item only becomes finalized. It is the same after a restart and on every
+        instance holding the same data. Poll it with a cheap request (page_size=1), reload
+        the loaded pages when it changed, and check it again after the last page. Compare
+        it only for equality. The same value is sent as the ETag response header (between
+        double quotes): a request carrying it in If-None-Match is answered 304 Not Modified
+        with no body while the revision is unchanged, whatever the filter or the page. A 304
+        does not tell whether finalized, last_updated_timestamp, tracking or warnings changed.
+        Same as GET /activity/from/{from_address}, but it matches each bridge's txn_sender, the
+        EOA that signed the bridge transaction (tx.from), instead of its from_address, the
+        direct caller of the bridge contract: a bridge sent through an intermediate contract
+        (e.g. a token contract that calls bridgeAsset on the user's behalf) is listed under
+        the user's address here, and under the contract's on /activity/from/. A bridge sent
+        through a relayer or a smart-account bundler is attributed to the relayer that signed
+        it, not to the user. The response carries txn_sender instead of from_address. The
+        lookups of one address through both endpoints are independent: cache, revision,
+        readiness, warnings, includeTracking and flush_cache.
+      parameters:
+      - description: Address that signed the bridge transactions to look up (tx.from)
+        in: path
+        name: txn_sender
+        required: true
+        type: string
+      - description: Register still-unclaimed bridges with the tracker
+        in: query
+        name: includeTracking
+        type: boolean
+      - default: all
+        description: Claim filter
+        enum:
+        - all
+        - claimed
+        - pending
+        - readyToClaim
+        - error
+        in: query
+        name: filterBridges
+        type: string
+      - description: 'Developer mode only: discard cached activity for txn_sender
+          first'
+        in: query
+        name: flush_cache
+        type: boolean
+      - description: Page number, 1-based (default 1)
+        format: int32
+        in: query
+        name: page_number
+        type: integer
+      - description: Page size (default 20, max 200)
+        format: int32
+        in: query
+        name: page_size
+        type: integer
+      - description: ETag of a previous response (the revision between double quotes)
+        in: header
+        name: If-None-Match
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          headers:
+            Cache-Control:
+              description: no-store
+              type: string
+            ETag:
+              description: The revision between double quotes (strong entity tag)
+              type: string
+          schema:
+            $ref: '#/definitions/api.ActivityResponse'
+        "304":
+          description: 'Not Modified: the revision is the one sent in If-None-Match,
+            no body'
+          headers:
+            Cache-Control:
+              description: no-store
+              type: string
+            ETag:
+              description: The revision between double quotes (strong entity tag)
+              type: string
+        "400":
+          description: Invalid txn_sender or filterBridges
+          schema:
+            $ref: '#/definitions/types.ErrorData'
+        "500":
+          description: Registering txn_sender failed
+          schema:
+            $ref: '#/definitions/types.ErrorData'
+        "503":
+          description: Registry at capacity, or txn_sender not ready yet (see Retry-After)
+          schema:
+            $ref: '#/definitions/types.ErrorData'
+      summary: Get bridge activity by transaction sender (txn_sender)
       tags:
       - bridge-tracker
   /bridge-address:

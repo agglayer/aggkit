@@ -38,7 +38,7 @@ func Register(withActivity bool) {
 		gauges = append(gauges, prometheusClient.GaugeOpts{
 			Namespace: namespace,
 			Name:      aliveActivities,
-			Help:      "Number of from_addresses currently supervised by the activity subsystem",
+			Help:      "Number of activity owners (from_address and txn_sender lookups) currently supervised",
 		})
 	}
 	prometheus.RegisterGauges(gauges...)

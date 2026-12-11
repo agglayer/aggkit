@@ -44,5 +44,5 @@ type ClaimsReader interface {
 // it; the bridge-side estimate (per mechanism) does.
 type BridgesReader interface {
 	GetBridgesPaged(ctx context.Context, pageNumber, pageSize uint32,
-		depositCount *uint64, networkIDs []uint32, fromAddress string) ([]*bridgesync.Bridge, int, error)
+		depositCount *uint64, networkIDs []uint32, fromAddress, txnSender string) ([]*bridgesync.Bridge, int, error)
 }

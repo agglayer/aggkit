@@ -38,6 +38,9 @@ var mig008 string
 //go:embed bridgetracker0009.sql
 var mig009 string
 
+//go:embed bridgetracker0010.sql
+var mig010 string
+
 // RunMigrations applies every bridgetracker migration to dbPath, creating the DB file first if
 // it does not exist yet. Shared by every store in this package (sqliteRegistry,
 // sqliteActivityStore): each may open its own connection to the same dbPath, but all migrations
@@ -59,6 +62,7 @@ func all() []types.Migration {
 		{ID: "bridgetracker0007", SQL: mig007},
 		{ID: "bridgetracker0008", SQL: mig008},
 		{ID: "bridgetracker0009", SQL: mig009},
+		{ID: "bridgetracker0010", SQL: mig010},
 	}
 }
 

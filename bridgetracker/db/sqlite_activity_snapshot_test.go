@@ -21,7 +21,7 @@ import (
 func TestSQLiteActivityStoreCountAndPageAreOneSnapshot(t *testing.T) {
 	store := newTestSQLiteActivityStore(t, &fakeActivityScanner{}, &fakeActivityClaims{})
 	mustRegisterActivity(t, store, testFromAddress, 0)
-	addr := testFromAddress.Hex()
+	addr := domain.FromOwner(testFromAddress)
 	const n, extra = 60, 60
 	base := time.Unix(1_700_000_000, 0).UTC()
 	for i := range n + extra {
@@ -69,7 +69,7 @@ func TestSQLiteActivityStoreCountAndPageAreOneSnapshot(t *testing.T) {
 	deadline := time.Now().Add(2 * time.Second)
 	reads := 0
 	for ; time.Now().Before(deadline); reads++ {
-		entries, total, _, err := store.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll,
+		entries, total, _, err := store.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll,
 			domain.ActivityPage{PageNumber: 1, PageSize: 200})
 		require.NoError(t, err)
 		if len(entries) != total {

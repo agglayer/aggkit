@@ -81,7 +81,7 @@ func seedV0005(t *testing.T, dbPath string, rows []v0005Bridge) {
 }
 
 // TestUpgradeFrom0005KeepsEveryRow writes activity in the pre-0006 shape, then opens it with the
-// current store, which runs bridgetracker0006 to 0008 and backfills the revision hashes, and reads
+// current store, which runs bridgetracker0006 to 0010 and backfills the revision hashes, and reads
 // it through the HTTP handler: every row is still served, in the documented order (global indexes
 // above 2^64 included), with the real total, filtered and paged in SQL with gi_sort filled in,
 // deposit_count backfilled and the revision of the current scheme
@@ -172,14 +172,17 @@ func TestUpgradeFrom0005KeepsEveryRow(t *testing.T) {
 	sqlDB, err := aggkitdb.NewSQLiteDB(dbPath)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
-	dbRows, err := sqlDB.Query("SELECT global_index, gi_sort, deposit_count, length(revision_hash) FROM activity_bridge")
+	dbRows, err := sqlDB.Query(
+		"SELECT global_index, gi_sort, deposit_count, length(revision_hash), lookup_kind FROM activity_bridge")
 	require.NoError(t, err)
 	defer dbRows.Close()
 	seen := 0
 	for dbRows.Next() {
 		var gi, giSort string
 		var depositCount, hashLen int
-		require.NoError(t, dbRows.Scan(&gi, &giSort, &depositCount, &hashLen))
+		var kind string
+		require.NoError(t, dbRows.Scan(&gi, &giSort, &depositCount, &hashLen, &kind))
+		require.Equal(t, "from", kind, "every row is served to the from_address lookup")
 		require.Equal(t, domain.GlobalIndexSortKey(bridgeservicetypes.BigIntString(gi)), giSort)
 		giInt, ok := new(big.Int).SetString(gi, 10)
 		require.True(t, ok)
@@ -189,4 +192,98 @@ func TestUpgradeFrom0005KeepsEveryRow(t *testing.T) {
 	}
 	require.NoError(t, dbRows.Err())
 	require.Equal(t, n, seen)
+}
+
+// TestUpgradeFrom0009KeepsEveryRowAsFromLookup writes activity in the pre-0010 shape (one lookup per
+// address, every column the store wrote then), opens it with the current store, which runs
+// bridgetracker0010, and checks the address is still served as the from_address lookup exactly as
+// before — ready without a new refresh, its rows, warnings, sticky includeTracking and revision —
+// while the txn_sender lookup of the same address is a new, unrefreshed owner sharing none of it
+func TestUpgradeFrom0009KeepsEveryRowAsFromLookup(t *testing.T) {
+	dbPath := path.Join(t.TempDir(), "bridgetracker.sqlite")
+	all := migrations.AllForTest()
+	i := slices.IndexFunc(all, func(m dbtypes.Migration) bool { return m.ID == "bridgetracker0010" })
+	require.Positive(t, i)
+	require.NoError(t, aggkitdb.RunMigrations(dbPath, all[:i]))
+	sqlDB, err := aggkitdb.NewSQLiteDB(dbPath)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+
+	warnings := []domain.ActivityWarning{{NetworkID: 3, Message: "network 3 down"}}
+	lastWarnings, err := json.Marshal(warnings)
+	require.NoError(t, err)
+	now := time.Now()
+	_, err = sqlDB.Exec(`INSERT INTO activity_address
+			(from_address, schema_version, updated_at, last_access, scan_state, include_tracking,
+			 last_warnings, refreshed, generation)
+		 VALUES (?, 1, ?, ?, '{}', 1, ?, 1, 7)`, upgradeAddress.Hex(), now.Unix(), now.Unix(), lastWarnings)
+	require.NoError(t, err)
+	const n = 5
+	var revision domain.ActivityRevision
+	for i := range n {
+		b := &bridgeservicetypes.BridgeResponse{
+			BlockNum: uint64(i + 1), TxHash: bridgeservicetypes.Hash(fmt.Sprintf("0x%064x", i+1)), DepositCount: uint32(i),
+			DestinationNetwork: 1, GlobalIndex: bridgeservicetypes.BigIntString(fmt.Sprint(i)),
+		}
+		entry := &domain.ActivityEntry{Bridge: b, TrackerClaimStatus: types.TrackerClaimStatusPending}
+		hash := domain.HashActivityEntry(entry)
+		revision = revision.Add(hash)
+		data, err := json.Marshal(map[string]any{"Bridge": b, "Source": domain.ActivitySourceBridgeService})
+		require.NoError(t, err)
+		_, err = sqlDB.Exec(`INSERT INTO activity_bridge
+			(global_index, from_address, schema_version, origin_network_id, deposit_count, destination_network,
+			 tx_hash, claim_status, tracker_claim_status, block_timestamp, created_at, updated_at, data,
+			 revision_hash, gi_sort)
+		 VALUES (?, ?, 1, 0, ?, 1, ?, ?, ?, 0, ?, ?, ?, ?, ?)`,
+			string(b.GlobalIndex), upgradeAddress.Hex(), b.DepositCount, string(b.TxHash),
+			types.ClaimStatusUnclaimed.String(), types.TrackerClaimStatusPending.String(), int64(i), int64(i), data,
+			hash[:], domain.GlobalIndexSortKey(b.GlobalIndex))
+		require.NoError(t, err)
+	}
+
+	logger := log.WithFields("module", "upgrade_test")
+	store, err := db.NewSQLiteActivityStore(dbPath, mocks.NewActivityBridgeScanner(t), mocks.NewActivityClaimChecker(t),
+		bridgetracker.NewMemoryRegistry(10), nil, logger)
+	require.NoError(t, err)
+	closer, ok := store.(interface{ Close() error })
+	require.True(t, ok)
+	t.Cleanup(func() { require.NoError(t, closer.Close()) })
+
+	from := domain.FromOwner(upgradeAddress)
+	ready, err := store.RegisterAndAwait(from, false, 0)
+	require.NoError(t, err)
+	require.True(t, ready, "the from lookup keeps its readiness: no new refresh is needed")
+	entries, total, gotWarnings, err := store.GetActivity(t.Context(), from, false, types.ActivityFilterAll,
+		domain.ActivityPage{PageNumber: 1, PageSize: 100})
+	require.NoError(t, err)
+	require.Equal(t, n, total)
+	require.Len(t, entries, n)
+	require.Equal(t, warnings, gotWarnings)
+	reader, ok := store.(domain.ActivityRevisionReader)
+	require.True(t, ok)
+	got, err := reader.GetActivityRevision(t.Context(), from)
+	require.NoError(t, err)
+	require.Equal(t, revision.String(), got)
+	owners, err := store.GetActiveAddresses()
+	require.NoError(t, err)
+	require.Equal(t, []domain.ActivityOwner{from}, owners)
+
+	txnSender := domain.TxnSenderOwner(upgradeAddress)
+	ready, err = store.RegisterAndAwait(txnSender, false, 0)
+	require.NoError(t, err)
+	require.False(t, ready, "the txn_sender lookup of the same address is a new owner")
+	_, total, gotWarnings, err = store.GetActivity(t.Context(), txnSender, false, types.ActivityFilterAll,
+		domain.ActivityPage{PageNumber: 1, PageSize: 100})
+	require.NoError(t, err)
+	require.Zero(t, total)
+	require.Empty(t, gotWarnings)
+
+	var includeTracking int
+	require.NoError(t, sqlDB.QueryRow(`SELECT include_tracking FROM activity_address
+		WHERE lookup_kind = 'from' AND from_address = ?`, upgradeAddress.Hex()).Scan(&includeTracking))
+	require.Equal(t, 1, includeTracking, "the sticky includeTracking flag survives")
+	var nonFrom int
+	require.NoError(t, sqlDB.QueryRow("SELECT COUNT(*) FROM activity_bridge WHERE lookup_kind <> 'from'").
+		Scan(&nonFrom))
+	require.Zero(t, nonFrom)
 }
