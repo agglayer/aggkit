@@ -597,6 +597,37 @@ func TestArchivedParametersWithoutAgglayerClient(t *testing.T) {
 	require.Equal(t, string(archived), string(again))
 }
 
+// TestRedactedParametersSameForRelativeAndAbsoluteConfigPath: the archived parameters do not depend on how
+// --config was typed. With an absolute path in the file and a relative --config, local paths used to be
+// reduced against the relative directory (filepath.Rel failed, the path was archived as its base name), so
+// a retry with the other spelling was refused for good with ErrParametersConflict.
+func TestRedactedParametersSameForRelativeAndAbsoluteConfigPath(t *testing.T) { //nolint:paralleltest // t.Chdir
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "sub")
+	require.NoError(t, os.MkdirAll(sub, 0o700))
+	absolute := writeTestParameters(t, sub, "parameters.toml", filepath.Join(sub, "runs", "r5"))
+	want, err := redactedParametersTOML(absolute)
+	require.NoError(t, err)
+	options, ok := decodeTOML(t, want)[parameterOptions].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "runs/r5", options["outputDir"], "an absolute path inside the config dir stays relative to it")
+	require.Equal(t, []any{"notes/run.md", "extra.txt"}, options["archiveMetaFiles"])
+
+	for _, tc := range []struct{ cwd, config string }{
+		{cwd: sub, config: "parameters.toml"},
+		{cwd: dir, config: "./sub/parameters.toml"},
+		{cwd: filepath.Join(sub, "runs"), config: "../parameters.toml"},
+	} {
+		require.NoError(t, os.MkdirAll(tc.cwd, 0o700))
+		t.Chdir(tc.cwd)
+		cfg, err := LoadConfig(tc.config)
+		require.NoError(t, err)
+		got, err := redactedParametersTOML(cfg)
+		require.NoError(t, err)
+		require.Equal(t, string(want), string(got), "--config %s from %s", tc.config, tc.cwd)
+	}
+}
+
 // TestAgglayerClientSettingsInClear: the settings of the agglayer client other than its URL are not
 // sensitive and are archived as they are (cache, rate limits, message size, retry exclusions), so the file
 // reads back to the same client config.

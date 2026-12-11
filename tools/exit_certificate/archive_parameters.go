@@ -225,7 +225,9 @@ func parametersSourceFormat(configPath string) string {
 func redactedParametersTOML(cfg *Config) ([]byte, error) {
 	r := &parametersRedactor{cfg: cfg}
 	if cfg.ConfigPath != "" {
-		r.configDir = filepath.Dir(cfg.ConfigPath)
+		// Absolute, as localPath makes the paths it reduces: the archived bytes must not depend on how --config
+		// was typed (relative or absolute), or a retry of a partial upload would be ErrParametersConflict.
+		r.configDir = absPath(filepath.Dir(cfg.ConfigPath))
 	}
 	params := r.table(reflect.ValueOf(*cfg), "")
 	if signer := redactedSignerConfig(cfg.SignerConfig); signer != nil {
@@ -448,12 +450,22 @@ func (r *parametersRedactor) localPath(p string) string {
 		return ""
 	}
 	if r.configDir != "" {
-		rel, err := filepath.Rel(r.configDir, p)
+		rel, err := filepath.Rel(r.configDir, absPath(p))
 		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			return filepath.ToSlash(rel)
 		}
 	}
 	return filepath.Base(p)
+}
+
+// absPath returns p made absolute against the working directory, the one LoadConfig resolved the relative
+// paths against; p as it is when that fails.
+func absPath(p string) string {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return p
+	}
+	return abs
 }
 
 // previousRun archives options.previousRun: the archive URI of the run when it has one (also when the run
