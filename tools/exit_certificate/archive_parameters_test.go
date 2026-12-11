@@ -193,8 +193,10 @@ func TestRedactURL(t *testing.T) {
 		"https://rpc.example.com/":     "https://rpc.example.com/",
 		"http://127.0.0.1:8545":        "http://127.0.0.1:8545",
 		"http://[::1]:8545":            "http://[::1]:8545",
+		"http://[2001:db8::1]/":        "http://[2001:db8::1]/",
 		"wss://rpc.example.com:443/":   "wss://rpc.example.com:443/",
 		"HTTPS://RPC.example.com:8443": "HTTPS://RPC.example.com:8443",
+		"http://l2_rpc-1.internal:80":  "http://l2_rpc-1.internal:80",
 		// Anything else in it (presumably an API key): dropped and replaced.
 		"https://rpc.example.com/v2/TOKENSECRET":           "https://rpc.example.com/<redacted>",
 		"https://rpc.example.com:8443/x?key=TOKENSECRET#f": "https://rpc.example.com:8443/<redacted>",
@@ -203,23 +205,51 @@ func TestRedactURL(t *testing.T) {
 		"https://rpc.example.com#TOKENSECRET":              "https://rpc.example.com/<redacted>",
 		"https://rpc.example.com/#TOKENSECRET":             "https://rpc.example.com/<redacted>",
 		"https://rpc.example.com?":                         "https://rpc.example.com/<redacted>",
-		"https://user:TOKENSECRET@rpc.example.com":         "https://rpc.example.com/<redacted>",
-		"https://TOKENSECRET@rpc.example.com/":             "https://rpc.example.com/<redacted>",
-		"https://user:TOKENSECRET@rpc.example.com/x":       "https://rpc.example.com/<redacted>",
+		"https://rpc.example.com//":                        "https://rpc.example.com/<redacted>",
 		"http://[::1]:8545/TOKENSECRET":                    "http://[::1]:8545/<redacted>",
 		"wss://rpc.example.com/ws/TOKENSECRET":             "wss://rpc.example.com/<redacted>",
-		"https://rpc.example.com//":                        "https://rpc.example.com/<redacted>",
-		// Not a URL with a scheme and a host: redacted whole.
-		"rpc.example.com/TOKENSECRET": redactedValue,
-		"TOKENSECRET":                 redactedValue,
-		"https://":                    redactedValue,
-		"https://rpc.example.com/%zz/TOKENSECRET": redactedValue, // does not parse
+		// Userinfo is dropped whole: up to the last "@", whatever the password holds.
+		"https://user:TOKENSECRET@rpc.example.com":            "https://rpc.example.com/<redacted>",
+		"https://TOKENSECRET@rpc.example.com/":                "https://rpc.example.com/<redacted>",
+		"https://user:TOKENSECRET@rpc.example.com/x":          "https://rpc.example.com/<redacted>",
+		"https://key:123456@rpc.example.com/":                 "https://rpc.example.com/<redacted>", // numeric password
+		"https://key:TOKEN@SECRET@rpc.example.com:8443":       "https://rpc.example.com:8443/<redacted>",
+		"https://user:TOKENSECRET@[2001:db8::1]:8545/x":       "https://[2001:db8::1]:8545/<redacted>",
+		"https://us%40er:TOKEN%2FSECRET@rpc.example.com:8443": "https://rpc.example.com:8443/<redacted>",
+		// A "/", "?" or "#" before the last "@": a credential holding it, or an "@" in the path or query.
+		// The host cannot be told apart from the credential with certainty: redacted whole.
+		"https://key:123456/x@rpc.example.com/":         redactedValue, // numeric password read as a port
+		"https://key:TOKEN/SECRET@rpc.example.com/":     redactedValue,
+		"https://key:TOKEN?SECRET@rpc.example.com":      redactedValue,
+		"https://key:TOKEN#SECRET@rpc.example.com:8443": redactedValue,
+		"https://key:TOKEN#SEC@RET@[::1]:8545":          redactedValue,
+		"https://rpc.example.com/v2/TOKEN@SECRET":       redactedValue,
+		"https://rpc.example.com/x?key=TOKEN@SECRET":    redactedValue,
+		// Not a clean host[:port] after the scheme: redacted whole.
+		"https://key:123456/x":                    redactedValue, // "port" out of range: a numeric password
+		"https://key:TOKENSECRET/x":               redactedValue, // "port" is not a number
+		"https://rpc.example.com:0/x":             redactedValue,
+		"https://rpc.example.com:8545:1/x":        redactedValue,
+		"https://[::1/TOKENSECRET":                redactedValue,
+		"https://[TOKENSECRET]:8545":              redactedValue,
+		"https://[::1]TOKENSECRET":                redactedValue,
+		"https://[::1%25TOKENSECRET]:8545":        redactedValue, // zone
+		"https://TOKEN SECRET.example.com":        redactedValue,
+		"https://TOKEN%2FSECRET.example.com":      redactedValue,
+		"https://@":                               redactedValue,
+		"https://":                                redactedValue,
+		"https://:8545":                           redactedValue,
+		"rpc.example.com/TOKENSECRET":             redactedValue, // no scheme
+		"TOKENSECRET":                             redactedValue,
+		"1https://rpc.example.com":                redactedValue,
 		"file:///home/operator-HOMESECRET/socket": redactedValue,
 		"mailto:TOKENSECRET@example.com":          redactedValue,
 	} {
 		got := redactURL(raw)
 		require.Equal(t, want, got, raw)
-		require.NotContains(t, got, secretMarker, raw)
+		require.NotContains(t, got, "SECRET", raw)
+		require.NotContains(t, got, "TOKEN", raw)
+		require.NotContains(t, got, "123456", raw)
 	}
 }
 
@@ -228,17 +258,42 @@ func TestRedactGRPCTarget(t *testing.T) {
 	for raw, want := range map[string]string{
 		"":                                     "",
 		"agglayer.example.com:443":             "agglayer.example.com:443",
+		"agglayer.example.com":                 "agglayer.example.com",
 		"localhost:50051":                      "localhost:50051",
+		"[2001:db8::1]:443":                    "[2001:db8::1]:443",
 		"agglayer.example.com:443/TOKENSECRET": "agglayer.example.com:443",
 		"agglayer.example.com:443?token=TOKENSECRET":              "agglayer.example.com:443",
+		"agglayer.example.com:443#TOKENSECRET":                    "agglayer.example.com:443",
 		"user:TOKENSECRET@agglayer.example.com:443":               "agglayer.example.com:443",
+		"user:123456@agglayer.example.com:443":                    "agglayer.example.com:443", // numeric password
+		"user:TOKEN@SECRET@agglayer.example.com:443":              "agglayer.example.com:443",
+		"user:TOKENSECRET@[2001:db8::1]:443/x":                    "[2001:db8::1]:443",
 		"https://user:TOKENSECRET@agglayer.example.com:443/x?y=1": "agglayer.example.com:443",
-		"dns:///agglayer.example.com:443":                         redactedValue, // no authority: not guessed
-		"/TOKENSECRET":                                            redactedValue,
+		"https://agglayer.example.com:443":                        "agglayer.example.com:443",
+		// A "/", "?" or "#" inside the userinfo: cutting there would keep the start of the credential.
+		"user:TOKEN#SECRET@agglayer.example.com:443":         redactedValue,
+		"user:TOKEN/SECRET@agglayer.example.com:443":         redactedValue,
+		"user:TOKEN?SECRET@agglayer.example.com:443":         redactedValue,
+		"user:123456/x@agglayer.example.com:443":             redactedValue,
+		"user:TOKEN#SEC@RET@[2001:db8::1]:443":               redactedValue,
+		"https://user:TOKEN#SECRET@agglayer.example.com:443": redactedValue,
+		"agglayer.example.com:443/x@TOKENSECRET":             redactedValue,
+		// Not a clean host[:port].
+		"user:TOKENSECRET":                redactedValue, // a credential alone: the "port" is not a number
+		"user:123456":                     redactedValue, // numeric password: not a port
+		"dns:agglayer.example.com:443":    redactedValue,
+		"dns:///agglayer.example.com:443": redactedValue, // no authority: not guessed
+		"unix:/run/TOKENSECRET.sock":      redactedValue,
+		"/TOKENSECRET":                    redactedValue,
+		"<AGGLAYER_GRPC_URL>":             redactedValue,
+		"[::1":                            redactedValue,
+		"agglayer.example.com:":           redactedValue,
 	} {
 		got := redactGRPCTarget(raw)
 		require.Equal(t, want, got, raw)
-		require.NotContains(t, got, secretMarker, raw)
+		require.NotContains(t, got, "SECRET", raw)
+		require.NotContains(t, got, "TOKEN", raw)
+		require.NotContains(t, got, "123456", raw)
 	}
 }
 

@@ -5,10 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"net/url"
+	"net/netip"
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 
 	configtypes "github.com/agglayer/aggkit/config/types"
@@ -463,47 +464,144 @@ func (r *parametersRedactor) previousRun(previousRun string) string {
 // redactURL keeps the scheme, host and port of a URL. A URL that has nothing else (no userinfo, no path
 // beyond "/", no query, no fragment) is archived as it is; when it has any of them, presumably an API key,
 // they are all dropped and replaced: <scheme>://<host>/<redacted>. A value that is not a URL with a scheme
-// and a host is redacted whole.
+// and a clean host[:port] is redacted whole (see cleanAuthority: it fails closed, the archive is write-once).
 func redactURL(raw string) string {
 	if raw == "" {
 		return ""
 	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme == "" || u.Host == "" {
+	scheme, rest, ok := strings.Cut(raw, "://")
+	if !ok || !isURLScheme(scheme) {
 		return redactedValue
 	}
-	bare := u.User == nil && (u.Path == "" || u.Path == "/") && u.RawQuery == "" && !u.ForceQuery &&
-		u.Fragment == "" && u.Opaque == ""
+	authority, bare, ok := cleanAuthority(rest)
+	if !ok {
+		return redactedValue
+	}
 	if bare {
 		return raw
 	}
-	return u.Scheme + "://" + u.Host + "/" + redactedValue
+	return scheme + "://" + authority + "/" + redactedValue
 }
 
 // redactGRPCTarget keeps the host:port of a gRPC target, given as host:port or as a URL. Anything else of
-// it (scheme, userinfo, path, query) is dropped; a target without a host is redacted whole.
+// it (scheme, userinfo, path, query) is dropped; a target that does not hold a clean host[:port] is redacted
+// whole (see cleanAuthority).
 func redactGRPCTarget(raw string) string {
 	if raw == "" {
 		return ""
 	}
-	if strings.Contains(raw, "://") {
-		u, err := url.Parse(raw)
-		if err != nil || u.Host == "" {
+	rest := raw
+	if scheme, after, ok := strings.Cut(raw, "://"); ok {
+		if !isURLScheme(scheme) {
 			return redactedValue
 		}
-		return u.Host
+		rest = after
 	}
-	host := raw
-	if i := strings.IndexAny(host, "/?#"); i >= 0 {
-		host = host[:i]
-	}
-	if i := strings.LastIndex(host, "@"); i >= 0 {
-		host = host[i+1:]
-	}
-	if host == "" {
+	authority, _, ok := cleanAuthority(rest)
+	if !ok {
 		return redactedValue
 	}
-	return host
+	return authority
+}
+
+// isURLScheme reports whether s is a URL scheme: a letter followed by letters, digits, "+", "-" or ".".
+func isURLScheme(s string) bool {
+	for i, c := range s {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z':
+		case i > 0 && (c >= '0' && c <= '9' || c == '+' || c == '-' || c == '.'):
+		default:
+			return false
+		}
+	}
+	return s != ""
+}
+
+// cleanAuthority takes what follows the scheme of a URL (or a bare host:port target) and returns its
+// host[:port], without userinfo. bare is true when the value was nothing but that host[:port], optionally
+// followed by "/". ok is false when no host[:port] can be told apart from a credential with certainty, and
+// the caller then redacts the whole value:
+//
+//   - userinfo is whatever precedes the LAST "@" of the value, so a password holding "@" is dropped whole.
+//     It is looked for in the whole value, not only before the first "/", "?" or "#": a password may hold
+//     those too (user:s3cr#et@host), and cutting at them first would keep the start of the credential as
+//     the "host". When one of them does come before the last "@", the value is either such a credential or
+//     an "@" inside a path or query, and no reading of it is safe: it is refused;
+//   - what is left up to the first "/", "?" or "#" must be a host (letters, digits, ".", "-", "_"; or an IP
+//     literal in brackets) with an optional numeric port of 1 to 65535. Anything else is refused: it would
+//     be archived as it is, and it is not known to be a host.
+func cleanAuthority(rest string) (authority string, bare bool, ok bool) {
+	hasUserinfo := false
+	if at := strings.LastIndex(rest, "@"); at >= 0 {
+		if strings.ContainsAny(rest[:at], "/?#") {
+			return "", false, false
+		}
+		rest, hasUserinfo = rest[at+1:], true
+	}
+	authority, tail := rest, ""
+	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+		authority, tail = rest[:i], rest[i:]
+	}
+	if !isHostPort(authority) {
+		return "", false, false
+	}
+	return authority, !hasUserinfo && (tail == "" || tail == "/"), true
+}
+
+// isHostPort reports whether s is a host name, an IPv4 address or a bracketed IPv6 address, optionally
+// followed by ":" and a decimal port of 1 to 65535, and nothing else.
+func isHostPort(s string) bool {
+	host, port, hasPort := s, "", false
+	if strings.HasPrefix(s, "[") {
+		end := strings.Index(s, "]")
+		if end < 0 {
+			return false
+		}
+		addr, err := netip.ParseAddr(s[1:end])
+		if err != nil || !addr.Is6() || addr.Zone() != "" {
+			return false
+		}
+		switch after := s[end+1:]; {
+		case after == "":
+			return true
+		case strings.HasPrefix(after, ":"):
+			return isPort(after[1:])
+		default:
+			return false
+		}
+	}
+	if i := strings.LastIndex(s, ":"); i >= 0 {
+		host, port, hasPort = s[:i], s[i+1:], true
+	}
+	if hasPort && !isPort(port) {
+		return false
+	}
+	if host == "" {
+		return false
+	}
+	for _, c := range host {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '.', c == '-', c == '_':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// isPort reports whether s is a decimal port number from 1 to 65535.
+func isPort(s string) bool {
+	const maxPortDigits, maxPort = 5, 65535
+	if s == "" || len(s) > maxPortDigits {
+		return false
+	}
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	port, err := strconv.Atoi(s)
+	return err == nil && port >= 1 && port <= maxPort
 }
 
 // redactedSignerConfig archives the signer config: its Method in clear and every other key redacted,
