@@ -895,7 +895,10 @@ certificate, how the agglayer was reached.
 - **Stored uncompressed** as `<prefix>/exit-certificate-parameters.toml`, like the manifest.
 - **Local copy.** The same bytes are written to `outputDir/exit-certificate-parameters.toml`, by the real
   upload and by `--dry-run` (the only file a dry run writes), so they can be read before and after archiving.
-  The copy is derived from the config: every run of the step rewrites it. Like the local `archive-manifest.json`
+  Every run of the step rewrites it, and it always ends as the object the archive holds, matching the
+  `parameters` entry of the manifest: when the archive keeps other parameters than the ones of this attempt
+  (see below) the copy is those, read back and verified, and when the archived run has none (manifest
+  version 1) there is no copy. Like the local `archive-manifest.json`
   it is not a file of the run: it is never uploaded as `<path>.zst`, never listed in `files`, and its presence
   does not change a re-upload.
 - **Always archived.** Every manifest of version 2 has the `parameters` entry; an upload without parameters
@@ -928,12 +931,13 @@ its name listed in a comment at the top.
 | Options that shape the certificate: `skipSCLockedValue`, `nativeSCLockedFromContracts`, `capMode`, `genesisPrefundETHWei`, `extraErc20Contracts`, `ignoreGenesisBalance`, `ignoreBalanceMismatch`, `ignoreUnclaimed`, `ignoreUnsupportedL2Events`, `ignoreLERMismatch`, `pendingClaimMessages`, `verifyNewLocalExitRootUsingShadowFork`, `useAgglayerAdminToStepFCheck`, `deltaMode`, `allowDeltaExitsWithoutLedger` | in clear |
 | Tuning: `blockRange`, `concurrencyLimit`, `rpcBatchSize`, `rpcDelayMs` | in clear |
 | `bridgeServiceType`, `archiveURI`, `previousRun` when it is a `gs://` archive (also when the run was downloaded from one) | in clear |
-| Agglayer client (`options.agglayerClient`), everything but the URL: `GRPC.UseTLS`, `GRPC.MinConnectTimeout`, `GRPC.RequestTimeout`, `GRPC.MaxDecodingMessageSize`, `GRPC.Retry` (`InitialBackoff`, `MaxBackoff`, `BackoffMultiplier`, `MaxAttempts`, `Excluded`), `Cached`, `ConfigurationCache`, `APIRateLimits`; `signerConfig.Method` | in clear |
+| Agglayer client (`options.agglayerClient`), every setting it has today but the URL: `GRPC.UseTLS`, `GRPC.MinConnectTimeout`, `GRPC.RequestTimeout`, `GRPC.MaxDecodingMessageSize`, `GRPC.Retry` (`InitialBackoff`, `MaxBackoff`, `BackoffMultiplier`, `MaxAttempts`, `Excluded[].ServiceName`/`MethodName`), `Cached`, `ConfigurationCache` (`TTL`, `Capacity`, the per-method policies), `APIRateLimits[]` (`MethodName`, `RateLimit.NumRequests`/`Interval`); `signerConfig.Method`. The table is left out when the config has no agglayer client | in clear |
 | Anything else (future fields) | text: `"<redacted>"`; booleans, numbers, addresses, durations: in clear |
 
 The hosts of the URLs stay visible: which RPC provider was used, and the agglayer and bridge-service hosts.
-The allow-list is `archivedParameterRules` in `archive_parameters.go`; a unit test fails when a field of the
-config has no rule there, so adding a config field forces the decision.
+The allow-list is `archivedParameterRules` in `archive_parameters.go`, one rule per field, nested structs and
+the elements of lists included; a unit test fails when a field of the config, or of a struct it embeds (the
+agglayer client's), has no rule there, so adding a field forces the decision.
 
 **Runs already archived.** Nothing is ever overwritten:
 
@@ -943,7 +947,8 @@ config has no rule there, so adding a config field forces the decision.
   are not part of what identifies a run: the files are);
 - a retry after a **partial** upload reuses the parameters object if it is already there. If the retry would
   archive other parameters (the config or the tool changed in between), the object of the first attempt is kept
-  and the manifest describes that one; the step logs a warning with both hashes.
+  and the manifest describes that one; the step logs a warning with both hashes, and the local copy (and what
+  `--dry-run` prints) is the object that is kept.
 
 Run [`--dry-run --step upload`](#dry-run----dry-run) first to read the redacted parameters before they are
 archived.

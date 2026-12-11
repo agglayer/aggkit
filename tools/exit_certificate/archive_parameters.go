@@ -26,13 +26,15 @@ const redactedValue = "<redacted>"
 // --permissive ("true"; absent otherwise). CLI-only flags are not part of the archived parameters.
 const manifestInfoPermissive = "permissive"
 
-// Keys of the parameters that are handled by name: signerConfig is not a tagged field of Config, and
-// allowDeltaExitsWithoutLedger is refused by LoadConfig outside the delta mode.
+// Keys of the parameters that are handled by name: signerConfig is not a tagged field of Config,
+// allowDeltaExitsWithoutLedger is refused by LoadConfig outside the delta mode, and agglayerClient is left
+// out when the config has no client.
 const (
 	parameterSignerConfig                 = "signerConfig"
 	parameterSignerMethod                 = "Method"
 	parameterOptions                      = "options"
 	parameterAllowDeltaExitsWithoutLedger = "allowDeltaExitsWithoutLedger"
+	parameterAgglayerClient               = "agglayerClient"
 )
 
 // parameterRule says how a config field is written in the archived parameters.
@@ -46,8 +48,8 @@ const (
 	// address, a duration) is archived as it is. A value that cannot be written at all (a map, say) is left
 	// out and named in the header of the file.
 	ruleRedact parameterRule = iota
-	// ruleClear archives the value as it is. On a struct, or a list of structs, it archives every field
-	// below it: only use it there when nothing in that subtree can hold a secret.
+	// ruleClear archives the value as it is. It is a rule for one value (or a list of them), never for a
+	// struct: the fields of a struct each need their own rule (ruleTable).
 	ruleClear
 	// ruleURL keeps the scheme, host and port of a URL and drops userinfo, path, query and fragment (many
 	// providers put the API key in the path): https://host/<redacted>. A URL with none of them is kept as
@@ -62,14 +64,16 @@ const (
 	// rulePreviousRun is options.previousRun: an archive URI (gs://) is kept, a local directory is a
 	// ruleLocalPath.
 	rulePreviousRun
-	// ruleTable descends into a struct: each of its fields has its own rule, by its dotted path.
+	// ruleTable descends into a struct, or into each struct of a list: each of its fields has its own rule,
+	// by its dotted path (the elements of a list share the path of the list).
 	ruleTable
 )
 
 // archivedParameterRules is the allow-list of the archived parameters: the rule of every config field, by
 // its dotted path in the parameters file. A field that is not here is redacted (ruleRedact). Every field of
-// Config and Options must be listed here or in runtimeOnlyParameters: TestArchivedParameterRulesCoverConfig
-// fails otherwise, so adding a config field forces the decision.
+// Config and Options, and of every struct below them that is a ruleTable (the agglayer client and its nested
+// structs, which live in other packages), must be listed here or in runtimeOnlyParameters:
+// TestArchivedParameterRulesCoverConfig fails otherwise, so adding a field to any of them forces the decision.
 var archivedParameterRules = map[string]parameterRule{
 	// network and contracts
 	"l2RpcUrl":                ruleURL,
@@ -125,23 +129,39 @@ var archivedParameterRules = map[string]parameterRule{
 	"options.recoveriesPath":  ruleLocalPath,
 	"options.deltaExitsFile":  ruleLocalPath,
 	// agglayer client: where it connects, TLS, timeouts, retries, message size, response cache and rate
-	// limits (none of them is sensitive). A field added to these structs later has no rule: redacted.
-	"options.agglayerClient":                              ruleTable,
-	"options.agglayerClient.GRPC":                         ruleTable,
-	"options.agglayerClient.GRPC.URL":                     ruleGRPCTarget,
-	"options.agglayerClient.GRPC.UseTLS":                  ruleClear,
-	"options.agglayerClient.GRPC.MinConnectTimeout":       ruleClear,
-	"options.agglayerClient.GRPC.RequestTimeout":          ruleClear,
-	"options.agglayerClient.GRPC.Retry":                   ruleTable,
-	"options.agglayerClient.GRPC.Retry.InitialBackoff":    ruleClear,
-	"options.agglayerClient.GRPC.Retry.MaxBackoff":        ruleClear,
-	"options.agglayerClient.GRPC.Retry.BackoffMultiplier": ruleClear,
-	"options.agglayerClient.GRPC.Retry.MaxAttempts":       ruleClear,
-	"options.agglayerClient.GRPC.Retry.Excluded":          ruleClear, // gRPC service and method names
-	"options.agglayerClient.GRPC.MaxDecodingMessageSize":  ruleClear,
-	"options.agglayerClient.Cached":                       ruleClear,
-	"options.agglayerClient.ConfigurationCache":           ruleClear, // TTL, capacity, per-method policy
-	"options.agglayerClient.APIRateLimits":                ruleClear, // method name, requests per interval
+	// limits (none of them is sensitive). Every field is listed: one added to these structs later has no
+	// rule, so it is redacted until it gets one.
+	"options.agglayerClient":                                 ruleTable,
+	"options.agglayerClient.GRPC":                            ruleTable,
+	"options.agglayerClient.GRPC.URL":                        ruleGRPCTarget,
+	"options.agglayerClient.GRPC.UseTLS":                     ruleClear,
+	"options.agglayerClient.GRPC.MinConnectTimeout":          ruleClear,
+	"options.agglayerClient.GRPC.RequestTimeout":             ruleClear,
+	"options.agglayerClient.GRPC.Retry":                      ruleTable,
+	"options.agglayerClient.GRPC.Retry.InitialBackoff":       ruleClear,
+	"options.agglayerClient.GRPC.Retry.MaxBackoff":           ruleClear,
+	"options.agglayerClient.GRPC.Retry.BackoffMultiplier":    ruleClear,
+	"options.agglayerClient.GRPC.Retry.MaxAttempts":          ruleClear,
+	"options.agglayerClient.GRPC.Retry.Excluded":             ruleTable, // list of gRPC methods
+	"options.agglayerClient.GRPC.Retry.Excluded.ServiceName": ruleClear,
+	"options.agglayerClient.GRPC.Retry.Excluded.MethodName":  ruleClear,
+	"options.agglayerClient.GRPC.MaxDecodingMessageSize":     ruleClear,
+	"options.agglayerClient.Cached":                          ruleClear,
+	"options.agglayerClient.ConfigurationCache":              ruleTable,
+	"options.agglayerClient.ConfigurationCache.TTL":          ruleClear,
+	"options.agglayerClient.ConfigurationCache.Capacity":     ruleClear,
+	// per-method policies of the response cache: cached, passthrough or forbidden
+	"options.agglayerClient.ConfigurationCache.SendCertificate":                   ruleClear,
+	"options.agglayerClient.ConfigurationCache.GetCertificateHeader":              ruleClear,
+	"options.agglayerClient.ConfigurationCache.GetEpochConfiguration":             ruleClear,
+	"options.agglayerClient.ConfigurationCache.GetLatestSettledCertificateHeader": ruleClear,
+	"options.agglayerClient.ConfigurationCache.GetLatestPendingCertificateHeader": ruleClear,
+	"options.agglayerClient.ConfigurationCache.GetNetworkInfo":                    ruleClear,
+	"options.agglayerClient.APIRateLimits":                                        ruleTable, // list
+	"options.agglayerClient.APIRateLimits.MethodName":                             ruleClear,
+	"options.agglayerClient.APIRateLimits.RateLimit":                              ruleTable,
+	"options.agglayerClient.APIRateLimits.RateLimit.NumRequests":                  ruleClear,
+	"options.agglayerClient.APIRateLimits.RateLimit.Interval":                     ruleClear,
 }
 
 // runtimeOnlyParameters are the fields of Config and Options that are not parameters, by Go field path:
@@ -172,9 +192,15 @@ func archiveParameters(cfg *Config) (*runarchive.Parameters, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &runarchive.Parameters{
+	params := &runarchive.Parameters{
 		Data: data, SourceFormat: parametersSourceFormat(cfg.ConfigPath), SourceSHA256: cfg.ConfigSHA256,
-	}, nil
+	}
+	// Checked here, not only by the upload: nothing is written, not even the local copy, for parameters the
+	// archive would refuse (too large, say).
+	if err := params.Validate(); err != nil {
+		return nil, err
+	}
+	return params, nil
 }
 
 // parametersSourceFormat is the format LoadConfig reads the file at configPath as: TOML for a .toml
@@ -199,9 +225,17 @@ func redactedParametersTOML(cfg *Config) ([]byte, error) {
 	if signer := redactedSignerConfig(cfg.SignerConfig); signer != nil {
 		params[parameterSignerConfig] = signer
 	}
-	// LoadConfig refuses the option outside the delta mode, even set to false.
-	if options, ok := params[parameterOptions].(map[string]any); ok && !cfg.Options.DeltaMode {
-		delete(options, parameterAllowDeltaExitsWithoutLedger)
+	if options, ok := params[parameterOptions].(map[string]any); ok {
+		// LoadConfig refuses the option outside the delta mode, even set to false.
+		if !cfg.Options.DeltaMode {
+			delete(options, parameterAllowDeltaExitsWithoutLedger)
+		}
+		// A config without options.agglayerClient has no gRPC client (LoadConfig fills GRPC with its
+		// defaults as soon as the table is there): the table is left out, so reading the archived file back
+		// does not configure a client the run did not have.
+		if cfg.Options.AgglayerClient.GRPC == nil {
+			delete(options, parameterAgglayerClient)
+		}
 	}
 
 	body, err := toml.Marshal(params)
@@ -350,15 +384,9 @@ func clearLeaf(v reflect.Value) (any, bool) {
 }
 
 // clearParameter converts a value archived in clear into what the TOML encoder writes and LoadConfig reads
-// back; ok is false for a type it does not know, and for a nil pointer (nothing to archive). A struct is
-// archived whole, field by field.
+// back; ok is false for a type it does not know. A struct is one of them (but for the types clearLeaf
+// writes as one value): its fields are never copied without looking at their rules.
 func clearParameter(v reflect.Value) (any, bool) {
-	for v.Kind() == reflect.Pointer {
-		if v.IsNil() {
-			return nil, false
-		}
-		v = v.Elem()
-	}
 	if plain, ok := clearLeaf(v); ok {
 		return plain, true
 	}
@@ -386,18 +414,6 @@ func clearParameter(v reflect.Value) (any, bool) {
 			list = append(list, item)
 		}
 		return list, true
-	case reflect.Struct:
-		table := make(map[string]any, v.NumField())
-		for i := range v.NumField() {
-			name, ok := parameterName(v.Type().Field(i))
-			if !ok {
-				continue
-			}
-			if item, ok := clearParameter(v.Field(i)); ok {
-				table[name] = item
-			}
-		}
-		return table, true
 	}
 	return nil, false
 }

@@ -83,6 +83,14 @@ type Parameters struct {
 	SourceSHA256 string
 }
 
+// Validate reports whether the parameters can be archived: present, not empty, within the size limit of
+// the object and with a known source. Upload and PlanUpload check it before anything else; a caller that
+// writes the parameters somewhere first (a local copy) checks it before that.
+func (p *Parameters) Validate() error {
+	_, err := p.entry()
+	return err
+}
+
 // entry returns the manifest entry of the parameters as this upload would store them.
 func (p *Parameters) entry() (*ParametersEntry, error) {
 	if p == nil {

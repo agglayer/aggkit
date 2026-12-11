@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/agglayer/aggkit/agglayer"
 	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive"
 	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive/archivetest"
 	"github.com/ethereum/go-ethereum/common"
@@ -241,56 +242,68 @@ func TestRedactGRPCTarget(t *testing.T) {
 	}
 }
 
-// TestArchivedParameterRulesCoverConfig is the guard of the allow-list: every field of Config and Options
-// that the parameters file can set must have an explicit rule in archivedParameterRules, and every field
-// it cannot set (json:"-") must be listed in runtimeOnlyParameters. A new config field fails here until
-// someone decides whether it may be archived in clear. Until then it is redacted anyway (ruleRedact is the
-// rule of a field without one): see TestUnknownParametersAreRedacted.
+// TestArchivedParameterRulesCoverConfig is the guard of the allow-list: every field the parameters file can
+// set must have an explicit rule in archivedParameterRules, in Config, in Options and in every struct below
+// them that is archived as a table (the agglayer client and its nested structs, defined in other packages,
+// lists of structs included). Every field it cannot set (json:"-") must be listed in runtimeOnlyParameters.
+// A new field fails here until someone decides whether it may be archived in clear. Until then its text is
+// redacted anyway (ruleRedact is the rule of a field without one): see TestUnknownParametersAreRedacted.
 func TestArchivedParameterRulesCoverConfig(t *testing.T) {
 	t.Parallel()
-	check := func(typ reflect.Type, prefix, goPrefix string) {
+	covered := map[string]struct{}{}
+	var check func(typ reflect.Type, prefix, goPrefix string)
+	check = func(typ reflect.Type, prefix, goPrefix string) {
 		for i := range typ.NumField() {
 			f := typ.Field(i)
 			name, isParameter := parameterName(f)
 			if !isParameter {
-				if goPrefix+f.Name == "SignerConfig" { // redactedSignerConfig: only Method in clear
+				if !f.IsExported() || goPrefix+f.Name == "SignerConfig" { // redactedSignerConfig: only Method in clear
 					continue
 				}
 				require.Contains(t, runtimeOnlyParameters, goPrefix+f.Name,
 					"%s%s is not read from the parameters file: list it in runtimeOnlyParameters", goPrefix, f.Name)
 				continue
 			}
-			require.Contains(t, archivedParameterRules, prefix+name, "config field %s%s (%q) has no rule in "+
+			path := prefix + name
+			require.Contains(t, archivedParameterRules, path, "config field %s%s (%q) has no rule in "+
 				"archivedParameterRules: decide whether it is archived in clear (ruleClear), reduced (ruleURL, "+
-				"ruleLocalPath...) or redacted (ruleRedact), and add it", goPrefix, f.Name, prefix+name)
+				"ruleLocalPath...) or redacted (ruleRedact), and add it", goPrefix, f.Name, path)
+			covered[path] = struct{}{}
+
+			// A table, or a list of tables: every field below needs its rule too.
+			ft := f.Type
+			for ft.Kind() == reflect.Pointer || ft.Kind() == reflect.Slice {
+				ft = ft.Elem()
+			}
+			isStruct := ft.Kind() == reflect.Struct
+			if _, leaf := clearLeaf(reflect.New(ft).Elem()); leaf {
+				isStruct = false
+			}
+			switch rule := archivedParameterRules[path]; {
+			case rule == ruleTable:
+				require.True(t, isStruct, "%s is a ruleTable but %s is not a struct", path, ft)
+				check(ft, path+".", goPrefix+f.Name+".")
+			case isStruct:
+				// Only ruleRedact may sit on a struct without rules for its fields: it walks it redacting.
+				require.Equal(t, ruleRedact, rule, "%s is a struct (%s): give it ruleTable and a rule per field, "+
+					"a rule for one value would not look at what it contains", path, ft)
+			}
 		}
 	}
 	check(reflect.TypeFor[Config](), "", "")
-	check(reflect.TypeFor[Options](), "options.", "Options.")
 
+	// The structs of other packages the walk must have reached.
+	for _, path := range []string{
+		"options.agglayerClient.GRPC.Retry.Excluded.ServiceName",
+		"options.agglayerClient.ConfigurationCache.GetNetworkInfo",
+		"options.agglayerClient.APIRateLimits.RateLimit.Interval",
+	} {
+		require.Contains(t, covered, path)
+	}
 	// No stale rule: each one names a field that exists (a renamed field would silently lose its rule and be
-	// redacted), and its parent is a table.
+	// redacted).
 	for path := range archivedParameterRules {
-		typ := reflect.TypeFor[Config]()
-		parent := ""
-		for _, key := range strings.Split(path, ".") {
-			if parent != "" {
-				require.Equal(t, ruleTable, archivedParameterRules[parent], "%s: %s is not a table", path, parent)
-			}
-			for typ.Kind() == reflect.Pointer {
-				typ = typ.Elem()
-			}
-			require.Equal(t, reflect.Struct, typ.Kind(), "%s: %s is not a struct", path, parent)
-			found := false
-			for i := range typ.NumField() {
-				if name, ok := parameterName(typ.Field(i)); ok && name == key {
-					typ, found = typ.Field(i).Type, true
-					break
-				}
-			}
-			require.True(t, found, "archivedParameterRules has %q, which is not a config field", path)
-			parent = strings.TrimPrefix(parent+"."+key, ".")
-		}
+		require.Contains(t, covered, path, "archivedParameterRules has %q, which is not a config field", path)
 	}
 	for path := range runtimeOnlyParameters {
 		typ := reflect.TypeFor[Config]()
@@ -377,6 +390,133 @@ func TestUnknownParametersAreRedacted(t *testing.T) {
 	require.Equal(t, "42s", nested["RequestTimeout"])
 	require.Contains(t, nested, "Retry")
 	require.Empty(t, r.omitted)
+}
+
+// TestFutureFieldsOfAllowedStructsAreRedacted: the structs of the agglayer client are archived field by
+// field, each by its own rule, so a text field added to one of them later (also to the elements of a list)
+// is redacted until it gets a rule, while the fields known today stay in clear.
+func TestFutureFieldsOfAllowedStructsAreRedacted(t *testing.T) {
+	t.Parallel()
+	type futureMethod struct {
+		ServiceName string
+		MethodName  string
+		AuthToken   string
+	}
+	type futureRateLimit struct {
+		NumRequests int
+		Interval    string
+		Secret      string
+	}
+	type futureAPIRateLimit struct {
+		MethodName string
+		RateLimit  futureRateLimit
+		APIKey     string
+	}
+	type futureCache struct {
+		TTL            string
+		Capacity       uint64
+		GetNetworkInfo string
+		APIKey         string
+		Credentials    *futureMethod
+	}
+	type futureRetry struct {
+		MaxAttempts int
+		Excluded    []futureMethod
+	}
+	type futureGRPC struct {
+		URL   string
+		Retry *futureRetry
+		Token string
+	}
+	type futureClient struct {
+		GRPC               *futureGRPC
+		Cached             bool
+		ConfigurationCache *futureCache
+		APIRateLimits      []futureAPIRateLimit
+		Password           string
+	}
+	r := &parametersRedactor{cfg: &Config{}}
+	got, ok := r.value(reflect.ValueOf(futureClient{
+		GRPC: &futureGRPC{
+			URL: "agglayer.example.com:443/FUTURESECRET", Token: "FUTURESECRET",
+			Retry: &futureRetry{MaxAttempts: 3, Excluded: []futureMethod{
+				{ServiceName: "svc", MethodName: "m", AuthToken: "FUTURESECRET"},
+			}},
+		},
+		Cached: true,
+		ConfigurationCache: &futureCache{
+			TTL: "30s", Capacity: 4, GetNetworkInfo: "cached", APIKey: "FUTURESECRET",
+			Credentials: &futureMethod{ServiceName: "FUTURESECRET"},
+		},
+		APIRateLimits: []futureAPIRateLimit{{
+			MethodName: "SendCertificate", APIKey: "FUTURESECRET",
+			RateLimit: futureRateLimit{NumRequests: 3, Interval: "1m", Secret: "FUTURESECRET"},
+		}},
+		Password: "FUTURESECRET",
+	}), "options.agglayerClient")
+	require.True(t, ok)
+	require.Equal(t, map[string]any{
+		"GRPC": map[string]any{
+			"URL": "agglayer.example.com:443", "Token": redactedValue,
+			"Retry": map[string]any{"MaxAttempts": int64(3), "Excluded": []any{
+				map[string]any{"ServiceName": "svc", "MethodName": "m", "AuthToken": redactedValue},
+			}},
+		},
+		"Cached": true,
+		"ConfigurationCache": map[string]any{
+			"TTL": "30s", "Capacity": int64(4), "GetNetworkInfo": "cached", "APIKey": redactedValue,
+			"Credentials": map[string]any{"ServiceName": redactedValue, "MethodName": "", "AuthToken": ""},
+		},
+		"APIRateLimits": []any{map[string]any{
+			"MethodName": "SendCertificate", "APIKey": redactedValue,
+			"RateLimit": map[string]any{"NumRequests": int64(3), "Interval": "1m", "Secret": redactedValue},
+		}},
+		"Password": redactedValue,
+	}, got)
+	encoded, err := toml.Marshal(got)
+	require.NoError(t, err)
+	require.NotContains(t, string(encoded), "FUTURESECRET")
+
+	// A value that cannot be written is named in the header wherever it is, not dropped in silence:
+	// ConfigurationCache.Capacity is a uint64 and TOML integers stop at int64.
+	cfg := writeTestParameters(t, t.TempDir(), "parameters.toml", "out")
+	cfg.Options.AgglayerClient.ConfigurationCache = &agglayer.CacheConfig{Capacity: math.MaxUint64}
+	data, err := redactedParametersTOML(cfg)
+	require.NoError(t, err)
+	require.Contains(t, string(data),
+		"not archived (not in the allow-list): options.agglayerClient.ConfigurationCache.Capacity\n")
+	require.NotContains(t, string(data), "Capacity =")
+}
+
+// TestArchivedParametersWithoutAgglayerClient: a config without options.agglayerClient has no gRPC client,
+// and neither has the archived file read back (the table alone would make LoadConfig install the default
+// client, localhost:50051). Archiving it again gives the same bytes.
+func TestArchivedParametersWithoutAgglayerClient(t *testing.T) {
+	t.Parallel()
+	content := strings.ReplaceAll(testParametersTOML, "%OUTPUT_DIR%", "out")
+	start := strings.Index(content, "[options.agglayerClient.GRPC]")
+	end := strings.Index(content, "[signerConfig]")
+	require.True(t, start > 0 && end > start)
+	p := filepath.Join(t.TempDir(), "parameters.toml")
+	require.NoError(t, os.WriteFile(p, []byte(content[:start]+content[end:]), 0o600))
+	cfg, err := LoadConfig(p)
+	require.NoError(t, err)
+	require.Nil(t, cfg.Options.AgglayerClient.GRPC)
+
+	archived, err := redactedParametersTOML(cfg)
+	require.NoError(t, err)
+	require.NotContains(t, string(archived), "agglayerClient")
+	require.NotContains(t, string(archived), "not archived")
+
+	back := filepath.Join(t.TempDir(), runarchive.ParametersFile)
+	require.NoError(t, os.WriteFile(back, archived, 0o600))
+	reloaded, err := LoadConfig(back)
+	require.NoError(t, err)
+	require.Nil(t, reloaded.Options.AgglayerClient.GRPC, "no client appears by reading the archived file")
+	require.Equal(t, cfg.Options.AgglayerClient, reloaded.Options.AgglayerClient)
+	again, err := redactedParametersTOML(reloaded)
+	require.NoError(t, err)
+	require.Equal(t, string(archived), string(again))
 }
 
 // TestAgglayerClientSettingsInClear: the settings of the agglayer client other than its URL are not
@@ -623,7 +763,7 @@ func TestUploadArchivesParameters(t *testing.T) {
 
 	// Uploading again is a no-op with the local copy of the parameters present (it is not a file of the run),
 	// and also with other parameters (they are not part of the run's identity): the archive keeps what it
-	// has, and the local copy is rewritten from the config.
+	// has, and the local copy is still the archived object, not the parameters of this attempt.
 	require.NoError(t, runUpload(ctx, cfg, open))
 	require.Len(t, objs.Creates, n)
 	cfg.Options.ConcurrencyLimit++
@@ -634,7 +774,7 @@ func TestUploadArchivesParameters(t *testing.T) {
 	require.Equal(t, string(stored), string(after))
 	localCopy, err = os.ReadFile(filepath.Join(cfg.Options.OutputDir, runarchive.ParametersFile))
 	require.NoError(t, err)
-	require.NotEqual(t, string(stored), string(localCopy))
+	require.Equal(t, string(stored), string(localCopy))
 }
 
 func mustJSON(t *testing.T, v any) []byte {
@@ -673,6 +813,8 @@ func TestUploadOverVersion1Run(t *testing.T) {
 		require.Empty(t, objs.Creates)
 		_, ok := objs.Get(loc.ObjectName(runarchive.ParametersFile))
 		require.False(t, ok, "no parameters are added to a run archived without them")
+		require.NoFileExists(t, filepath.Join(cfg.Options.OutputDir, runarchive.ParametersFile),
+			"no local copy of parameters the archive does not hold")
 		got, _ := objs.Get(manifestName)
 		require.Equal(t, string(v1), string(got))
 	}
@@ -693,7 +835,8 @@ func TestDryRunUploadShowsRedactedParameters(t *testing.T) {
 	params, err := archiveParameters(cfg)
 	require.NoError(t, err)
 
-	report := dryRunParametersReport(loc, params)
+	entry := &runarchive.ParametersEntry{SourceFormat: params.SourceFormat, SourceSHA256: params.SourceSHA256}
+	report := dryRunParametersReport(loc, params.Data, entry, true)
 	require.Contains(t, report, "DRY RUN")
 	require.Contains(t, report, loc.ObjectName(runarchive.ParametersFile))
 	require.Contains(t, report, "from the toml file with sha256 "+cfg.ConfigSHA256)
@@ -732,4 +875,118 @@ func TestDryRunUploadShowsRedactedParameters(t *testing.T) {
 	require.Equal(t, string(stored), string(written))
 	_, asRunFile := objs.Get(loc.ObjectName(runarchive.ParametersFile + ".zst"))
 	require.False(t, asRunFile)
+}
+
+// TestUploadKeepsParametersOfPartialUpload: a retry after a partial upload, with a config that changed in
+// between, keeps the parameters object of the first attempt. The local copy, the dry-run report and the
+// local manifest all describe that object, the one the archive holds, not the parameters of the retry.
+func TestUploadKeepsParametersOfPartialUpload(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	cfg, loc := uploadParametersRun(t, "parameters.toml")
+	objs := &archivetest.Objects{}
+	open := archivetest.Opener(t, objs)
+	require.NoError(t, runUpload(ctx, cfg, open))
+	dir := cfg.Options.OutputDir
+	local := filepath.Join(dir, runarchive.ParametersFile)
+	first, ok := objs.Get(loc.ObjectName(runarchive.ParametersFile))
+	require.True(t, ok)
+
+	// The upload "did not complete": no manifest in the archive nor in the output dir. Then the config changes.
+	objs.Delete(loc.ObjectName(runarchive.ManifestFile))
+	require.NoError(t, os.Remove(filepath.Join(dir, runarchive.ManifestFile)))
+	objs.Creates = nil
+	cfg.Options.ConcurrencyLimit += 5
+	candidate, err := archiveParameters(cfg)
+	require.NoError(t, err)
+	require.NotEqual(t, string(first), string(candidate.Data))
+
+	sum := sha256.Sum256(first)
+	kept := &runarchive.ParametersEntry{SHA256: hex.EncodeToString(sum[:]), SourceFormat: "toml", SourceSHA256: "x"}
+	report := dryRunParametersReport(loc, first, kept, false)
+	require.Contains(t, report, "already holds other parameters")
+	require.Contains(t, report, string(first))
+	require.NotContains(t, report, string(candidate.Data))
+
+	for _, dryRun := range []bool{true, false} {
+		cfg.Options.DryRun = dryRun
+		require.NoError(t, os.WriteFile(local, []byte("stale"), 0o600))
+		require.NoError(t, runUpload(ctx, cfg, open))
+		written, err := os.ReadFile(local)
+		require.NoError(t, err)
+		require.Equal(t, string(first), string(written), "dry run %t: the local copy is the archived object", dryRun)
+		stored, _ := objs.Get(loc.ObjectName(runarchive.ParametersFile))
+		require.Equal(t, string(first), string(stored), "never overwritten")
+	}
+	require.Equal(t, []string{loc.ObjectName(runarchive.ManifestFile)}, objs.Creates)
+	var m runarchive.Manifest
+	require.NoError(t, loadJSON(dir, runarchive.ManifestFile, &m))
+	require.Equal(t, hex.EncodeToString(sum[:]), m.Parameters.SHA256, "the manifest describes the local copy")
+}
+
+// TestLocalParametersNotWrittenThroughSymlinks: the local copy never follows a symlink, neither at its own
+// name nor at the name of a temp file: a file outside the output dir is not truncated nor overwritten.
+func TestLocalParametersNotWrittenThroughSymlinks(t *testing.T) {
+	t.Parallel()
+	for _, dryRun := range []bool{true, false} {
+		cfg, _ := uploadParametersRun(t, "parameters.toml")
+		cfg.Options.DryRun = dryRun
+		dir := cfg.Options.OutputDir
+		outside := filepath.Join(t.TempDir(), "victim.txt")
+		require.NoError(t, os.WriteFile(outside, []byte("do not touch"), 0o600))
+		local := filepath.Join(dir, runarchive.ParametersFile)
+		require.NoError(t, os.Symlink(outside, local))
+		require.NoError(t, os.Symlink(outside, local+".partial"))
+
+		// The stray .partial symlink is not a file of the run to the real upload either, but CollectFiles
+		// refuses symlinks: remove it once the local copy is written, as the point here is that write.
+		params, err := archiveParameters(cfg)
+		require.NoError(t, err)
+		require.NoError(t, writeLocalParameters(dir, params.Data))
+
+		victim, err := os.ReadFile(outside)
+		require.NoError(t, err)
+		require.Equal(t, "do not touch", string(victim), "dry run %t", dryRun)
+		info, err := os.Lstat(local)
+		require.NoError(t, err)
+		require.True(t, info.Mode().IsRegular(), "the symlink was replaced by the file, not written through")
+		written, err := os.ReadFile(local)
+		require.NoError(t, err)
+		require.Equal(t, string(params.Data), string(written))
+		target, err := os.Readlink(local + ".partial")
+		require.NoError(t, err)
+		require.Equal(t, outside, target, "a file that was already there is left alone")
+		entries, err := filepath.Glob(filepath.Join(dir, runarchive.ParametersFile+".*.partial"))
+		require.NoError(t, err)
+		require.Empty(t, entries, "no temp file left behind")
+
+		// And through runUpload, which writes it first of all.
+		require.NoError(t, os.Remove(local))
+		require.NoError(t, os.Symlink(outside, local))
+		require.NoError(t, os.Remove(local+".partial"))
+		require.NoError(t, runUpload(context.Background(), cfg, archivetest.Opener(t, &archivetest.Objects{})))
+		victim, err = os.ReadFile(outside)
+		require.NoError(t, err)
+		require.Equal(t, "do not touch", string(victim))
+	}
+}
+
+// TestUploadRefusesOversizedParametersBeforeWriting: parameters the archive would refuse fail before
+// anything is written, the local copy included, in a dry run too.
+func TestUploadRefusesOversizedParametersBeforeWriting(t *testing.T) {
+	t.Parallel()
+	for _, dryRun := range []bool{true, false} {
+		cfg, _ := uploadParametersRun(t, "parameters.toml")
+		cfg.Options.DryRun = dryRun
+		cfg.Options.AgglayerClient.APIRateLimits = []agglayer.APIRateLimitConfig{
+			{MethodName: strings.Repeat("m", 2<<20)},
+		}
+		objs := &archivetest.Objects{}
+		before := snapshotDir(t, cfg.Options.OutputDir)
+		err := runUpload(context.Background(), cfg, archivetest.Opener(t, objs))
+		require.ErrorContains(t, err, "invalid parameters")
+		require.Empty(t, objs.Creates)
+		require.Equal(t, before, snapshotDir(t, cfg.Options.OutputDir))
+		require.NoFileExists(t, filepath.Join(cfg.Options.OutputDir, runarchive.ParametersFile))
+	}
 }

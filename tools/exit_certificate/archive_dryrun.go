@@ -70,14 +70,22 @@ func dryRunUpload(
 		}
 	}()
 
-	log.Info(dryRunParametersReport(loc, params))
 	plan, err := runarchive.PlanUpload(ctx, store, loc, dir, files, sources, ArchiveDataVersion, info, params)
 	if plan != nil {
 		logUploadPlan(dir, loc, plan)
 	}
 	if err != nil {
+		// The plan did not get to say what the archive would hold: these are the parameters of this run.
+		log.Info(dryRunParametersReport(loc, params.Data, nil, true))
 		return fmt.Errorf("step %s: %w", stepUpload, err)
 	}
+	// The parameters shown, and left in the output dir, are the ones the archive would hold after the real
+	// upload: those of this run, unless the archive already has other ones, which it keeps.
+	archived, same, err := syncLocalParameters(ctx, store, loc, dir, plan.Manifest, params)
+	if err != nil {
+		return fmt.Errorf("step %s: %w", stepUpload, err)
+	}
+	log.Info(dryRunParametersReport(loc, archived, plan.Manifest.Parameters, same))
 	if plan.AlreadyComplete {
 		log.Infof("DRY RUN: %s already holds this run (same files): the real upload would upload nothing", loc)
 	} else {
@@ -94,12 +102,31 @@ func dryRunUpload(
 	return nil
 }
 
-// dryRunParametersReport is what the dry run prints about the parameters of the run: where the real upload
-// would archive them, the file they come from, and the redacted TOML itself, whole.
-func dryRunParametersReport(loc runarchive.Location, params *runarchive.Parameters) string {
-	return fmt.Sprintf("DRY RUN: parameters the real upload would archive as %s (redacted, %d bytes, from the %s "+
-		"file with sha256 %s):\n%s", loc.ObjectName(runarchive.ParametersFile), len(params.Data),
-		params.SourceFormat, params.SourceSHA256, params.Data)
+// dryRunParametersReport is what the dry run prints about the parameters of the run: the redacted TOML the
+// archive would hold after the real upload, whole (data, also left in the output dir), and where it comes
+// from. same says whether they are the parameters of this run; when they are not, the archive already has
+// other ones (entry: a run already complete there, or the object of an earlier partial upload) and the real
+// upload keeps them. data is nil when the archived run has none (a version 1 manifest).
+func dryRunParametersReport(
+	loc runarchive.Location, data []byte, entry *runarchive.ParametersEntry, same bool,
+) string {
+	name := loc.ObjectName(runarchive.ParametersFile)
+	switch {
+	case same && entry == nil: // not planned
+		return fmt.Sprintf("DRY RUN: parameters of this run, as the real upload would archive them as %s "+
+			"(redacted, %d bytes):\n%s", name, len(data), data)
+	case same:
+		return fmt.Sprintf("DRY RUN: parameters the real upload would archive as %s (redacted, %d bytes, from the "+
+			"%s file with sha256 %s):\n%s", name, len(data), entry.SourceFormat, entry.SourceSHA256, data)
+	case entry == nil:
+		return fmt.Sprintf("DRY RUN: the run archived at %s has no parameters (manifest version 1) and the real "+
+			"upload would add none: no %s is left in the output dir", loc, runarchive.ParametersFile)
+	default:
+		return fmt.Sprintf("DRY RUN: %s already holds other parameters than the ones of this run, and the real "+
+			"upload would keep them (the archive is write-once). These are the archived ones (redacted, %d bytes, "+
+			"sha256 %s, from a %s file with sha256 %s):\n%s", name, len(data), entry.SHA256, entry.SourceFormat,
+			entry.SourceSHA256, data)
+	}
 }
 
 // dryRunUploadFiles lists the files the real upload would archive, without copying the meta files. It
