@@ -42,7 +42,7 @@ func inheritPendingBridges(
 			exitcertificate.FileStepPendingBridges)
 		return nil
 	}
-	store, closeStore, err := open(ctx, ref.Base.Bucket)
+	store, closeStore, err := openArchive(ctx, open, ref.Base)
 	if err != nil {
 		return fmt.Errorf("open the archive of runSource: %w", err)
 	}

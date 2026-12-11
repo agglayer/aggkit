@@ -50,13 +50,14 @@ type Config struct {
 	PendingBridgesPath string `json:"pendingBridgesPath"`
 
 	// RunSource is the archive of the exit_certificate run to serve (gs://<bucket>/<prefix>, uploaded by
-	// its --step upload). When set, the run data (certificate, local exit tree DB, WAIT result and pending
-	// bridges) is downloaded from it into RunDataDir and verified on startup, so signedCertificatePath,
-	// localExitTreeDBPath, stepWaitResultPath and pendingBridgesPath must be left empty. Read access to the
-	// bucket is enough.
+	// its --step upload), or a local directory with the same layout, such as that bucket mounted with Cloud
+	// Storage FUSE (file:///<absolute path> or a plain absolute path; read-only, a relative path is refused).
+	// When set, the run data (certificate, local exit tree DB, WAIT result and pending bridges) is downloaded
+	// from it into RunDataDir and verified on startup, so signedCertificatePath, localExitTreeDBPath,
+	// stepWaitResultPath and pendingBridgesPath must be left empty. Read access to the bucket is enough.
 	RunSource string `json:"runSource"`
-	// RunSourceHeight, when set, makes RunSource the archive base (gs://<bucket>/<base prefix>) instead of
-	// a run: the run served is <RunSource>/<NetworkID>/<RunSourceHeight, 10 digits>, so NetworkID is
+	// RunSourceHeight, when set, makes RunSource the archive base (gs://<bucket>/<base prefix>, or a local
+	// directory) instead of a run: the run served is <RunSource>/<NetworkID>/<RunSourceHeight, 10 digits>, so NetworkID is
 	// required. Leave it unset when RunSource already names the run.
 	RunSourceHeight *uint64 `json:"runSourceHeight"`
 	// FollowIntervalSeconds enables follow mode when greater than 0: every that many seconds the claimer
@@ -67,7 +68,8 @@ type Config struct {
 	// FollowCleanupOldRuns says whether follow mode removes the local copy of a run (its directory under
 	// RunDataDir) once the next one is being served. Defaults to true.
 	FollowCleanupOldRuns *bool `json:"followCleanupOldRuns"`
-	// RunDataDir is the base directory RunSource is downloaded into (one subdirectory per bucket/prefix).
+	// RunDataDir is the base directory RunSource is downloaded into (one subdirectory per bucket/prefix, or
+	// _local/<path> for a local directory).
 	// Defaults to "archive-cache" next to the config file.
 	RunDataDir string `json:"runDataDir"`
 
@@ -216,7 +218,7 @@ func (c *Config) validateRunSource() error {
 	}
 	if c.FollowIntervalSeconds > 0 && !ref.InLayout {
 		return fmt.Errorf("followIntervalSeconds needs a runSource of the archive layout: a run "+
-			"gs://<bucket>/<base>/<networkID>/<height, 10 digits>, or the base with runSourceHeight (the next run "+
+			"<archive base>/<networkID>/<height, 10 digits>, or the base with runSourceHeight (the next run "+
 			"is looked up by height); %s is neither", c.RunSource)
 	}
 	if c.RunDataDir == "" {
@@ -243,7 +245,7 @@ type runRef struct {
 // archive base and the run is <base>/<networkId>/<runSourceHeight>. Any other prefix is taken as a run
 // outside the layout (it can be served, not followed).
 func (c *Config) runRef() (*runRef, error) {
-	loc, err := runarchive.ParseURI(c.RunSource)
+	loc, err := runarchive.ParseLocation(c.RunSource)
 	if err != nil {
 		return nil, fmt.Errorf("invalid runSource: %w", err)
 	}

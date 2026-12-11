@@ -169,9 +169,9 @@ func localRunExists(cfg *Config) bool {
 }
 
 // isArchiveRun reports whether uri names a run of the archive layout (<base>/<networkID>/<height, 10 digits>).
-// An invalid URI is reported as not a run: UseRunSource refuses it with the parse error.
+// An invalid location is reported as not a run: UseRunSource refuses it with the parse error.
 func isArchiveRun(uri string) bool {
-	loc, err := runarchive.ParseURI(uri)
+	loc, err := runarchive.ParseLocation(uri)
 	if err != nil {
 		return false
 	}

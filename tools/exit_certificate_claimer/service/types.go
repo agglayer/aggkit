@@ -161,8 +161,8 @@ type HealthResponse struct {
 
 // RunInfo describes the exit_certificate run a claimer serves, as reported by /health.
 type RunInfo struct {
-	// Source is the archive prefix of the run (gs://<bucket>/<prefix>); absent when the claimer serves
-	// local files.
+	// Source is the archive location of the run (gs://<bucket>/<prefix>, or file:///<path> for a local one);
+	// absent when the claimer serves local files.
 	Source string `json:"source,omitempty"`
 	// Height and CertificateHash are those of the run's certificate.
 	Height          uint64 `json:"height"`
@@ -187,6 +187,10 @@ const (
 	FollowResultUnsupportedVersion = "unsupported_version"
 	// FollowResultLookupFailed: the archive could not be read.
 	FollowResultLookupFailed = "lookup_failed"
+	// FollowResultIncomplete: the next run, read from a local directory, has a manifest but a file of the run is
+	// missing or does not match it: it is taken as still being copied there. A bucket never gives it (see
+	// FollowResultDownloadFailed).
+	FollowResultIncomplete = "incomplete"
 	// FollowResultDownloadFailed: the next run could not be downloaded or did not match its manifest.
 	FollowResultDownloadFailed = "download_failed"
 	// FollowResultLoadFailed: the files of the next run could not be loaded, or are not consistent.

@@ -112,7 +112,7 @@ type follower struct {
 	base      runarchive.Location
 	networkID uint32
 
-	// store is the archive bucket, opened on the first check and kept until the loop ends.
+	// store is the archive (its bucket, or the local filesystem), opened on the first check and kept until the loop ends.
 	store      runarchive.ObjectStore
 	closeStore func() error
 
@@ -207,7 +207,15 @@ func (f *follower) checkNext(ctx context.Context) bool {
 	switch result {
 	case FollowResultSwitched:
 	case FollowResultNoNewRun:
-		f.logger.Debugf("follow mode: no run archived at %s yet", loc)
+		if err != nil {
+			f.logger.Infof("follow mode: no run archived at %s yet: %v", loc, err)
+		} else {
+			f.logger.Debugf("follow mode: no run archived at %s yet", loc)
+		}
+	case FollowResultIncomplete:
+		f.logger.Warnf("follow mode: the run at %s is incomplete (it has a manifest, but a file is missing or does "+
+			"not match it; it may still be being copied), still serving the run of height %d; retrying in %s: %v",
+			loc, height-1, f.interval, err)
 	case FollowResultUnsupportedVersion:
 		f.logger.Warnf("follow mode: NOT switching to the run archived at %s, this claimer does not support it; "+
 			"it keeps serving the run of height %d. Upgrade the claimer: %v", loc, height-1, err)
@@ -238,6 +246,9 @@ func (f *follower) tryRun(ctx context.Context, loc runarchive.Location, height u
 	}
 	manifest, err := runarchive.ReadManifest(ctx, store, loc)
 	switch {
+	case errors.Is(err, runarchive.ErrPartialManifest):
+		// A local archive whose manifest is still being written: not archived yet, but worth a log line.
+		return FollowResultNoNewRun, err
 	case errors.Is(err, runarchive.ErrIncompleteRun):
 		// Not archived yet, or an upload that did not complete (its manifest is uploaded last).
 		return FollowResultNoNewRun, nil
@@ -259,10 +270,7 @@ func (f *follower) tryRun(ctx context.Context, loc runarchive.Location, height u
 
 	files, err := fetchRun(ctx, store, loc, f.cfg.RunDataDir, f.logger)
 	if err != nil {
-		if errors.Is(err, runarchive.ErrUnsupportedVersion) {
-			return FollowResultUnsupportedVersion, err
-		}
-		return FollowResultDownloadFailed, err
+		return followDownloadResult(loc, err), err
 	}
 	next, err := loadRun(ctx, f.cfg, files, f.openL1, f.logger)
 	if err != nil {
@@ -286,6 +294,25 @@ func (f *follower) tryRun(ctx context.Context, loc runarchive.Location, height u
 		height, loc, next.info.CertificateHash)
 	f.cleanup(old, next)
 	return FollowResultSwitched, nil
+}
+
+// followDownloadResult is the result of a check whose download of the run at loc failed with err.
+//
+// A file that is missing or does not match the manifest makes the run incomplete only in a local archive,
+// where a run shows up while it is still being copied. A bucket is write-once and its manifest is uploaded
+// last, so there the same error keeps being a failed download.
+func followDownloadResult(loc runarchive.Location, err error) string {
+	switch {
+	case errors.Is(err, runarchive.ErrUnsupportedVersion):
+		return FollowResultUnsupportedVersion
+	case errors.Is(err, runarchive.ErrPartialManifest):
+		// The manifest changed between the lookup and the download: it is being rewritten.
+		return FollowResultNoNewRun
+	case loc.IsLocal() && errors.Is(err, runarchive.ErrIncompleteFiles):
+		return FollowResultIncomplete
+	default:
+		return FollowResultDownloadFailed
+	}
 }
 
 // checkNextRun refuses a run that is not the one expected at its prefix: its certificate must be of the
@@ -373,12 +400,12 @@ func (f *follower) cleanup(old, next *servedRun) {
 	f.logger.Infof("follow mode: removed the local copy of the previous run (%s)", dir)
 }
 
-// archive returns the archive bucket, opening it on first use.
+// archive returns the store of the archive (its bucket, or the local filesystem), opening it on first use.
 func (f *follower) archive(ctx context.Context) (runarchive.ObjectStore, error) {
 	if f.store != nil {
 		return f.store, nil
 	}
-	store, closeStore, err := f.open(ctx, f.base.Bucket)
+	store, closeStore, err := openArchive(ctx, f.open, f.base)
 	if err != nil {
 		return nil, fmt.Errorf("open the archive: %w", err)
 	}

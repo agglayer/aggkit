@@ -53,7 +53,8 @@ run of each next certificate height as it is archived, without a restart.`
 		},
 		&cli.StringFlag{
 			Name: "run-source",
-			Usage: "With --exit-certificate-config: serve the run archived at this gs://<bucket>/<prefix> " +
+			Usage: "With --exit-certificate-config: serve the run archived at this gs://<bucket>/<prefix>, or " +
+				"in this local directory of the same layout such as a mounted bucket (absolute path or file://) " +
 				"(downloaded into the exit_certificate archive cache) instead of the files of its output dir. " +
 				"With --run-source-height, or in follow mode, it is the archive base instead of a run",
 			EnvVars: []string{"CLAIMER_RUN_SOURCE"},

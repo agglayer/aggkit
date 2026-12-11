@@ -25,6 +25,17 @@ var SupportedDataVersions = runarchive.VersionRange{Min: 1, Max: 1}
 // archiveOpener opens the bucket of an archive location (runarchive.Open; tests pass a mock-backed one).
 type archiveOpener func(ctx context.Context, bucket string) (runarchive.ObjectStore, func() error, error)
 
+// openArchive opens the store loc lives in: the local filesystem (read-only) for a local location, such as
+// a mounted bucket, else its bucket with open.
+func openArchive(
+	ctx context.Context, open archiveOpener, loc runarchive.Location,
+) (runarchive.ObjectStore, func() error, error) {
+	if loc.IsLocal() {
+		return runarchive.OpenLocal()
+	}
+	return open(ctx, loc.Bucket)
+}
+
 // runFiles are the local files of a run the claimer serves and, for an archived run, where it comes from.
 type runFiles struct {
 	// Certificate is the full certificate of a delta run, else the signed one.
@@ -57,7 +68,7 @@ func fetchRunSource(ctx context.Context, cfg *Config, logger *log.Logger, open a
 	if err != nil {
 		return err
 	}
-	store, closeStore, err := open(ctx, ref.Location.Bucket)
+	store, closeStore, err := openArchive(ctx, open, ref.Location)
 	if err != nil {
 		return fmt.Errorf("open the archive of runSource: %w", err)
 	}
@@ -72,8 +83,12 @@ func fetchRunSource(ctx context.Context, cfg *Config, logger *log.Logger, open a
 	case errors.Is(err, runarchive.ErrUnsupportedVersion):
 		return fmt.Errorf("runSource %s was archived by a newer exit_certificate than this claimer supports "+
 			"(upgrade the claimer, or serve an older run): %w", ref.Location, err)
+	case errors.Is(err, runarchive.ErrIncompleteFiles):
+		return fmt.Errorf("runSource %s is incomplete: it has a manifest, but a file of the run is missing or does "+
+			"not match it (if the run is still being copied there, start the claimer again once it is done): %w",
+			ref.Location, err)
 	case errors.Is(err, runarchive.ErrIncompleteRun) && !ref.InLayout:
-		return fmt.Errorf("download runSource (a run is gs://<bucket>/<base>/<networkID>/<height, 10 digits>; "+
+		return fmt.Errorf("download runSource (a run is <archive base>/<networkID>/<height, 10 digits>; "+
 			"to give the archive base, set runSourceHeight too): %w", err)
 	case err != nil:
 		return fmt.Errorf("download runSource: %w", err)
