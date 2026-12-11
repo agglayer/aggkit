@@ -83,11 +83,11 @@ Relative paths resolve against the directory containing the config file.
 | `l1InfoTreeDBPath` | yes | path to the l1infotreesync SQLite DB |
 | `stepWaitResultPath` | yes (unless `runSource`) | path to `step-wait-result.json` (the WAIT step's L1 settlement record) |
 | `pendingBridgesPath` | no | path to `step-pending-l2-bridges.json` (PENDING_CLAIMS step output); when set, those bridges are also served by `/bridges` and `/claim-params` |
-| `runSource` | no | archive of the run to serve, `gs://<bucket>/<base>/<networkID>/<height>`, or the archive base `gs://<bucket>/<base>` together with `runSourceHeight` (see [Serving an archived run](#serving-an-archived-run)); the four run data paths above must then be left empty |
+| `runSource` | no | archive of the run to serve, `gs://<bucket>/<base>/<networkID>/<height>`, or the archive base `gs://<bucket>/<base>` together with `runSourceHeight` (see [Serving an archived run](#serving-an-archived-run)), or a [local directory](#serving-from-a-local-directory-mounted-bucket) with the same layout (`file:///<absolute path>` or an absolute path); the four run data paths above must then be left empty |
 | `runSourceHeight` | no | makes `runSource` the archive base: the run served is `<runSource>/<networkId>/<runSourceHeight>` (`networkId` is then required). `0` is a valid height |
 | `followIntervalSeconds` | no (default `0`: disabled) | [follow mode](#follow-mode): look every that many seconds for the run of the next certificate height and switch to it without a restart. Needs `runSource` |
 | `followCleanupOldRuns` | no (default `true`) | in follow mode, remove the local copy of a run once the next one is being served |
-| `runDataDir` | no (default `archive-cache` next to the config) | base directory `runSource` is downloaded into |
+| `runDataDir` | no (default `archive-cache` next to the config) | base directory `runSource` is downloaded into (`<bucket>/<prefix>/`, or `_local/<path>/` for a local directory) |
 | `networkId` | no | source network; defaults to the certificate's `network_id` |
 | `messageRoutes` | no | list of [message routes](#message-routes): how API v2 decodes the beneficiary of `Message` exits |
 | `l1Sync.enabled` | no | when `false` the L1 Info Tree DB is opened read-only; when `true` it is kept in sync from L1 |
@@ -182,7 +182,9 @@ storage and reorg processor (`l1infotree_multidownloader.sqlite`) next to the L1
 
 The exit_certificate tool archives each settled run in a write-once GCS bucket
 ([`--step upload`](../exit_certificate/README.md#archiving-runs-in-a-gcs-bucket)). Instead of a local copy of
-the output directory, the claimer can load the run data from there:
+the output directory, the claimer can load the run data from there (or from a
+[local directory with the same layout](#serving-from-a-local-directory-mounted-bucket), such as that bucket
+mounted on the filesystem):
 
 - **Native config:** set `runSource = "gs://<bucket>/<prefix>"` (and optionally `runDataDir`), and leave
   `signedCertificatePath`, `localExitTreeDBPath`, `stepWaitResultPath` and `pendingBridgesPath` empty.
@@ -250,6 +252,100 @@ pod in a cluster (that identity must be granted `objectViewer` on the bucket), o
   --run-source gs://polygonlabs-zkevm-prod-let-archive/runs/1/0000000005   # network 1, certificate height 5
 ```
 
+### Serving from a local directory (mounted bucket)
+
+The archive can also be read from a **local directory** that has the layout of the bucket, instead of through
+the GCS client: typically the bucket itself mounted with [Cloud Storage FUSE](https://cloud.google.com/storage/docs/cloud-storage-fuse/overview)
+(`gcsfuse`, or its CSI driver on GKE), or a directory another process copies the runs into.
+
+```
+<base>/<networkID>/<height, 10 digits>/archive-manifest.json
+<base>/<networkID>/<height, 10 digits>/<file>.zst
+```
+
+Give the directory wherever a `gs://` location is accepted (`runSource`, `--run-source` /
+`CLAIMER_RUN_SOURCE`, and `options.archiveURI` of the exit_certificate config when the claimer derives its
+config from it), as `file:///<absolute path>` or as a plain absolute path. A relative path is refused.
+Everything else works as with `gs://`: the run itself or the base plus a height, the derived defaults,
+[follow mode](#follow-mode) and the version checks.
+
+```toml
+runSource             = "/mnt/archive"   # or the run itself: /mnt/archive/1/0000000005
+runSourceHeight       = 5
+networkId             = 1
+followIntervalSeconds = 60
+```
+
+```bash
+./exit-certificate-claimer --exit-certificate-config parameters.toml \
+  --run-source /mnt/archive --run-source-height 5 --follow-interval-seconds 60
+```
+
+- **The directory is only read.** The archived files are zstd-compressed, so they are not served in place:
+  as with `gs://`, what the claimer serves is decompressed and verified into
+  `<runDataDir>/_local/<absolute path of the run>/` on local disk (plan the same disk space). `/health`
+  reports the run as `file:///<absolute path of the run>`.
+- **Read-only, and for the claimer only.** `--step upload` keeps archiving in a GCS bucket and refuses a local
+  `options.archiveURI`; a delta's `previousRun` is not read from such a directory either.
+- **No GCS client in the claimer.** It needs no bucket credentials of its own; whatever mounts the bucket
+  does (`roles/storage.objectViewer` is enough).
+
+**Integrity: the manifest is the check, not just a marker.** Objects of a write-once bucket appear whole and
+the manifest is uploaded last. A directory gives no such guarantee: a run can be visible while it is still
+being copied, with files missing or truncated. So, for a run read from a local directory:
+
+| What the claimer finds | At startup | In follow mode (`follow.last_check_result`) |
+| ---------------------- | ---------- | -------------------------------------------- |
+| No `archive-manifest.json`, or one that cannot be parsed (still being written) | error: nothing archived there | `no_new_run`: keeps serving, checks again at the next interval |
+| A manifest, but a file it serves is missing, or its size, CRC32C or SHA-256 (after decompression) does not match | error naming the file | `incomplete`: keeps serving the current run, logs a warning naming the file, tries again at the next interval |
+| A manifest and every file matching it | serves the run | `switched` |
+
+An incomplete run is never served, and it is not treated as corrupt: once the copy ends, the next check picks
+it up (files already verified in the cache are kept). The object CRC32C is computed while the file is read
+for decompression, so there is no second pass over it.
+
+**Mounting the bucket with gcsfuse.** Mount it read-only, and only the archive prefix:
+
+```bash
+gcsfuse -o ro --implicit-dirs --only-dir runs <bucket> /mnt/archive
+```
+
+`--implicit-dirs` is needed because `--step upload` creates the objects without directory placeholders (a
+bucket with hierarchical namespace does not need it). On GKE, with the
+[Cloud Storage FUSE CSI driver](https://cloud.google.com/kubernetes-engine/docs/how-to/cloud-storage-fuse-csi-driver-setup):
+
+```yaml
+metadata:
+  annotations:
+    gke-gcsfuse/volumes: "true"
+spec:
+  serviceAccountName: <ksa with roles/storage.objectViewer on the bucket>
+  containers:
+    - name: claimer
+      volumeMounts:
+        - name: archive
+          mountPath: /mnt/archive
+          readOnly: true
+  volumes:
+    - name: archive
+      csi:
+        driver: gcsfuse.csi.storage.gke.io
+        readOnly: true
+        volumeAttributes:
+          bucketName: <bucket>
+          mountOptions: "implicit-dirs,only-dir=runs"
+```
+
+**FUSE metadata caching delays a new run.** gcsfuse caches what it knows about a path, including that it does
+not exist: the stat and type caches (`--metadata-cache-ttl-secs`, formerly `--stat-cache-ttl` and
+`--type-cache-ttl`; 60 s by default, and a separate, shorter TTL for negative entries in recent versions). The
+claimer asks for the manifest of the next height at every check, so after `--step upload` finishes the run can
+stay invisible for up to that TTL, on top of `followIntervalSeconds`; a stale view can also show the manifest
+before a file, which is reported as `incomplete` and clears by itself. This only adds delay. Lower the TTL
+(`--metadata-cache-ttl-secs`, or `metadata-cache:ttl-secs:<n>` in the CSI `mountOptions`) if it matters. The
+claimer opens exact paths and never lists the archive, so the list cache (`--kernel-list-cache-ttl-secs`)
+does not affect it.
+
 ### Follow mode
 
 A running claimer serves one run. With follow mode it moves on its own to the run of each new certificate
@@ -298,7 +394,10 @@ first exit is the same at every height and the runs in between need not be downl
 removed). If the walk reaches a height that is not archived (or height 0)
 first, no pending bridges are served and the log says so.
 
-**If anything fails** (the archive cannot be read, a file does not match the manifest, L1 is unreachable, the
+**If anything fails** (the archive cannot be read, a file does not match the manifest — `download_failed`
+with a bucket, `incomplete` with a
+[local directory](#serving-from-a-local-directory-mounted-bucket), where the run may still be being copied —,
+L1 is unreachable, the
 run's certificate is not the one expected at that height, …) the claimer **keeps serving the run it has**,
 logs a warning and tries again at the next check. What was already downloaded or synced is kept. One attempt
 to prepare a run is bounded to 1 hour; an L1 sync in progress keeps running across attempts and stops once the

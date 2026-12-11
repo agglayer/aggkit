@@ -225,7 +225,7 @@ ignore fields they do not know, and must not require these).
 
 | Field | Type | Description |
 | ----- | ---- | ----------- |
-| `source` | string | Archive prefix of the run, `gs://<bucket>/<base>/<networkID>/<height>`. Absent when the claimer serves local files. |
+| `source` | string | Archive location of the run: `gs://<bucket>/<base>/<networkID>/<height>`, or `file:///<absolute path>/<networkID>/<height>` when it is read from a local directory (also when `runSource` was given as a plain path). Absent when the claimer serves local files. |
 | `height` | number | Height of the run's certificate. |
 | `certificate_hash` | string | Agglayer hash of the run's certificate (from `step-wait-result.json`). |
 | `data_version` | number | Data version of the archived run (its manifest's `dataVersion`). Absent when the claimer serves local files. |
@@ -236,7 +236,7 @@ ignore fields they do not know, and must not require these).
 | Field | Type | Description |
 | ----- | ---- | ----------- |
 | `interval_seconds` | number | Seconds between checks. |
-| `next_run` | string | Archive prefix the claimer looks for the next run at. |
+| `next_run` | string | Archive location (same forms as `run.source`) the claimer looks for the next run at. |
 | `next_height` | number | Its height: `run.height + 1`. |
 | `last_check_time` | string | When the last check finished (RFC 3339, UTC). Absent before the first check. |
 | `last_check_result` | string | Result of the last check (table below). Absent before the first check. |
@@ -246,11 +246,12 @@ ignore fields they do not know, and must not require these).
 
 | `last_check_result` | Meaning | Still serving `run`? |
 | ------------------- | ------- | -------------------- |
-| `no_new_run` | Nothing complete is archived at `next_run` (no manifest). The normal state. | yes |
+| `no_new_run` | Nothing complete is archived at `next_run`: no manifest or, in a local directory, a manifest that cannot be parsed yet (still being written). The normal state. | yes |
 | `switched` | The claimer switched to the run of the next height. Rarely seen: after a switch it checks the following height at once, which usually gives `no_new_run`; use `last_switch_time`. | yes (the new one) |
 | `unsupported_version` | The next run has an unsupported manifest or data version. | yes |
 | `lookup_failed` | The archive could not be read. | yes |
-| `download_failed` | The next run could not be downloaded, or a file did not match its manifest. | yes |
+| `incomplete` | Local directory only: the next run has a manifest, but a file the claimer serves is missing or does not match it (size, CRC32C, or SHA-256 after decompression). The run is taken as still being copied there, not as corrupt; the log names the file. | yes |
+| `download_failed` | The next run could not be downloaded or, in a bucket, a file is missing or did not match its manifest (a bucket is write-once and its manifest is uploaded last, so that is not a run in progress). | yes |
 | `load_failed` | The files of the next run could not be loaded or are not consistent (e.g. its certificate is not the one of that height). | yes |
 | `l1_sync_failed` | The settlement of the next run could not be indexed in the L1 Info Tree. | yes |
 
