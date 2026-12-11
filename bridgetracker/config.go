@@ -60,7 +60,7 @@ const DefaultL2InjectionLookbackBlocks = 10_000_000
 
 // DefaultActivitySourceBridgeServicePageSize is the default
 // Config.ActivitySourceBridgeService.PageSize: the page size used while paging through a
-// network's own GET /bridge/v1/bridges scanning for a from_address (see
+// network's own GET /bridge/v1/bridges scanning for a from_address or a txn_sender (see
 // sources.ActivitySource.BridgesFrom).
 const DefaultActivitySourceBridgeServicePageSize = uint32(100)
 
@@ -248,11 +248,12 @@ type Config struct {
 	// programmatically from REST.CORS by the binary, not read directly from [Tracker].
 	CORS aggkitcommon.CORSConfig `mapstructure:"-"`
 
-	// ActivityScanner and ActivityClaims wire the optional GET /activity/from/{from_address}
-	// endpoint (see ActivityCache): ActivityScanner scans every configured bridge service for
-	// bridges sent by an address, ActivityClaims resolves each one's claim state. Both are
-	// wired programmatically by the binary (see sources.ActivitySource, which implements
-	// both); leaving either nil leaves the endpoint unregistered entirely.
+	// ActivityScanner and ActivityClaims wire the optional GET /activity/from/{from_address} and
+	// GET /activity/txn_sender/{txn_sender} endpoints (see ActivityCache): ActivityScanner scans
+	// every configured bridge service for the bridges of an address (by from_address or by
+	// txn_sender, see domain.ActivityOwner), ActivityClaims resolves each one's claim state. Both
+	// are wired programmatically by the binary (see sources.ActivitySource, which implements
+	// both); leaving either nil leaves both endpoints unregistered entirely.
 	ActivityScanner ActivityBridgeScanner `mapstructure:"-"`
 	ActivityClaims  ActivityClaimChecker  `mapstructure:"-"`
 
@@ -270,15 +271,16 @@ type Config struct {
 	// Config). ActivityScanner/ActivityClaims/ActivityIdleTimeout are ignored once this is set.
 	Activity ActivityRegistry `mapstructure:"-"`
 
-	// ActivityIdleTimeout is how long a from_address stays supervised (see ActivityCache,
-	// ActivityEngine.PruneIdle) with no GET /activity/from/{from_address} call for it, before
-	// being forgotten entirely (bridges, claim state, everything cached for it). Same semantics
+	// ActivityIdleTimeout is how long an activity owner (an address on one of the activity
+	// endpoints, see domain.ActivityOwner) stays supervised (see ActivityCache,
+	// ActivityEngine.PruneIdle) with no request for it on that endpoint, before being forgotten
+	// entirely (bridges, claim state, everything cached for it). Same semantics
 	// as IdleTimeout, a separate knob because it governs a different cache. A value <= 0 falls
 	// back to DefaultIdleTimeout.
 	ActivityIdleTimeout types.Duration `mapstructure:"ActivityIdleTimeout"`
 
 	// ActivityPollInterval is the period between the activity engine's background refresh
-	// rounds over every supervised from_address (see ActivityEngine, ActivityEngineConfig.
+	// rounds over every supervised owner, of both activity endpoints (see ActivityEngine, ActivityEngineConfig.
 	// PollInterval). A value <= 0 falls back to DefaultActivityPollInterval.
 	ActivityPollInterval types.Duration `mapstructure:"ActivityPollInterval"`
 
@@ -288,12 +290,12 @@ type Config struct {
 	// DefaultMetricsSampleInterval.
 	MetricsSampleInterval types.Duration `mapstructure:"MetricsSampleInterval"`
 
-	// ActivityRegisterResolveTimeout is how long the activity endpoint waits, the first time a
-	// from_address is registered, for the activity engine's immediate refresh attempt
+	// ActivityRegisterResolveTimeout is how long the activity endpoints wait, the first time an
+	// owner is registered, for the activity engine's immediate refresh attempt
 	// (triggered right away instead of on the next poll tick, see ActivitySupervisedStore.
 	// RegisterAndAwait) to complete before answering. A value <= 0 disables the wait: the first
 	// response is always whatever is cached so far (possibly empty). Looking up an
-	// already-registered address never waits, regardless of this setting.
+	// already-registered owner never waits, regardless of this setting.
 	ActivityRegisterResolveTimeout types.Duration `mapstructure:"ActivityRegisterResolveTimeout"`
 
 	// DeveloperMode enables the developer-mode features of the tracker API: today, the
@@ -308,7 +310,7 @@ type Config struct {
 	// makes the next claim check of the flushed bridge go on-chain
 	ClaimStates *ClaimStateCache `mapstructure:"-"`
 
-	// ActivityMaxConcurrentRefreshes bounds how many supervised addresses the activity engine's
+	// ActivityMaxConcurrentRefreshes bounds how many supervised owners the activity engine's
 	// poll tick refreshes at once (see ActivityEngineConfig.MaxConcurrentRefreshes). A value
 	// <= 0 falls back to DefaultActivityMaxConcurrentRefreshes.
 	ActivityMaxConcurrentRefreshes int `mapstructure:"ActivityMaxConcurrentRefreshes"`
@@ -320,8 +322,8 @@ type Config struct {
 	BridgeAddressResolver BridgeAddressResolver `mapstructure:"-"`
 
 	// ActivitySourceBridgeService configures the bridge-service-backed ActivityBridgeScanner —
-	// the existing GET /bridge/v1/bridges-based source behind GET /activity/from/{from_address}
-	// (see sources.ActivitySource.BridgesFrom's REST path).
+	// the existing GET /bridge/v1/bridges-based source behind both activity endpoints (see
+	// sources.ActivitySource.BridgesFrom's REST path).
 	ActivitySourceBridgeService ActivitySourceBridgeServiceConfig `mapstructure:"ActivitySourceBridgeService"`
 
 	// ActivitySourceRPC configures the RPC-based fallback ActivityBridgeScanner (see
@@ -329,10 +331,11 @@ type Config struct {
 	// own bridge contract directly via RPC, in parallel with ActivitySourceBridgeService, for
 	// bridges that service has not indexed yet. It never calls debug_traceTransaction, so it
 	// works against any standard JSON-RPC endpoint (the debug namespace is not required); the
-	// trade-off is that an Asset bridge routed through an intermediate contract (not sent
-	// directly to the bridge contract) is not resolved by this fallback and is silently skipped —
-	// it still shows up once ActivitySourceBridgeService's own indexer (which does trace) catches
-	// up with it.
+	// trade-off is that on GET /activity/from/{from_address} an Asset bridge routed through an
+	// intermediate contract (not sent directly to the bridge contract) is not resolved by this
+	// fallback and is silently skipped — it still shows up once ActivitySourceBridgeService's own
+	// indexer (which does trace) catches up with it. GET /activity/txn_sender/{txn_sender} matches
+	// tx.from, which needs no trace, so it does find such a bridge.
 	ActivitySourceRPC ActivitySourceRPCConfig `mapstructure:"ActivitySourceRPC"`
 
 	// PendingNetworksLister exposes the bridge service finder's not-yet-activated networks on the
@@ -343,15 +346,15 @@ type Config struct {
 // ActivitySourceBridgeServiceConfig is [Tracker.ActivitySourceBridgeService].
 type ActivitySourceBridgeServiceConfig struct {
 	// PageSize is the page size used while paging through a network's own
-	// GET /bridge/v1/bridges scanning for a from_address (see scanBridgeService). A value <= 0
-	// falls back to DefaultActivitySourceBridgeServicePageSize.
+	// GET /bridge/v1/bridges scanning for a from_address or a txn_sender (see scanBridgeService).
+	// A value <= 0 falls back to DefaultActivitySourceBridgeServicePageSize.
 	PageSize uint32 `mapstructure:"PageSize"`
 
 	// Timeout bounds every individual HTTP call this source makes to a network's aggkit bridge
 	// service (GetBridges, GetClaims, GetSyncStatus, GetL1InfoTreeIndex,
-	// GetInjectedL1InfoLeaf — see bridgeservice/client.Client) — not the overall GET
-	// /activity/from/{from_address} request itself, which can still issue several such calls per
-	// bridge (see scanBridgeService, ActivityEntryRefresher.Refresh). A value <= 0 falls back to
+	// GetInjectedL1InfoLeaf — see bridgeservice/client.Client) — not an overall activity refresh
+	// itself, which can still issue several such calls per bridge (see scanBridgeService,
+	// ActivityEntryRefresher.Refresh). A value <= 0 falls back to
 	// DefaultActivitySourceBridgeServiceTimeout.
 	Timeout types.Duration `mapstructure:"Timeout"`
 
@@ -366,7 +369,7 @@ type ActivitySourceBridgeServiceConfig struct {
 
 // ActivitySourceRPCConfig is [Tracker.ActivitySourceRPC].
 type ActivitySourceRPCConfig struct {
-	// Enabled turns the RPC-based fallback on: GET /activity/from/{from_address} additionally
+	// Enabled turns the RPC-based fallback on: both activity endpoints additionally
 	// scans each network's own bridge contract directly via RPC over
 	// [RangeFromBlock, RangeToBlock], in parallel with ActivitySourceBridgeService, merging in
 	// whatever bridges that bridge service has not indexed yet. false keeps today's

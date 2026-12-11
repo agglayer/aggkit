@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/agglayer/aggkit/bridgeservice/client"
@@ -36,11 +37,12 @@ type NetworkLister interface {
 // activity_test.go) instead of a full RPC mock — activity_rpc_test.go already covers
 // *activityRPCScanner's own scanning logic directly.
 type activityBridgeRPCScanner interface {
-	BridgesFrom(ctx context.Context, networkID uint32, fromAddress common.Address) (activityRPCScanResult, error)
+	BridgesFrom(ctx context.Context, networkID uint32, owner domain.ActivityOwner) (activityRPCScanResult, error)
 }
 
 // ActivitySource implements bridgetracker.ActivityBridgeScanner and ActivityClaimChecker: it
-// scans every network the finder currently knows about for bridges sent by a given address (via
+// scans every network the finder currently knows about for the bridges of a given owner — sent by
+// an address (from_address) or signed by it (txn_sender), see domain.ActivityOwner — (via
 // each network's own bridge service, plus an optional RPC-based fallback for bridges that
 // service has not indexed yet — see rpc, agglayer/aggkit#1837), and resolves a bridge's claim
 // state on its destination network — isClaimed() on the destination bridge contract as the
@@ -156,7 +158,7 @@ type networkScanResult struct {
 // concurrently (see BridgesFrom) — the acceptance criterion behind agglayer/aggkit#1837 that the
 // two sources are queried in parallel.
 func (s *ActivitySource) scanNetwork(
-	ctx context.Context, networkID uint32, addr string, fromAddress common.Address,
+	ctx context.Context, networkID uint32, owner domain.ActivityOwner,
 	known map[domain.BridgeKey]domain.KnownBridge,
 ) networkScanResult {
 	var res networkScanResult
@@ -169,7 +171,7 @@ func (s *ActivitySource) scanNetwork(
 			res.restErr = err
 			return
 		}
-		res.rest, res.restErr = scanBridgeService(ctx, svc, networkID, addr, s.pageSize, known, s.logger)
+		res.rest, res.restErr = scanBridgeService(ctx, svc, networkID, owner, s.pageSize, known, s.logger)
 		if res.restErr == nil && s.rpc != nil {
 			// only needed to decide the "not fully synchronized" warning below, which only ever
 			// applies when the RPC fallback is actually enabled — skipped entirely otherwise, so
@@ -187,7 +189,7 @@ func (s *ActivitySource) scanNetwork(
 			return
 		}
 		var result activityRPCScanResult
-		result, res.rpcErr = s.rpc.BridgesFrom(ctx, networkID, fromAddress)
+		result, res.rpcErr = s.rpc.BridgesFrom(ctx, networkID, owner)
 		res.rpcBridges, res.rpcFromBlock, res.rpcToBlock = result.Bridges, result.FromBlock, result.ToBlock
 	}()
 	wg.Wait()
@@ -299,8 +301,9 @@ func invalidatedBridges(
 // networks the finder reports, the number of networks in flight together — and so the number of
 // simultaneous outbound calls scanNetwork itself fans out to below — stays bounded. Each network
 // runs scanNetwork, which reads that network's own bridge service GET /bridge/v1/bridges filtered
-// by from_address — its non-final head, down to the first known final bridge (see
-// scanBridgeService) — concurrently with the RPC-based fallback scan (see rpc,
+// by owner — from_address for a from_address lookup, txn_sender for a txn_sender one (see
+// domain.ActivityLookupKind; never both) — its non-final head, down to the first known final
+// bridge (see scanBridgeService) — concurrently with the RPC-based fallback scan (see rpc,
 // agglayer/aggkit#1837) over a small, recent block window on that network's own bridge contract
 // — a safety net for a bridge that bridge service has not indexed yet. Once every network's scan
 // has returned, results are merged sequentially (fast, in-memory only — no further I/O) in a
@@ -329,9 +332,11 @@ func invalidatedBridges(
 // Every network whose scan detected a reorg (a known bridge corrected or invalidated) counts it
 // in the activity reorg metrics (see bridgetracker/metrics).
 func (s *ActivitySource) BridgesFrom(
-	ctx context.Context, fromAddress common.Address, known map[domain.BridgeKey]domain.KnownBridge,
+	ctx context.Context, owner domain.ActivityOwner, known map[domain.BridgeKey]domain.KnownBridge,
 ) ([]*domain.ScannedBridge, []domain.BridgeKey, []domain.ActivityWarning, error) {
-	addr := fromAddress.Hex()
+	if !owner.Kind.Valid() {
+		return nil, nil, nil, fmt.Errorf("scanning bridges of %s: unknown lookup kind %q", owner, owner.Kind)
+	}
 
 	networkIDs := s.finder.NetworkIDs()
 	results := make([]networkScanResult, len(networkIDs))
@@ -347,7 +352,7 @@ func (s *ActivitySource) BridgesFrom(
 		go func(i int, networkID uint32) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			results[i] = s.scanNetwork(ctx, networkID, addr, fromAddress, known)
+			results[i] = s.scanNetwork(ctx, networkID, owner, known)
 		}(i, networkID)
 	}
 	wg.Wait()
@@ -378,7 +383,7 @@ func (s *ActivitySource) BridgesFrom(
 			if s.rpc != nil && res.rpcErr == nil {
 				found, _, corrected = appendRPCBridges(nil, res.rpcBridges, known, nil, s.logger)
 			}
-			warnings = append(warnings, s.bridgeServiceWarning(networkID, fromAddress, res.restErr,
+			warnings = append(warnings, s.bridgeServiceWarning(networkID, owner, res.restErr,
 				s.rpc != nil && res.rpcErr == nil))
 		} else {
 			found = res.rest.bridges
@@ -445,7 +450,7 @@ func recordReorgMetrics(corrected, removed int) {
 // resolving a reorg — and that the last known activity is kept; otherwise the error itself, noting
 // when the RPC fallback stood in for it (rpcUsed)
 func (s *ActivitySource) bridgeServiceWarning(
-	networkID uint32, fromAddress common.Address, err error, rpcUsed bool,
+	networkID uint32, owner domain.ActivityOwner, err error, rpcUsed bool,
 ) domain.ActivityWarning {
 	switch {
 	case isServiceUnavailable(err):
@@ -457,7 +462,7 @@ func (s *ActivitySource) bridgeServiceWarning(
 			"bridge service unavailable for network %d, historical activity may not be "+
 				"available: %v", networkID, err)
 	default:
-		return s.warnf(networkID, "fetching bridges from %s on network %d: %v", fromAddress, networkID, err)
+		return s.warnf(networkID, "fetching bridges %s on network %d: %v", ownerPhrase(owner), networkID, err)
 	}
 }
 
@@ -501,9 +506,10 @@ type bridgeServiceScan struct {
 	corrected int
 }
 
-// scanBridgeService reads networkID's GET /bridge/v1/bridges filtered by fromAddress. The
-// listing is ordered by deposit_count descending and finality is monotonic, so only its
-// non-final head can still change: the scan reads page after page until it reaches a bridge that
+// scanBridgeService reads networkID's GET /bridge/v1/bridges filtered by owner (see
+// bridgeServiceFilter: from_address or txn_sender, after owner's lookup kind). The listing is
+// ordered by deposit_count descending and finality is monotonic, so only its non-final head can
+// still change: the scan reads page after page until it reaches a bridge that
 // is known AND final (see domain.KnownBridge.Final) with every non-final known bridge of this
 // network already behind it — deeper pages are never read again — or the end of the listing.
 // Every known non-final bridge is re-read (and returned with the fresh data), so the caller can
@@ -521,21 +527,21 @@ type bridgeServiceScan struct {
 // Any error fails the whole scan (nothing partial is returned): the caller must then keep this
 // network's entries as they are, never read the failure as the bridges being gone
 func scanBridgeService(
-	ctx context.Context, svc *client.Client, networkID uint32, fromAddress string, pageSize uint32,
+	ctx context.Context, svc *client.Client, networkID uint32, owner domain.ActivityOwner, pageSize uint32,
 	known map[domain.BridgeKey]domain.KnownBridge, logger aggkitcommon.Logger,
 ) (bridgeServiceScan, error) {
-	scan, complete, err := scanBridgeServiceOnce(ctx, svc, networkID, fromAddress, pageSize, known, logger)
+	scan, complete, err := scanBridgeServiceOnce(ctx, svc, networkID, owner, pageSize, known, logger)
 	if err != nil || complete {
 		return scan, err
 	}
 	logger.Infof("activity: the bridges of %s on network %d shifted while they were read, scanning again",
-		fromAddress, networkID)
-	scan, complete, err = scanBridgeServiceOnce(ctx, svc, networkID, fromAddress, pageSize, known, logger)
+		owner, networkID)
+	scan, complete, err = scanBridgeServiceOnce(ctx, svc, networkID, owner, pageSize, known, logger)
 	if err != nil {
 		return bridgeServiceScan{}, err
 	}
 	if !complete {
-		return bridgeServiceScan{}, fmt.Errorf("bridges of %s on network %d: %w", fromAddress, networkID,
+		return bridgeServiceScan{}, fmt.Errorf("bridges of %s on network %d: %w", owner.Address, networkID,
 			errBridgeListShifted)
 	}
 	return scan, nil
@@ -544,19 +550,16 @@ func scanBridgeService(
 // scanBridgeServiceOnce is one pass of scanBridgeService; complete is false when the listing
 // changed while it was paged (see scanBridgeService)
 func scanBridgeServiceOnce(
-	ctx context.Context, svc *client.Client, networkID uint32, fromAddress string, pageSize uint32,
+	ctx context.Context, svc *client.Client, networkID uint32, owner domain.ActivityOwner, pageSize uint32,
 	known map[domain.BridgeKey]domain.KnownBridge, logger aggkitcommon.Logger,
 ) (bridgeServiceScan, bool, error) {
 	if pageSize == 0 {
 		pageSize = bridgetracker.DefaultActivitySourceBridgeServicePageSize
 	}
 	getPage := func(page uint32) (*bridgeservicetypes.BridgesResult, error) {
-		res, err := svc.GetBridges(ctx, client.GetBridgesParams{
-			NetworkID:   networkID,
-			FromAddress: &fromAddress,
-			PageNumber:  &page,
-			PageSize:    &pageSize,
-		})
+		params := bridgeServiceFilter(owner)
+		params.NetworkID, params.PageNumber, params.PageSize = networkID, &page, &pageSize
+		res, err := svc.GetBridges(ctx, params)
 		if errors.Is(err, client.ErrInvalidResponse) {
 			return nil, fmt.Errorf("network %d page %d: %w", networkID, page, err)
 		}
@@ -566,6 +569,9 @@ func scanBridgeServiceOnce(
 		// the client already rejects a null entry: checked again so a page is only ever read
 		// whole and valid, whatever produced it
 		if err := checkBridgesPage(networkID, page, res.Bridges); err != nil {
+			return nil, err
+		}
+		if err := checkTxnSenderFilterApplied(networkID, page, owner, res.Bridges); err != nil {
 			return nil, err
 		}
 		return res, nil
@@ -633,6 +639,45 @@ func checkBridgesPage(networkID, page uint32, bridges []*bridgeservicetypes.Brid
 		if b == nil {
 			return fmt.Errorf("network %d page %d entry %d: %w: the bridge is null",
 				networkID, page, i, client.ErrInvalidResponse)
+		}
+	}
+	return nil
+}
+
+// errTxnSenderFilterUnsupported is the scan error when a bridge service answered a txn_sender
+// lookup with bridges of other txn_senders: it predates the txn_sender filter of
+// GET /bridge/v1/bridges and ignored it, listing every bridge of the network
+var errTxnSenderFilterUnsupported = errors.New(
+	"the bridge service does not support the txn_sender filter (it lists bridges of other senders)")
+
+// bridgeServiceFilter is the GET /bridge/v1/bridges filter of owner's lookup: from_address for an
+// ActivityLookupFrom owner, txn_sender for an ActivityLookupTxnSender one — never both. Every other
+// field is left for the caller to set
+func bridgeServiceFilter(owner domain.ActivityOwner) client.GetBridgesParams {
+	addr := owner.Address.Hex()
+	if owner.Kind == domain.ActivityLookupTxnSender {
+		return client.GetBridgesParams{TxnSender: &addr}
+	}
+	return client.GetBridgesParams{FromAddress: &addr}
+}
+
+// checkTxnSenderFilterApplied rejects, for a txn_sender lookup, a page listing a bridge whose
+// txn_sender is not owner's address: a bridge service that predates the txn_sender filter ignores
+// the unknown query parameter and lists every bridge of the network, which must never be served as
+// owner's activity. The scan then fails like any other bridge-service error (the network is
+// reported as a warning and nothing of it is changed). A from_address lookup is not checked: the
+// bridge service has always supported its filter, and an indirect bridge it has not traced yet has
+// no from_address to compare
+func checkTxnSenderFilterApplied(
+	networkID, page uint32, owner domain.ActivityOwner, bridges []*bridgeservicetypes.BridgeResponse,
+) error {
+	if owner.Kind != domain.ActivityLookupTxnSender {
+		return nil
+	}
+	for i, b := range bridges {
+		if !strings.EqualFold(string(b.TxnSender), owner.Address.Hex()) {
+			return fmt.Errorf("network %d page %d entry %d has txn_sender %q: %w",
+				networkID, page, i, b.TxnSender, errTxnSenderFilterUnsupported)
 		}
 	}
 	return nil
@@ -765,15 +810,19 @@ func (l *bridgeListScan) removedEntries() []domain.BridgeKey {
 // (bridgetracker.ClaimStateCache.CheckFresh), which stores the result and tells the tracker when
 // it changed. The on-chain sourceBridgeNetwork argument is bridge.NetworkID — the network the
 // bridge-creating tx was actually sent to — never bridge.Bridge.OriginNetwork, which can differ
-// for a re-bridged asset (see domain.ScannedBridge). The bridge's sender, when the bridge service
-// reports it, is passed along so a change seen by the tracker can refresh this activity address
+// for a re-bridged asset (see domain.ScannedBridge). The bridge's from_address and txn_sender, when
+// known, are passed along so a change seen by the tracker can refresh the activity owners of both
+// lookups (see bridgetracker.ActivityEngine's nudge)
 func (s *ActivitySource) IsClaimed(ctx context.Context, bridge *domain.ScannedBridge) (bool, error) {
-	var from common.Address
+	var from, txnSender common.Address
 	if bridge.Bridge.FromAddress != nil {
 		from = common.HexToAddress(string(*bridge.Bridge.FromAddress))
 	}
+	if common.IsHexAddress(string(bridge.Bridge.TxnSender)) {
+		txnSender = common.HexToAddress(string(bridge.Bridge.TxnSender))
+	}
 	key := ClaimStateKeyOf(bridge.Bridge.DestinationNetwork, bridge.NetworkID, bridge.Bridge.DepositCount)
-	return s.claimStates.CheckFresh(ctx, key, from)
+	return s.claimStates.CheckFresh(ctx, key, from, txnSender)
 }
 
 // ClaimInfo implements bridgetracker.ActivityClaimChecker: it asks bridge's destination
@@ -850,4 +899,14 @@ func (s *ActivitySource) IsReadyToClaim(ctx context.Context, bridge *domain.Scan
 			leafIndex, bridge.Bridge.DestinationNetwork, err)
 	}
 	return true, nil
+}
+
+// ownerPhrase names owner's lookup in a warning: "from <address>" for a from_address lookup (the
+// wording the warnings of GET /activity/from/ have always used), "with txn_sender <address>" for a
+// txn_sender lookup
+func ownerPhrase(owner domain.ActivityOwner) string {
+	if owner.Kind == domain.ActivityLookupTxnSender {
+		return "with txn_sender " + owner.Address.Hex()
+	}
+	return "from " + owner.Address.Hex()
 }

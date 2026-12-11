@@ -70,9 +70,9 @@ func primeActivity(t *testing.T, tracker *BridgeTracker, addr common.Address) {
 
 	activity := tracker.Activity()
 	require.NotNil(t, activity, "test must configure ActivityScanner/ActivityClaims")
-	_, err := activity.RegisterAndAwait(addr, false, 0)
+	_, err := activity.RegisterAndAwait(domain.FromOwner(addr), false, 0)
 	require.NoError(t, err)
-	require.NoError(t, activity.RefreshAddress(t.Context(), addr))
+	require.NoError(t, activity.RefreshAddress(t.Context(), domain.FromOwner(addr)))
 }
 
 // testBridgeInfo returns a BridgeInfo snapshot for tests (BridgeType derives to L2ToL1 since
@@ -541,7 +541,8 @@ func TestActivityHandlerHappyPath(t *testing.T) {
 
 	var body api.ActivityResponse
 	require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &body))
-	require.Equal(t, testFromAddress, body.FromAddress)
+	require.Equal(t, &testFromAddress, body.FromAddress)
+	require.Nil(t, body.TxnSender)
 	require.Len(t, body.Bridges, 1)
 	require.Equal(t, "claimed", body.Bridges[0].ClaimStatus)
 	require.Equal(t, testScannedNetworkID, body.Bridges[0].BridgeNetworkID)
@@ -663,7 +664,7 @@ func TestActivityHandlerFlushCacheForcesRecheck(t *testing.T) {
 	require.Equal(t, http.StatusServiceUnavailable, resp.Code)
 	require.NotEmpty(t, resp.Header().Get("Retry-After"))
 
-	require.NoError(t, tracker.Activity().RefreshAddress(t.Context(), testFromAddress))
+	require.NoError(t, tracker.Activity().RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)))
 	resp = performRequest(t, router, http.MethodGet, path)
 	require.Equal(t, http.StatusOK, resp.Code)
 	require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &body))

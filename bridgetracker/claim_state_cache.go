@@ -53,9 +53,12 @@ const (
 type ClaimStateChange struct {
 	Key     ClaimStateKey
 	Claimed bool
-	// FromAddress is the sender of the bridge when the activity engine has checked it (it is the
-	// activity address to refresh), the zero address otherwise
+	// FromAddress is the from_address of the bridge when the activity engine has checked it (its
+	// from_address lookup is an activity owner to refresh), the zero address otherwise
 	FromAddress common.Address
+	// TxnSender is the txn_sender (tx.from) of the bridge when the activity engine has checked it
+	// (its txn_sender lookup is an activity owner to refresh), the zero address otherwise
+	TxnSender common.Address
 	// Origin is the engine whose call observed the change
 	Origin ClaimStateOrigin
 }
@@ -117,8 +120,10 @@ type claimStateEntry struct {
 	// checkedSeq was advanced by the invalidation, not by a newer observation, so claimed is not
 	// newer than the answer of a call that started before it
 	invalidated bool
-	// fromAddress is the sender of the bridge, when the activity engine has told it
+	// fromAddress and txnSender are the from_address and txn_sender of the bridge, when the
+	// activity engine has told them
 	fromAddress common.Address
+	txnSender   common.Address
 	// inflight is the latest call started for this key that has not finished, nil if none
 	inflight *claimStateFlight
 	// running counts the calls in progress for this key (the entry is never evicted meanwhile)
@@ -176,16 +181,20 @@ func (c *ClaimStateCache) IsClaimed(ctx context.Context, key ClaimStateKey) (boo
 
 // CheckFresh is the activity engine's read: it always makes its own on-chain call, whatever the
 // cache holds or is already asking, and writes the result into the cache (see ClaimStateCache).
-// fromAddress, the sender of the bridge, is remembered so a change seen by the tracker can be
-// pointed at the activity address to refresh; the zero address leaves it unknown
+// fromAddress and txnSender, the from_address and the txn_sender of the bridge, are remembered so
+// a change seen by the tracker can be pointed at the activity owners to refresh (its from_address
+// and txn_sender lookups); the zero address leaves either one unknown
 func (c *ClaimStateCache) CheckFresh(
-	ctx context.Context, key ClaimStateKey, fromAddress common.Address,
+	ctx context.Context, key ClaimStateKey, fromAddress, txnSender common.Address,
 ) (bool, error) {
 	c.mu.Lock()
 	now := c.now()
 	entry := c.entryLocked(key, now)
 	if fromAddress != (common.Address{}) {
 		entry.fromAddress = fromAddress
+	}
+	if txnSender != (common.Address{}) {
+		entry.txnSender = txnSender
 	}
 	flight := c.startLocked(key, entry, now, ClaimStateOriginActivity)
 	c.mu.Unlock()
@@ -276,7 +285,8 @@ func (c *ClaimStateCache) run(
 	case seq > entry.checkedSeq:
 		if entry.known && entry.claimed != claimed {
 			change = &ClaimStateChange{
-				Key: key, Claimed: claimed, FromAddress: entry.fromAddress, Origin: origin,
+				Key: key, Claimed: claimed, FromAddress: entry.fromAddress, TxnSender: entry.txnSender,
+				Origin: origin,
 			}
 		}
 		entry.known, entry.claimed = true, claimed

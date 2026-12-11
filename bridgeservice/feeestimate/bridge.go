@@ -261,7 +261,7 @@ func (e *Estimator) pageBridges(ctx context.Context, limit int) ([]*bridgesync.B
 	pageSize := min(limit, defaultWindow)
 	bridges := make([]*bridgesync.Bridge, 0, limit)
 	for page := uint32(1); ; page++ {
-		pageRows, count, err := e.bridges.GetBridgesPaged(ctx, page, uint32(pageSize), nil, nil, "")
+		pageRows, count, err := e.bridges.GetBridgesPaged(ctx, page, uint32(pageSize), nil, nil, "", "")
 		if err != nil {
 			return nil, fmt.Errorf("paging bridges (page %d, size %d): %w", page, pageSize, err)
 		}

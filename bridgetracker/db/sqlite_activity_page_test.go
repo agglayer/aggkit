@@ -62,7 +62,7 @@ func newPaginationFixture(t *testing.T) *paginationFixture {
 	t.Helper()
 	store := newTestSQLiteActivityStore(t, &fakeActivityScanner{}, &fakeActivityClaims{})
 	mustRegisterActivity(t, store, testFromAddress, 0)
-	addr := testFromAddress.Hex()
+	addr := domain.FromOwner(testFromAddress)
 
 	statuses := []types.TrackerClaimStatus{
 		types.TrackerClaimStatusPending, types.TrackerClaimStatusReadyToClaim, types.TrackerClaimStatusClaimed,
@@ -175,7 +175,7 @@ func TestSQLiteActivityStorePaginationDecodesOnlyRequestedPage(t *testing.T) {
 	f := newPaginationFixture(t)
 	// control: the instrumentation catches a decoded row
 	f.corruptAllBut(t, nil)
-	entries, _, _, err := f.store.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll,
+	entries, _, _, err := f.store.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll,
 		domain.ActivityPage{PageNumber: 1, PageSize: 1})
 	f.restore(t)
 	require.Error(t, err, "decoding a corrupted row fails")
@@ -197,7 +197,7 @@ func TestSQLiteActivityStorePaginationDecodesOnlyRequestedPage(t *testing.T) {
 				wantPage := want[start:end]
 
 				f.corruptAllBut(t, wantPage)
-				entries, total, _, err := f.store.GetActivity(t.Context(), testFromAddress, false, filter, page)
+				entries, total, _, err := f.store.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, filter, page)
 				f.restore(t)
 				require.NoError(t, err, "only the page's rows may be decoded (page %+v)", page)
 				require.Equal(t, len(want), total)
@@ -212,10 +212,10 @@ func TestSQLiteActivityStorePaginationDecodesOnlyRequestedPage(t *testing.T) {
 // hashes alone: it is unchanged while every row's data is undecodable
 func TestSQLiteActivityStoreRevisionDoesNotDecodeRows(t *testing.T) {
 	f := newPaginationFixture(t)
-	want, err := f.store.GetActivityRevision(t.Context(), testFromAddress)
+	want, err := f.store.GetActivityRevision(t.Context(), domain.FromOwner(testFromAddress))
 	require.NoError(t, err)
 	f.corruptAllBut(t, nil)
-	got, err := f.store.GetActivityRevision(t.Context(), testFromAddress)
+	got, err := f.store.GetActivityRevision(t.Context(), domain.FromOwner(testFromAddress))
 	f.restore(t)
 	require.NoError(t, err)
 	require.Equal(t, want, got)
@@ -231,11 +231,11 @@ func TestSQLiteActivityStoreGetActivityHonorsContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	entries, _, _, err := f.store.GetActivity(ctx, testFromAddress, false, types.ActivityFilterAll,
+	entries, _, _, err := f.store.GetActivity(ctx, domain.FromOwner(testFromAddress), false, types.ActivityFilterAll,
 		domain.ActivityPage{PageNumber: 1, PageSize: 10})
 	require.ErrorIs(t, err, context.Canceled)
 	require.Nil(t, entries)
-	_, err = f.store.GetActivityRevision(ctx, testFromAddress)
+	_, err = f.store.GetActivityRevision(ctx, domain.FromOwner(testFromAddress))
 	require.ErrorIs(t, err, context.Canceled)
 }
 
@@ -245,7 +245,7 @@ func TestSQLiteActivityStoreGetActivityHonorsContext(t *testing.T) {
 func TestSQLiteActivityStorePageQueriesUseThePageIndex(t *testing.T) {
 	f := newPaginationFixture(t)
 	for _, filter := range activityFilters {
-		where, args := activityFilterClause(testFromAddress.Hex(), filter)
+		where, args := activityFilterClause(domain.FromOwner(testFromAddress), filter)
 		count := queryPlan(t, f.store, "SELECT COUNT(*) FROM activity_bridge WHERE "+where, args...)
 		require.Contains(t, count, "USING COVERING INDEX idx_activity_bridge_page", filter.String())
 		page := queryPlan(t, f.store,
@@ -336,7 +336,7 @@ func TestActivityPaginationContract(t *testing.T) {
 					{PageNumber: 1, PageSize: 7}, {PageNumber: 3, PageSize: 7}, {PageNumber: 1, PageSize: 200},
 					{PageNumber: 100, PageSize: 7},
 				} {
-					entries, total, _, err := h.store.GetActivity(t.Context(), testFromAddress, false, filter, page)
+					entries, total, _, err := h.store.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, filter, page)
 					require.NoError(t, err)
 					require.Equal(t, len(want), total)
 					start := min(page.Offset(), uint64(len(want)))
@@ -357,7 +357,7 @@ func TestActivityPaginationContract(t *testing.T) {
 func TestActivityGetActivityOfUnknownAddressIsEmpty(t *testing.T) {
 	for _, kind := range []string{memoryStore, sqliteStore} {
 		h := newActivityHarness(t, kind)
-		entries, total, warnings, err := h.store.GetActivity(t.Context(), common.HexToAddress("0x9999"), false,
+		entries, total, warnings, err := h.store.GetActivity(t.Context(), domain.FromOwner(common.HexToAddress("0x9999")), false,
 			types.ActivityFilterAll, domain.ActivityPage{PageNumber: 1, PageSize: 10})
 		require.NoError(t, err, kind)
 		require.Empty(t, entries, kind)

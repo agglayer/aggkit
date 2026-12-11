@@ -13,8 +13,9 @@ import (
 )
 
 var (
-	testClaimKey  = ClaimStateKey{DestinationNetwork: 1, SourceNetwork: 0, DepositCount: 7}
-	testClaimFrom = common.HexToAddress("0x00000000000000000000000000000000000000aa")
+	testClaimKey       = ClaimStateKey{DestinationNetwork: 1, SourceNetwork: 0, DepositCount: 7}
+	testClaimFrom      = common.HexToAddress("0x00000000000000000000000000000000000000aa")
+	testClaimTxnSender = common.HexToAddress("0x00000000000000000000000000000000000000bb")
 )
 
 // countingFetcher is a ClaimStateFetcher answering claimed/err (settable between calls) and
@@ -214,7 +215,7 @@ func TestClaimStateCacheErrorNotCached(t *testing.T) {
 	f.set(false, errors.New("destination RPC unreachable"))
 	_, err = cache.IsClaimed(t.Context(), testClaimKey)
 	require.Error(t, err)
-	_, err = cache.CheckFresh(t.Context(), testClaimKey, testClaimFrom)
+	_, err = cache.CheckFresh(t.Context(), testClaimKey, testClaimFrom, common.Address{})
 	require.Error(t, err)
 	_, err = cache.IsClaimed(t.Context(), testClaimKey)
 	require.Error(t, err, "the error was not cached: asked again")
@@ -239,10 +240,10 @@ func TestClaimStateCacheActivityAlwaysFresh(t *testing.T) {
 
 	f.set(true, nil)
 	*clock = clock.Add(time.Second)
-	claimed, err = cache.CheckFresh(t.Context(), testClaimKey, testClaimFrom)
+	claimed, err = cache.CheckFresh(t.Context(), testClaimKey, testClaimFrom, common.Address{})
 	require.NoError(t, err)
 	require.True(t, claimed, "fresh entry, yet asked on-chain")
-	claimed, err = cache.CheckFresh(t.Context(), testClaimKey, testClaimFrom)
+	claimed, err = cache.CheckFresh(t.Context(), testClaimKey, testClaimFrom, common.Address{})
 	require.NoError(t, err)
 	require.True(t, claimed)
 	require.Equal(t, int32(3), f.calls.Load(), "every activity read is an RPC")
@@ -269,7 +270,7 @@ func TestClaimStateCacheActivityNeverJoinsOlderCall(t *testing.T) {
 
 	activityDone := make(chan bool, 1)
 	go func() {
-		claimed, _ := cache.CheckFresh(context.Background(), testClaimKey, testClaimFrom)
+		claimed, _ := cache.CheckFresh(context.Background(), testClaimKey, testClaimFrom, common.Address{})
 		activityDone <- claimed
 	}()
 	activityCall := f.next(t) // its own call, not the tracker's
@@ -292,7 +293,7 @@ func TestClaimStateCacheOutOfOrderResults(t *testing.T) {
 	trackerChanges := cache.Subscribe(ClaimStateOriginTracker)
 
 	// a known state first: claimed
-	go func() { _, _ = cache.CheckFresh(context.Background(), testClaimKey, testClaimFrom) }()
+	go func() { _, _ = cache.CheckFresh(context.Background(), testClaimKey, testClaimFrom, common.Address{}) }()
 	f.next(t).reply <- claimStateReply{claimed: true}
 	require.Eventually(t, func() bool {
 		cache.mu.Lock()
@@ -304,13 +305,13 @@ func TestClaimStateCacheOutOfOrderResults(t *testing.T) {
 	olderDone := make(chan struct{})
 	go func() {
 		defer close(olderDone)
-		_, _ = cache.CheckFresh(context.Background(), testClaimKey, testClaimFrom)
+		_, _ = cache.CheckFresh(context.Background(), testClaimKey, testClaimFrom, common.Address{})
 	}()
 	older := f.next(t)
 	newerDone := make(chan struct{})
 	go func() {
 		defer close(newerDone)
-		_, _ = cache.CheckFresh(context.Background(), testClaimKey, testClaimFrom)
+		_, _ = cache.CheckFresh(context.Background(), testClaimKey, testClaimFrom, common.Address{})
 	}()
 	newer := f.next(t)
 
@@ -330,7 +331,7 @@ func TestClaimStateCacheOutOfOrderResults(t *testing.T) {
 
 // TestClaimStateCacheNotifiesBothTransitions pins the change notification: unclaimed -> claimed
 // and claimed -> unclaimed, each sent only to the subscribers of the other origin, with the
-// sender address the activity engine gave
+// from_address and txn_sender the activity engine gave
 func TestClaimStateCacheNotifiesBothTransitions(t *testing.T) {
 	f := &countingFetcher{claimed: false}
 	cache, clock := newTestClaimStateCache(f.fetch)
@@ -338,17 +339,18 @@ func TestClaimStateCacheNotifiesBothTransitions(t *testing.T) {
 	activityChanges := cache.Subscribe(ClaimStateOriginActivity)
 
 	// a first observation is not a change
-	_, err := cache.CheckFresh(t.Context(), testClaimKey, testClaimFrom)
+	_, err := cache.CheckFresh(t.Context(), testClaimKey, testClaimFrom, testClaimTxnSender)
 	require.NoError(t, err)
 	requireNoChange(t, trackerChanges)
 	requireNoChange(t, activityChanges)
 
 	// seen claimed by activity first: the tracker is told
 	f.set(true, nil)
-	_, err = cache.CheckFresh(t.Context(), testClaimKey, testClaimFrom)
+	_, err = cache.CheckFresh(t.Context(), testClaimKey, testClaimFrom, testClaimTxnSender)
 	require.NoError(t, err)
 	require.Equal(t, ClaimStateChange{
-		Key: testClaimKey, Claimed: true, FromAddress: testClaimFrom, Origin: ClaimStateOriginActivity,
+		Key: testClaimKey, Claimed: true, FromAddress: testClaimFrom, TxnSender: testClaimTxnSender,
+		Origin: ClaimStateOriginActivity,
 	}, requireChange(t, trackerChanges))
 	requireNoChange(t, activityChanges)
 
@@ -359,12 +361,13 @@ func TestClaimStateCacheNotifiesBothTransitions(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, claimed)
 	require.Equal(t, ClaimStateChange{
-		Key: testClaimKey, Claimed: false, FromAddress: testClaimFrom, Origin: ClaimStateOriginTracker,
+		Key: testClaimKey, Claimed: false, FromAddress: testClaimFrom, TxnSender: testClaimTxnSender,
+		Origin: ClaimStateOriginTracker,
 	}, requireChange(t, activityChanges))
 	requireNoChange(t, trackerChanges)
 
 	// no change, no notification
-	_, err = cache.CheckFresh(t.Context(), testClaimKey, testClaimFrom)
+	_, err = cache.CheckFresh(t.Context(), testClaimKey, testClaimFrom, testClaimTxnSender)
 	require.NoError(t, err)
 	requireNoChange(t, trackerChanges)
 }
@@ -378,7 +381,7 @@ func TestClaimStateCacheSubscriberNeverBlocks(t *testing.T) {
 
 	for i := range 2*claimStateChangesBuffer + 2 {
 		f.set(i%2 == 0, nil)
-		_, err := cache.CheckFresh(t.Context(), testClaimKey, testClaimFrom)
+		_, err := cache.CheckFresh(t.Context(), testClaimKey, testClaimFrom, common.Address{})
 		require.NoError(t, err)
 	}
 }
@@ -417,7 +420,7 @@ func TestClaimStateCacheStaleResultNotReturned(t *testing.T) {
 	trackerChanges := cache.Subscribe(ClaimStateOriginTracker)
 
 	// known: claimed
-	go func() { _, _ = cache.CheckFresh(context.Background(), testClaimKey, testClaimFrom) }()
+	go func() { _, _ = cache.CheckFresh(context.Background(), testClaimKey, testClaimFrom, common.Address{}) }()
 	f.next(t).reply <- claimStateReply{claimed: true}
 	require.Eventually(t, func() bool {
 		cache.mu.Lock()
@@ -437,7 +440,7 @@ func TestClaimStateCacheStaleResultNotReturned(t *testing.T) {
 	older := f.next(t)
 	activityDone := make(chan bool, 1)
 	go func() {
-		claimed, _ := cache.CheckFresh(context.Background(), testClaimKey, testClaimFrom)
+		claimed, _ := cache.CheckFresh(context.Background(), testClaimKey, testClaimFrom, common.Address{})
 		activityDone <- claimed
 	}()
 	newer := f.next(t)
@@ -551,7 +554,7 @@ func TestClaimStateCacheInvalidateBlocksEarlierCalls(t *testing.T) {
 		DepositCount: testClaimKey.DepositCount}
 
 	// known: unclaimed
-	go func() { _, _ = cache.CheckFresh(context.Background(), testClaimKey, testClaimFrom) }()
+	go func() { _, _ = cache.CheckFresh(context.Background(), testClaimKey, testClaimFrom, common.Address{}) }()
 	f.next(t).reply <- claimStateReply{claimed: false}
 	require.Eventually(t, func() bool {
 		cache.mu.Lock()
@@ -591,7 +594,7 @@ func TestClaimStateCacheInvalidateKeepsEarlierCallersAnswer(t *testing.T) {
 		DepositCount: testClaimKey.DepositCount}
 
 	// known: claimed
-	go func() { _, _ = cache.CheckFresh(context.Background(), testClaimKey, testClaimFrom) }()
+	go func() { _, _ = cache.CheckFresh(context.Background(), testClaimKey, testClaimFrom, common.Address{}) }()
 	f.next(t).reply <- claimStateReply{claimed: true}
 	require.Eventually(t, func() bool {
 		cache.mu.Lock()
@@ -603,7 +606,7 @@ func TestClaimStateCacheInvalidateKeepsEarlierCallersAnswer(t *testing.T) {
 	*clock = clock.Add(time.Minute)
 	activityDone := make(chan bool, 1)
 	go func() {
-		claimed, _ := cache.CheckFresh(context.Background(), testClaimKey, testClaimFrom)
+		claimed, _ := cache.CheckFresh(context.Background(), testClaimKey, testClaimFrom, common.Address{})
 		activityDone <- claimed
 	}()
 	a := f.next(t)

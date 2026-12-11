@@ -106,6 +106,12 @@ jobs:
           - env: anvil-2chains
             group: proxy-tracker-multi-bridge
             run: "^TestBridgeTrackerMultiBridgeTx$"
+          # Activity by txn_sender: it deploys a router on L1 and bridges twice through it in one tx, so,
+          # like the suite above, it gets its own stack instead of shifting the deposit counts the other
+          # groups see.
+          - env: anvil-2chains
+            group: proxy-activity-txn-sender
+            run: "^TestActivityTxnSender$"
           - env: anvil-2chains
             group: backward-forward-let
             run: "^(TestBackwardForwardLET_NoDivergence|TestBackwardForwardLET_Case1|TestBackwardForwardLET_Case2|TestBackwardForwardLET_Case3|TestBackwardForwardLET_Case4|TestBackwardForwardLET_AggsenderAPIFallback)$"
