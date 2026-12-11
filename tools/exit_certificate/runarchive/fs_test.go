@@ -87,6 +87,14 @@ func TestLocalLocationRuns(t *testing.T) {
 	require.NotEqual(t, runarchive.CacheDir("/cache", bucket.Run(1, 42)), runarchive.CacheDir("/cache", run))
 }
 
+// fsStore returns the store of the local archive rooted at root.
+func fsStore(t *testing.T, root runarchive.Location) *runarchive.FSStore {
+	t.Helper()
+	store, err := runarchive.NewFSStore(root)
+	require.NoError(t, err)
+	return store
+}
+
 // isRun reports whether loc is the location of a run (RunParts).
 func isRun(loc runarchive.Location) bool {
 	_, _, _, ok := loc.RunParts() //nolint:dogsled // only whether it is a run matters
@@ -100,7 +108,7 @@ func TestFSStore(t *testing.T) {
 	writeFile(t, dir, "run/file.json.zst", "content")
 	loc, err := runarchive.ParseLocation(dir)
 	require.NoError(t, err)
-	store, closeStore, err := runarchive.OpenLocal()
+	store, closeStore, err := runarchive.OpenLocal(loc)
 	require.NoError(t, err)
 	require.NoError(t, closeStore())
 
@@ -130,8 +138,13 @@ func TestFSStore(t *testing.T) {
 	_, err = store.NewReader(ctx, loc.ObjectName("run"))
 	require.ErrorContains(t, err, "not a regular file")
 
-	// A name cannot leave the location it was built from.
-	for _, name := range []string{"", "/etc/passwd", "../x", loc.ObjectName("run/../../x"), loc.ObjectName("run//x")} {
+	// A name cannot leave the root the store was opened at.
+	sibling, err := runarchive.ParseLocation(dir + "-other")
+	require.NoError(t, err)
+	for _, name := range []string{
+		"", "/etc/passwd", "../x", "etc/passwd", loc.ObjectName("run/../../x"), loc.ObjectName("run//x"),
+		loc.Prefix, loc.Prefix + "/", sibling.ObjectName("file.json.zst"),
+	} {
 		_, err = store.Attrs(ctx, name)
 		require.ErrorContains(t, err, "invalid object name", name)
 		_, err = store.NewReader(ctx, name)
@@ -171,18 +184,18 @@ func TestDownloadLocal(t *testing.T) {
 		require.NoError(t, err)
 		dest := runarchive.CacheDir(t.TempDir(), loc)
 
-		manifest, err := runarchive.ReadManifest(ctx, runarchive.NewFSStore(), loc)
+		manifest, err := runarchive.ReadManifest(ctx, fsStore(t, loc), loc)
 		require.NoError(t, err)
 		require.Len(t, manifest.Files, 3)
 
-		res, err := runarchive.Download(ctx, runarchive.NewFSStore(), loc, dest, nil)
+		res, err := runarchive.Download(ctx, fsStore(t, loc), loc, dest, nil)
 		require.NoError(t, err)
 		require.Equal(t, 3, res.Downloaded)
 		got, err := os.ReadFile(filepath.Join(dest, tree))
 		require.NoError(t, err)
 		require.Equal(t, "sqlite-content", string(got))
 
-		res, err = runarchive.Download(ctx, runarchive.NewFSStore(), loc, dest, nil)
+		res, err = runarchive.Download(ctx, fsStore(t, loc), loc, dest, nil)
 		require.NoError(t, err)
 		require.Equal(t, 3, res.Reused)
 
@@ -195,10 +208,10 @@ func TestDownloadLocal(t *testing.T) {
 		t.Parallel()
 		loc, dir := localArchive(t)
 		require.NoError(t, os.Remove(filepath.Join(dir, runarchive.ManifestFile)))
-		_, err := runarchive.Download(ctx, runarchive.NewFSStore(), loc, t.TempDir(), nil)
+		_, err := runarchive.Download(ctx, fsStore(t, loc), loc, t.TempDir(), nil)
 		require.ErrorIs(t, err, runarchive.ErrIncompleteRun)
 		require.NotErrorIs(t, err, runarchive.ErrPartialManifest)
-		_, err = runarchive.ReadManifest(ctx, runarchive.NewFSStore(), loc)
+		_, err = runarchive.ReadManifest(ctx, fsStore(t, loc), loc)
 		require.ErrorIs(t, err, runarchive.ErrIncompleteRun)
 	})
 
@@ -213,17 +226,17 @@ func TestDownloadLocal(t *testing.T) {
 		} {
 			require.NoError(t, os.WriteFile(manifestPath, partial, 0o600))
 			dest := filepath.Join(t.TempDir(), "cache")
-			_, err = runarchive.Download(ctx, runarchive.NewFSStore(), loc, dest, nil)
+			_, err = runarchive.Download(ctx, fsStore(t, loc), loc, dest, nil)
 			require.ErrorIs(t, err, runarchive.ErrIncompleteRun, name)
 			require.ErrorIs(t, err, runarchive.ErrPartialManifest, name)
 			require.NoDirExists(t, dest, name)
-			_, err = runarchive.ReadManifest(ctx, runarchive.NewFSStore(), loc)
+			_, err = runarchive.ReadManifest(ctx, fsStore(t, loc), loc)
 			require.ErrorIs(t, err, runarchive.ErrIncompleteRun, name)
 			require.ErrorIs(t, err, runarchive.ErrPartialManifest, name)
 		}
 		// Written whole, the run is read.
 		require.NoError(t, os.WriteFile(manifestPath, whole, 0o600))
-		_, err = runarchive.Download(ctx, runarchive.NewFSStore(), loc, t.TempDir(), nil)
+		_, err = runarchive.Download(ctx, fsStore(t, loc), loc, t.TempDir(), nil)
 		require.NoError(t, err)
 	})
 
@@ -236,7 +249,7 @@ func TestDownloadLocal(t *testing.T) {
 		edited := strings.Replace(string(whole), `"version": 1`, `"version": 2`, 1)
 		require.NotEqual(t, string(whole), edited)
 		require.NoError(t, os.WriteFile(manifestPath, []byte(edited), 0o600))
-		_, err = runarchive.ReadManifest(ctx, runarchive.NewFSStore(), loc)
+		_, err = runarchive.ReadManifest(ctx, fsStore(t, loc), loc)
 		require.ErrorIs(t, err, runarchive.ErrUnsupportedVersion)
 		require.NotErrorIs(t, err, runarchive.ErrIncompleteRun)
 	})
@@ -245,13 +258,13 @@ func TestDownloadLocal(t *testing.T) {
 		t.Parallel()
 		loc, dir := localArchive(t)
 		require.NoError(t, os.Remove(filepath.Join(dir, tree+".zst")))
-		_, err := runarchive.Download(ctx, runarchive.NewFSStore(), loc, t.TempDir(), nil)
+		_, err := runarchive.Download(ctx, fsStore(t, loc), loc, t.TempDir(), nil)
 		require.ErrorIs(t, err, runarchive.ErrIncompleteFiles)
 		require.NotErrorIs(t, err, runarchive.ErrIncompleteRun)
 		require.ErrorContains(t, err, "file "+tree+" of the run")
 
 		// A file that is not selected may be missing.
-		_, err = runarchive.Download(ctx, runarchive.NewFSStore(), loc, t.TempDir(),
+		_, err = runarchive.Download(ctx, fsStore(t, loc), loc, t.TempDir(),
 			func(*runarchive.Manifest) ([]string, error) { return []string{"exit-certificate-signed.json"}, nil })
 		require.NoError(t, err)
 	})
@@ -265,7 +278,7 @@ func TestDownloadLocal(t *testing.T) {
 		for name, truncated := range map[string][]byte{"empty": {}, "half": whole[:len(whole)/2]} {
 			require.NoError(t, os.WriteFile(object, truncated, 0o600))
 			dest := t.TempDir()
-			_, err = runarchive.Download(ctx, runarchive.NewFSStore(), loc, dest, nil)
+			_, err = runarchive.Download(ctx, fsStore(t, loc), loc, dest, nil)
 			require.ErrorIs(t, err, runarchive.ErrIncompleteFiles, name)
 			require.ErrorIs(t, err, runarchive.ErrChecksumMismatch, name)
 			require.ErrorContains(t, err, "file "+tree+" of the run", name)
@@ -275,10 +288,10 @@ func TestDownloadLocal(t *testing.T) {
 		// Once the copy ends, the same cache dir is completed.
 		dest := t.TempDir()
 		require.NoError(t, os.WriteFile(object, whole[:len(whole)/2], 0o600))
-		_, err = runarchive.Download(ctx, runarchive.NewFSStore(), loc, dest, nil)
+		_, err = runarchive.Download(ctx, fsStore(t, loc), loc, dest, nil)
 		require.ErrorIs(t, err, runarchive.ErrIncompleteFiles)
 		require.NoError(t, os.WriteFile(object, whole, 0o600))
-		_, err = runarchive.Download(ctx, runarchive.NewFSStore(), loc, dest, nil)
+		_, err = runarchive.Download(ctx, fsStore(t, loc), loc, dest, nil)
 		require.NoError(t, err)
 	})
 
@@ -294,7 +307,7 @@ func TestDownloadLocal(t *testing.T) {
 		other := sha256Hex([]byte("other content"))
 		require.NoError(t, os.WriteFile(manifestPath, []byte(strings.Replace(string(whole), sha, other, 1)), 0o600))
 		dest := t.TempDir()
-		_, err = runarchive.Download(ctx, runarchive.NewFSStore(), loc, dest, nil)
+		_, err = runarchive.Download(ctx, fsStore(t, loc), loc, dest, nil)
 		require.ErrorIs(t, err, runarchive.ErrIncompleteFiles)
 		require.ErrorIs(t, err, runarchive.ErrChecksumMismatch)
 		require.ErrorContains(t, err, "file "+tree+" of the run")
@@ -340,7 +353,7 @@ func TestUploadRefusesLocalLocation(t *testing.T) {
 	require.NoError(t, err)
 
 	for name, store := range map[string]runarchive.ObjectStore{
-		"local store": runarchive.NewFSStore(), "bucket store": newStore(t, &objects{}),
+		"local store": fsStore(t, loc), "bucket store": newStore(t, &objects{}),
 	} {
 		_, err = runarchive.Upload(ctx, store, loc, dir, files, 1, nil, t.TempDir())
 		require.ErrorIs(t, err, runarchive.ErrReadOnlyStore, name)
@@ -348,4 +361,146 @@ func TestUploadRefusesLocalLocation(t *testing.T) {
 		require.ErrorIs(t, err, runarchive.ErrReadOnlyStore, name)
 	}
 	require.NoDirExists(t, target)
+}
+
+// Reads of a local archive never leave its root: a symbolic link that points outside it is refused whether
+// it is the file itself or a directory on the way, relative or absolute. A link that stays inside is fine.
+func TestFSStoreConfinedToRoot(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	top := t.TempDir()
+	root := filepath.Join(top, "archive")
+	writeFile(t, top, "outside/secret.txt", "secret")
+	writeFile(t, root, "run/real.txt", "content")
+	loc, err := runarchive.ParseLocation(root)
+	require.NoError(t, err)
+	store := fsStore(t, loc)
+
+	symlink := func(target, rel string) {
+		t.Helper()
+		require.NoError(t, os.Symlink(target, filepath.Join(root, filepath.FromSlash(rel))))
+	}
+	symlink("../../outside/secret.txt", "run/relative-link.txt")
+	symlink(filepath.Join(top, "outside", "secret.txt"), "run/absolute-link.txt")
+	symlink("../outside", "linked-dir")
+	symlink(filepath.Join(top, "outside"), "absolute-linked-dir")
+	symlink("real.txt", "run/alias.txt")
+	symlink("run", "run-alias")
+
+	for _, rel := range []string{
+		"run/relative-link.txt", "run/absolute-link.txt", "linked-dir/secret.txt", "absolute-linked-dir/secret.txt",
+	} {
+		_, err := store.NewReader(ctx, loc.ObjectName(rel))
+		require.Error(t, err, rel)
+		require.NotErrorIs(t, err, runarchive.ErrObjectNotExist, "%s must not look like a missing file", rel)
+		require.ErrorContains(t, err, "inside the archive root", rel)
+		_, err = store.Attrs(ctx, loc.ObjectName(rel))
+		require.Error(t, err, rel)
+		require.NotErrorIs(t, err, runarchive.ErrObjectNotExist, rel)
+	}
+
+	for _, rel := range []string{"run/real.txt", "run/alias.txt", "run-alias/real.txt"} {
+		r, err := store.NewReader(ctx, loc.ObjectName(rel))
+		require.NoError(t, err, rel)
+		got, err := io.ReadAll(r)
+		require.NoError(t, err)
+		require.NoError(t, r.Close())
+		require.Equal(t, "content", string(got), rel)
+		attrs, err := store.Attrs(ctx, loc.ObjectName(rel))
+		require.NoError(t, err, rel)
+		require.Equal(t, int64(len("content")), attrs.Size, rel)
+	}
+
+	// The root is the directory the operator names: it may itself be reached through a link.
+	symRoot := filepath.Join(top, "mounted")
+	require.NoError(t, os.Symlink(root, symRoot))
+	symLoc, err := runarchive.ParseLocation(symRoot)
+	require.NoError(t, err)
+	r, err := fsStore(t, symLoc).NewReader(ctx, symLoc.ObjectName("run/real.txt"))
+	require.NoError(t, err)
+	require.NoError(t, r.Close())
+	_, err = fsStore(t, symLoc).NewReader(ctx, symLoc.ObjectName("run/relative-link.txt"))
+	require.ErrorContains(t, err, "inside the archive root")
+
+	// A root that does not exist (yet) holds nothing; a bucket location has no local store.
+	missing, err := runarchive.ParseLocation(filepath.Join(top, "not-mounted"))
+	require.NoError(t, err)
+	_, err = fsStore(t, missing).NewReader(ctx, missing.ObjectName("run/real.txt"))
+	require.ErrorIs(t, err, runarchive.ErrObjectNotExist)
+	_, err = runarchive.NewFSStore(testLoc)
+	require.ErrorContains(t, err, "not a local archive location")
+	_, _, err = runarchive.OpenLocal(testLoc)
+	require.Error(t, err)
+}
+
+// Download from a local archive does not follow a manifest, a file or a run directory that is a link out of
+// the archive root, even when what it points at is a valid copy: the hashes of the manifest say what a file
+// must contain, not where it may be read from. It is an error, not a run that is still being copied.
+func TestDownloadLocalRefusesLinksOutOfTheRoot(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const tree = "step-g-l2bridgesyncerlite.sqlite"
+
+	// setup returns the archive base, the run inside it and a copy of the run outside the archive.
+	setup := func(t *testing.T) (base runarchive.Location, run runarchive.Location, runDir, outside string) {
+		t.Helper()
+		top := t.TempDir()
+		baseDir := filepath.Join(top, "archive")
+		runDir = filepath.Join(baseDir, "1", "0000000007")
+		outside = filepath.Join(top, "outside")
+		objs := archived(t)
+		objs.WriteDir(t, testLoc, runDir, nil)
+		objs.WriteDir(t, testLoc, outside, nil)
+		base, err := runarchive.ParseLocation(baseDir)
+		require.NoError(t, err)
+		return base, base.Run(1, 7), runDir, outside
+	}
+	relink := func(t *testing.T, target, link string) {
+		t.Helper()
+		require.NoError(t, os.RemoveAll(link))
+		require.NoError(t, os.Symlink(target, link))
+	}
+	refused := func(t *testing.T, base, run runarchive.Location) {
+		t.Helper()
+		dest := filepath.Join(t.TempDir(), "cache")
+		_, err := runarchive.Download(ctx, fsStore(t, base), run, dest, nil)
+		require.ErrorContains(t, err, "inside the archive root")
+		require.NotErrorIs(t, err, runarchive.ErrIncompleteRun)
+		require.NotErrorIs(t, err, runarchive.ErrIncompleteFiles)
+		require.NoFileExists(t, filepath.Join(dest, tree))
+	}
+
+	t.Run("the manifest", func(t *testing.T) {
+		t.Parallel()
+		base, run, runDir, outside := setup(t)
+		relink(t, filepath.Join(outside, runarchive.ManifestFile), filepath.Join(runDir, runarchive.ManifestFile))
+		refused(t, base, run)
+		_, err := runarchive.ReadManifest(ctx, fsStore(t, base), run)
+		require.ErrorContains(t, err, "inside the archive root")
+		require.NotErrorIs(t, err, runarchive.ErrIncompleteRun)
+	})
+
+	t.Run("a file of the run", func(t *testing.T) {
+		t.Parallel()
+		base, run, runDir, _ := setup(t)
+		relink(t, filepath.Join("..", "..", "..", "outside", tree+".zst"), filepath.Join(runDir, tree+".zst"))
+		refused(t, base, run)
+	})
+
+	t.Run("the directory of the run", func(t *testing.T) {
+		t.Parallel()
+		base, run, runDir, outside := setup(t)
+		relink(t, outside, runDir)
+		refused(t, base, run)
+		// Also when the store is rooted at the run itself: its root is then the link, which the operator named.
+		_, err := runarchive.Download(ctx, fsStore(t, run), run, filepath.Join(t.TempDir(), "cache"), nil)
+		require.NoError(t, err)
+	})
+
+	t.Run("without links the same run is read", func(t *testing.T) {
+		t.Parallel()
+		base, run, _, _ := setup(t)
+		_, err := runarchive.Download(ctx, fsStore(t, base), run, filepath.Join(t.TempDir(), "cache"), nil)
+		require.NoError(t, err)
+	})
 }

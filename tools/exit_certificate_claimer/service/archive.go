@@ -25,13 +25,13 @@ var SupportedDataVersions = runarchive.VersionRange{Min: 1, Max: 1}
 // archiveOpener opens the bucket of an archive location (runarchive.Open; tests pass a mock-backed one).
 type archiveOpener func(ctx context.Context, bucket string) (runarchive.ObjectStore, func() error, error)
 
-// openArchive opens the store loc lives in: the local filesystem (read-only) for a local location, such as
-// a mounted bucket, else its bucket with open.
+// openArchive opens the store loc lives in: for a local location, such as a mounted bucket, the read-only
+// store of the filesystem rooted at loc (nothing outside that directory is read); else its bucket with open.
 func openArchive(
 	ctx context.Context, open archiveOpener, loc runarchive.Location,
 ) (runarchive.ObjectStore, func() error, error) {
 	if loc.IsLocal() {
-		return runarchive.OpenLocal()
+		return runarchive.OpenLocal(loc)
 	}
 	return open(ctx, loc.Bucket)
 }
@@ -68,7 +68,12 @@ func fetchRunSource(ctx context.Context, cfg *Config, logger *log.Logger, open a
 	if err != nil {
 		return err
 	}
-	store, closeStore, err := openArchive(ctx, open, ref.Location)
+	// A run of the layout is read through its archive base, like follow mode does; any other run is its own root.
+	root := ref.Location
+	if ref.InLayout {
+		root = ref.Base
+	}
+	store, closeStore, err := openArchive(ctx, open, root)
 	if err != nil {
 		return fmt.Errorf("open the archive of runSource: %w", err)
 	}

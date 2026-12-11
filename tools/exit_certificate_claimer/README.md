@@ -288,6 +288,11 @@ followIntervalSeconds = 60
 - **Read-only, and for the claimer only.** `--step upload` keeps archiving in a GCS bucket: with a local
   `options.archiveURI`, exit_certificate refuses any `--step` value that includes `upload` (e.g. `submit-`)
   before running anything; a delta's `previousRun` is not read from such a directory either.
+- **Nothing outside the directory is read.** Reads are confined to the archive base (or to the run, when
+  `runSource` is a run outside the layout): a file or directory of the archive that is a symbolic link to
+  somewhere outside it is not followed, even when the manifest lists it, and is reported as an error
+  (`lookup_failed` / `download_failed` in follow mode), not as an incomplete run. Links that stay inside
+  the directory work, and the directory itself may be reached through a link.
 - **No GCS client in the claimer.** It needs no bucket credentials of its own; whatever mounts the bucket
   does (`roles/storage.objectViewer` is enough).
 
