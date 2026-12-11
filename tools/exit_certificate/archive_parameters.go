@@ -425,7 +425,7 @@ func redactedSignerConfig(signer signertypes.SignerConfig) map[string]any {
 	if signer.Method == "" && len(signer.Config) == 0 {
 		return nil
 	}
-	out := make(map[string]any, len(signer.Config)+1)
+	out := map[string]any{}
 	for key := range signer.Config {
 		out[key] = redactedValue
 	}
