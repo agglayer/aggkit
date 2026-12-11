@@ -44,7 +44,8 @@ const (
 	// there in clear by default. A string is replaced by redactedValue (an empty one stays empty); a value
 	// of any other type is left out, and named in the header of the file when it was set.
 	ruleRedact parameterRule = iota
-	// ruleClear archives the value as it is.
+	// ruleClear archives the value as it is. On a struct, or a list of structs, it archives every field
+	// below it: only use it there when nothing in that subtree can hold a secret.
 	ruleClear
 	// ruleURL keeps the scheme, host and port of a URL and drops userinfo, path, query and fragment (many
 	// providers put the API key in the path): https://host/<redacted>.
@@ -120,7 +121,8 @@ var archivedParameterRules = map[string]parameterRule{
 	"options.archiveCacheDir": ruleLocalPath,
 	"options.recoveriesPath":  ruleLocalPath,
 	"options.deltaExitsFile":  ruleLocalPath,
-	// agglayer client: where it connects, TLS, timeouts and retries. Anything else of it is redacted.
+	// agglayer client: where it connects, TLS, timeouts, retries, message size, response cache and rate
+	// limits (none of them is sensitive). A field added to these structs later has no rule: redacted.
 	"options.agglayerClient":                              ruleTable,
 	"options.agglayerClient.GRPC":                         ruleTable,
 	"options.agglayerClient.GRPC.URL":                     ruleGRPCTarget,
@@ -132,6 +134,11 @@ var archivedParameterRules = map[string]parameterRule{
 	"options.agglayerClient.GRPC.Retry.MaxBackoff":        ruleClear,
 	"options.agglayerClient.GRPC.Retry.BackoffMultiplier": ruleClear,
 	"options.agglayerClient.GRPC.Retry.MaxAttempts":       ruleClear,
+	"options.agglayerClient.GRPC.Retry.Excluded":          ruleClear, // gRPC service and method names
+	"options.agglayerClient.GRPC.MaxDecodingMessageSize":  ruleClear,
+	"options.agglayerClient.Cached":                       ruleClear,
+	"options.agglayerClient.ConfigurationCache":           ruleClear, // TTL, capacity, per-method policy
+	"options.agglayerClient.APIRateLimits":                ruleClear, // method name, requests per interval
 }
 
 // runtimeOnlyParameters are the fields of Config and Options that are not parameters, by Go field path:
@@ -298,8 +305,15 @@ func (r *parametersRedactor) value(v reflect.Value, path string) (any, bool) {
 }
 
 // clearParameter converts a value archived in clear into what the TOML encoder writes and LoadConfig reads
-// back; ok is false for a type it does not know.
+// back; ok is false for a type it does not know, and for a nil pointer (nothing to archive). A struct is
+// archived whole, field by field.
 func clearParameter(v reflect.Value) (any, bool) {
+	for v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			return nil, false
+		}
+		v = v.Elem()
+	}
 	switch x := v.Interface().(type) {
 	case common.Address:
 		return x.Hex(), true
@@ -332,6 +346,18 @@ func clearParameter(v reflect.Value) (any, bool) {
 			list = append(list, item)
 		}
 		return list, true
+	case reflect.Struct:
+		table := make(map[string]any, v.NumField())
+		for i := range v.NumField() {
+			name, ok := parameterName(v.Type().Field(i))
+			if !ok {
+				continue
+			}
+			if item, ok := clearParameter(v.Field(i)); ok {
+				table[name] = item
+			}
+		}
+		return table, true
 	}
 	return nil, false
 }

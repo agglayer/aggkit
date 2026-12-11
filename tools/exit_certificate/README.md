@@ -915,8 +915,8 @@ and its name listed in a comment at the top of the file).
 | Options that shape the certificate: `skipSCLockedValue`, `nativeSCLockedFromContracts`, `capMode`, `genesisPrefundETHWei`, `extraErc20Contracts`, `ignoreGenesisBalance`, `ignoreBalanceMismatch`, `ignoreUnclaimed`, `ignoreUnsupportedL2Events`, `ignoreLERMismatch`, `pendingClaimMessages`, `verifyNewLocalExitRootUsingShadowFork`, `useAgglayerAdminToStepFCheck`, `deltaMode`, `allowDeltaExitsWithoutLedger` | in clear |
 | Tuning: `blockRange`, `concurrencyLimit`, `rpcBatchSize`, `rpcDelayMs` | in clear |
 | `bridgeServiceType`, `archiveURI`, `previousRun` when it is a `gs://` archive (also when the run was downloaded from one) | in clear |
-| Agglayer client: `GRPC.UseTLS`, `GRPC.MinConnectTimeout`, `GRPC.RequestTimeout`, `GRPC.Retry` (`InitialBackoff`, `MaxBackoff`, `BackoffMultiplier`, `MaxAttempts`); `signerConfig.Method` | in clear |
-| Anything else (other settings of the agglayer client, future fields) | redacted |
+| Agglayer client (`options.agglayerClient`), everything but the URL: `GRPC.UseTLS`, `GRPC.MinConnectTimeout`, `GRPC.RequestTimeout`, `GRPC.MaxDecodingMessageSize`, `GRPC.Retry` (`InitialBackoff`, `MaxBackoff`, `BackoffMultiplier`, `MaxAttempts`, `Excluded`), `Cached`, `ConfigurationCache`, `APIRateLimits`; `signerConfig.Method` | in clear |
+| Anything else (future fields) | redacted |
 
 The hosts of the URLs stay visible: which RPC provider was used, and the agglayer and bridge-service hosts.
 The allow-list is `archivedParameterRules` in `archive_parameters.go`; a unit test fails when a field of the

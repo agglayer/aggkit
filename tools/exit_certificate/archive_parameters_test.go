@@ -115,6 +115,8 @@ func TestRedactedParameters(t *testing.T) {
 	require.Equal(t, true, grpc["UseTLS"])
 	require.Equal(t, "42s", grpc["RequestTimeout"])
 	require.Contains(t, grpc, "Retry", "the default retry settings are part of the effective parameters")
+	require.Contains(t, grpc, "MaxDecodingMessageSize")
+	require.NotContains(t, string(data), "not archived", "nothing of the default config is left out")
 
 	// Fully redacted: the admin token and everything of the signer but its method.
 	require.Equal(t, redactedValue, options["agglayerAdminToken"])
@@ -322,17 +324,91 @@ func TestUnknownParametersAreRedacted(t *testing.T) {
 	require.Empty(t, got)
 	require.Len(t, r.omitted, 3)
 
-	// The settings of the agglayer client that are not in the allow-list (cache, rate limits, message size).
+	// A setting of a nested struct without a rule: here the gRPC URL, with its rule taken away.
 	cfg := writeTestParameters(t, t.TempDir(), "parameters.toml", "out")
-	cfg.Options.AgglayerClient.Cached = true
+	r = &parametersRedactor{cfg: cfg}
+	nested := r.table(reflect.ValueOf(*cfg.Options.AgglayerClient.GRPC), "options.agglayerClient.unknown.")
+	require.Equal(t, redactedValue, nested["URL"])
+	require.NotContains(t, nested, "UseTLS")
+	require.NotContains(t, nested, "Retry")
+	require.Contains(t, r.omitted, "options.agglayerClient.unknown.UseTLS")
+}
+
+// TestAgglayerClientSettingsInClear: the settings of the agglayer client other than its URL are not
+// sensitive and are archived as they are (cache, rate limits, message size, retry exclusions), so the file
+// has no "not archived" note for them and reads back to the same client config.
+func TestAgglayerClientSettingsInClear(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	extra := `
+[options.agglayerClient]
+Cached = true
+[options.agglayerClient.ConfigurationCache]
+TTL = "30s"
+Capacity = 16
+GetNetworkInfo = "cached"
+SendCertificate = "forbidden"
+[[options.agglayerClient.APIRateLimits]]
+MethodName = "SendCertificate"
+[options.agglayerClient.APIRateLimits.RateLimit]
+NumRequests = 3
+Interval = "1m"
+[options.agglayerClient.GRPC.Retry]
+MaxAttempts = 4
+InitialBackoff = "2s"
+MaxBackoff = "20s"
+BackoffMultiplier = 1.5
+[[options.agglayerClient.GRPC.Retry.Excluded]]
+ServiceName = "agglayer.node.v1.NodeStateService"
+MethodName = "GetNetworkInfo"
+`
+	content := strings.ReplaceAll(testParametersTOML, "%OUTPUT_DIR%", "out")
+	content = strings.Replace(content, "\n[signerConfig]", extra+"\n[signerConfig]", 1)
+	require.Contains(t, content, "Excluded")
+	p := filepath.Join(dir, "parameters.toml")
+	require.NoError(t, os.WriteFile(p, []byte(content), 0o600))
+	cfg, err := LoadConfig(p)
+	require.NoError(t, err)
+	require.True(t, cfg.Options.AgglayerClient.Cached)
+	require.Len(t, cfg.Options.AgglayerClient.APIRateLimits, 1)
+	require.Len(t, cfg.Options.AgglayerClient.GRPC.Retry.Excluded, 1)
+
 	data, err := redactedParametersTOML(cfg)
 	require.NoError(t, err)
+	require.NotContains(t, string(data), "not archived")
+	require.NotContains(t, string(data), secretMarker)
 	client, ok := decodeTOML(t, data)["options"].(map[string]any)["agglayerClient"].(map[string]any)
 	require.True(t, ok)
-	require.NotContains(t, client, "Cached")
-	require.NotContains(t, client["GRPC"], "MaxDecodingMessageSize")
-	require.Contains(t, string(data), "not archived (not in the allow-list): options.agglayerClient.Cached, "+
-		"options.agglayerClient.GRPC.MaxDecodingMessageSize\n")
+	require.Equal(t, true, client["Cached"])
+	cache, ok := client["ConfigurationCache"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "30s", cache["TTL"])
+	require.Equal(t, int64(16), cache["Capacity"])
+	require.Equal(t, "cached", cache["GetNetworkInfo"])
+	require.Equal(t, "forbidden", cache["SendCertificate"])
+	require.Equal(t, []any{map[string]any{
+		"MethodName": "SendCertificate", "RateLimit": map[string]any{"NumRequests": int64(3), "Interval": "1m0s"},
+	}}, client["APIRateLimits"])
+	grpc, ok := client["GRPC"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, int64(cfg.Options.AgglayerClient.GRPC.MaxDecodingMessageSize), grpc["MaxDecodingMessageSize"])
+	require.Equal(t, "agglayer.example.com:443", grpc["URL"], "the URL is still reduced to host:port")
+	retry, ok := grpc["Retry"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, []any{map[string]any{
+		"ServiceName": "agglayer.node.v1.NodeStateService", "MethodName": "GetNetworkInfo",
+	}}, retry["Excluded"])
+
+	// It reads back to the same client config, the URL aside.
+	back := filepath.Join(t.TempDir(), runarchive.ParametersFile)
+	require.NoError(t, os.WriteFile(back, data, 0o600))
+	reloaded, err := LoadConfig(back)
+	require.NoError(t, err)
+	want := cfg.Options.AgglayerClient
+	grpcCfg := *want.GRPC
+	grpcCfg.URL = "agglayer.example.com:443"
+	want.GRPC = &grpcCfg
+	require.Equal(t, want, reloaded.Options.AgglayerClient)
 }
 
 // TestArchiveParametersSameForTOMLAndJSON: the archived TOML only depends on the content of the parameters,
@@ -401,7 +477,10 @@ func TestArchivedParametersParseBack(t *testing.T) {
 			require.Equal(t, cfg.Options.DeltaMode, back.Options.DeltaMode)
 			require.Equal(t, cfg.Options.AllowDeltaExitsWithoutLedger, back.Options.AllowDeltaExitsWithoutLedger)
 			require.Equal(t, cfg.Options.AgglayerClient.GRPC.RequestTimeout, back.Options.AgglayerClient.GRPC.RequestTimeout)
-			require.Equal(t, cfg.Options.AgglayerClient.GRPC.Retry, back.Options.AgglayerClient.GRPC.Retry)
+			retry, backRetry := *cfg.Options.AgglayerClient.GRPC.Retry, *back.Options.AgglayerClient.GRPC.Retry
+			require.Empty(t, backRetry.Excluded)
+			backRetry.Excluded = retry.Excluded // an unset list is written as an empty one
+			require.Equal(t, retry, backRetry)
 			require.Equal(t, "agglayer.example.com:443", back.Options.AgglayerClient.GRPC.URL)
 			require.Equal(t, cfg.SignerConfig.Method, back.SignerConfig.Method)
 			require.Equal(t, redactedValue, back.Options.AgglayerAdminToken)
