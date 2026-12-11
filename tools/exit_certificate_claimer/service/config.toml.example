@@ -14,6 +14,12 @@ writeTimeoutSeconds = 30
 # ...or the archive base plus the height of the run to serve (networkId is then required):
 #runSource       = "gs://<bucket>/runs"
 #runSourceHeight = 5
+# ...or the archive base without runSourceHeight plus an agglayer to ask: the run served first is the one of the
+# network's last settled certificate (networkId is then required). [agglayerClient.GRPC] goes with the other
+# tables, after every top-level key:
+#[agglayerClient.GRPC]
+#URL    = "passthrough:///<agglayer gRPC host>:443"
+#UseTLS = true
 # Follow mode (needs runSource): every followIntervalSeconds look for the run of the next certificate height
 # in the archive and switch to it without a restart. 0 (default) disables it.
 #followIntervalSeconds = 60
@@ -54,8 +60,10 @@ networkId = 0
 [l1Sync]
 enabled = false
 rpcUrl = "http://localhost:8545"
+# GlobalExitRoot and RollupManager on L1: required (non-zero) when enabled = true.
 globalExitRootAddr = "0x0000000000000000000000000000000000000000"
 rollupManagerAddr = "0x0000000000000000000000000000000000000000"
+# Start at the block the L1 Info Tree starts at: 0 walks L1 from genesis.
 initialBlock = 0
 syncBlockChunkSize = 5000
 blockFinality = "FinalizedBlock"

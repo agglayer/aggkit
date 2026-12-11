@@ -282,6 +282,14 @@ func TestLastSettledHeight(t *testing.T) {
 	require.ErrorContains(t, err, "unavailable")
 }
 
+// TestSettledHeightNeedsAgglayerURL: SettledHeight (the claimer's native config) opens the client of the given
+// config, so a config without URL fails before any call.
+func TestSettledHeightNeedsAgglayerURL(t *testing.T) {
+	t.Parallel()
+	_, _, err := SettledHeight(context.Background(), agglayer.ClientConfig{}, deltaTestNetworkID)
+	require.ErrorContains(t, err, "agglayerClient.grpc.url is required")
+}
+
 // TestRunUploadChecksTheWaitResult: --step upload archives the run only when the submitted certificate is the
 // one step WAIT saw settle (its CertificateID is step-wait-result.json's certificate hash, and
 // step-submit-result.json's when present) and, in delta mode, the archived full certificate is the same run.

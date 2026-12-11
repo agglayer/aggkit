@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/0xPolygon/cdk-contracts-tooling/contracts/aggchain-multisig/aggchainbase"
+	"github.com/agglayer/aggkit/agglayer"
 	aggkitcommon "github.com/agglayer/aggkit/common"
 	"github.com/agglayer/aggkit/log"
 	exitcertificate "github.com/agglayer/aggkit/tools/exit_certificate"
@@ -65,14 +66,21 @@ func selectConfig(ctx context.Context, c *cli.Context, logger *log.Logger) (*Con
 		}
 		if c.Bool("from-archive") {
 			return nil, fmt.Errorf("--from-archive needs --exit-certificate-config (it serves its options.archiveURI); " +
-				"with --config set runSource and runSourceHeight in the file")
+				"with --config set runSource and runSourceHeight (or agglayerClient) in the file")
 		}
 		for _, flag := range runSourceFlags {
 			if c.IsSet(flag) {
 				return nil, fmt.Errorf("--%s needs --exit-certificate-config; with --config set it in the file", flag)
 			}
 		}
-		return LoadConfig(c.String("config"))
+		cfg, err := LoadConfig(c.String("config"))
+		if err != nil {
+			return nil, err
+		}
+		if err := resolveRunSourceHeight(ctx, cfg, exitcertificate.SettledHeight, logger); err != nil {
+			return nil, err
+		}
+		return cfg, nil
 	}
 	if c.IsSet("config") {
 		return nil, fmt.Errorf("--config and --exit-certificate-config are mutually exclusive")
@@ -159,6 +167,39 @@ func applyRunSourceFlags(
 		cfg.FollowCleanupOldRuns = &cleanup
 	}
 	return cfg.UseRunSource(runSource, ecCfg)
+}
+
+// agglayerSettledHeightFunc returns the height of the last settled certificate of networkID, asked to the agglayer
+// of clientCfg (ok false when it has none): exitcertificate.SettledHeight, tests pass a stub.
+type agglayerSettledHeightFunc func(
+	ctx context.Context, clientCfg agglayer.ClientConfig, networkID uint32,
+) (height uint64, ok bool, err error)
+
+// resolveRunSourceHeight completes a native config whose runSource is the archive base without runSourceHeight
+// and that has agglayerClient (Config.heightFromAgglayer): the run served first is the one of the network's last
+// settled certificate. Any other config is left unchanged.
+func resolveRunSourceHeight(
+	ctx context.Context, cfg *Config, settledHeight agglayerSettledHeightFunc, logger *log.Logger,
+) error {
+	if !cfg.heightFromAgglayer() {
+		return nil
+	}
+	height, ok, err := settledHeight(ctx, *cfg.AgglayerClient, cfg.NetworkID)
+	if err != nil {
+		return fmt.Errorf("serving the archive base %s without runSourceHeight: ask the agglayer (agglayerClient) "+
+			"for the last settled certificate: %w", cfg.RunSource, err)
+	}
+	if !ok {
+		return fmt.Errorf("serving the archive base %s without runSourceHeight: the agglayer has no settled "+
+			"certificate for network %d, so there is no run to serve yet", cfg.RunSource, cfg.NetworkID)
+	}
+	logger.Infof("runSource: the last settled certificate of network %d has height %d (agglayer), serving it from %s",
+		cfg.NetworkID, height, cfg.RunSource)
+	cfg.RunSourceHeight = &height
+	if err := cfg.validate(); err != nil {
+		return fmt.Errorf("runSource with the height from the agglayer: %w", err)
+	}
+	return nil
 }
 
 // localRunExists reports whether the exit_certificate output dir has the certificate a derived config serves.

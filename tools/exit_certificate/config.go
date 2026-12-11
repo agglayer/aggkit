@@ -539,7 +539,7 @@ func mergeOptions(raw *rawOpts, configDir string) Options {
 	mergeScalarOptions(&opts, raw, configDir)
 	mergeFlagOptions(&opts, raw)
 	if raw.AgglayerClient != nil {
-		opts.AgglayerClient = mergeAgglayerClient(raw.AgglayerClient)
+		opts.AgglayerClient = MergeAgglayerClient(raw.AgglayerClient)
 	}
 	return opts
 }
@@ -661,9 +661,9 @@ func mergeFlagOptions(opts *Options, raw *rawOpts) {
 	}
 }
 
-// mergeAgglayerClient overlays the raw agglayer client config onto the gRPC defaults, keeping each
+// MergeAgglayerClient overlays the raw agglayer client config onto the gRPC defaults, keeping each
 // default when its corresponding raw field is unset.
-func mergeAgglayerClient(raw *agglayer.ClientConfig) agglayer.ClientConfig {
+func MergeAgglayerClient(raw *agglayer.ClientConfig) agglayer.ClientConfig {
 	clientCfg := *raw
 	grpcDefaults := aggkitgrpc.DefaultConfig()
 	if g := clientCfg.GRPC; g != nil {

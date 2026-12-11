@@ -19,7 +19,9 @@ const sampleJSONConfig = `{
   "networkId": 2,
   "l1Sync": {
     "enabled": true,
-    "rpcUrl": "http://localhost:8545"
+    "rpcUrl": "http://localhost:8545",
+    "globalExitRootAddr": "0x580bda1e7A0CFAe92Fa7F6c20A3794F169CE3CFb",
+    "rollupManagerAddr": "0x5132A183E9F3CB7C848b0AAC5Ae0c4f0491B7aB2"
   }
 }`
 
@@ -150,6 +152,30 @@ func TestConfigValidate(t *testing.T) {
 			},
 			wantErr: "l1Sync.rpcUrl is required",
 		},
+		{
+			name: "l1 sync enabled without global exit root",
+			mutate: func(c *Config) {
+				c.L1Sync = validL1Sync()
+				c.L1Sync.GlobalExitRootAddr = ""
+			},
+			wantErr: "l1Sync.globalExitRootAddr is required",
+		},
+		{
+			name: "l1 sync enabled with a malformed rollup manager",
+			mutate: func(c *Config) {
+				c.L1Sync = validL1Sync()
+				c.L1Sync.RollupManagerAddr = "0x5132"
+			},
+			wantErr: "l1Sync.rollupManagerAddr is required",
+		},
+		{
+			name: "l1 sync enabled with the zero rollup manager",
+			mutate: func(c *Config) {
+				c.L1Sync = validL1Sync()
+				c.L1Sync.RollupManagerAddr = "0x0000000000000000000000000000000000000000"
+			},
+			wantErr: "l1Sync.rollupManagerAddr must not be the zero address",
+		},
 	}
 
 	valid := func() *Config {
@@ -162,6 +188,9 @@ func TestConfigValidate(t *testing.T) {
 	}
 
 	require.NoError(t, valid().validate())
+	withL1Sync := valid()
+	withL1Sync.L1Sync = validL1Sync()
+	require.NoError(t, withL1Sync.validate())
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -223,4 +252,111 @@ func TestLoadConfigInvalidMessageRoute(t *testing.T) {
 		_, err := LoadConfig(writeConfig(t, "config.toml", nativeConfigTOMLPaths+routes))
 		require.ErrorContains(t, err, c.want, name)
 	}
+}
+
+func validL1Sync() L1SyncConfig {
+	return L1SyncConfig{
+		Enabled:            true,
+		RPCURL:             "http://localhost:8545",
+		GlobalExitRootAddr: "0x580bda1e7A0CFAe92Fa7F6c20A3794F169CE3CFb",
+		RollupManagerAddr:  "0x5132A183E9F3CB7C848b0AAC5Ae0c4f0491B7aB2",
+	}
+}
+
+func TestLoadConfigAgglayerClient(t *testing.T) {
+	t.Parallel()
+
+	const base = `
+runSource = "gs://bucket/runs"
+l1InfoTreeDBPath = "l1.sqlite"
+`
+	t.Run("archive base without height: the height is left to the agglayer", func(t *testing.T) {
+		t.Parallel()
+		path := writeConfig(t, "config.toml", base+`networkId = 1
+
+[agglayerClient.GRPC]
+URL = "passthrough:///agglayer.example:443"
+UseTLS = true
+`)
+		cfg, err := LoadConfig(path)
+		require.NoError(t, err)
+		require.True(t, cfg.heightFromAgglayer())
+		require.Nil(t, cfg.RunSourceHeight)
+		require.Equal(t, "passthrough:///agglayer.example:443", cfg.AgglayerClient.GRPC.URL)
+		require.True(t, cfg.AgglayerClient.GRPC.UseTLS)
+		// Unset gRPC fields take the defaults.
+		require.NotZero(t, cfg.AgglayerClient.GRPC.RequestTimeout.Duration)
+		require.NotNil(t, cfg.AgglayerClient.GRPC.Retry)
+	})
+
+	t.Run("follow mode on the archive base", func(t *testing.T) {
+		t.Parallel()
+		path := writeConfig(t, "config.toml", base+`networkId = 1
+followIntervalSeconds = 60
+
+[agglayerClient.GRPC]
+URL = "agglayer.example:443"
+`)
+		cfg, err := LoadConfig(path)
+		require.NoError(t, err)
+		require.True(t, cfg.heightFromAgglayer())
+	})
+
+	t.Run("networkId is required to ask the agglayer", func(t *testing.T) {
+		t.Parallel()
+		path := writeConfig(t, "config.toml", base+`
+[agglayerClient.GRPC]
+URL = "agglayer.example:443"
+`)
+		_, err := LoadConfig(path)
+		require.ErrorContains(t, err, "networkId is required to ask the agglayer")
+	})
+
+	t.Run("agglayerClient without URL", func(t *testing.T) {
+		t.Parallel()
+		path := writeConfig(t, "config.toml", base+`networkId = 1
+
+[agglayerClient.GRPC]
+UseTLS = true
+`)
+		_, err := LoadConfig(path)
+		require.ErrorContains(t, err, "agglayerClient.GRPC.URL is required")
+	})
+
+	t.Run("explicit runSourceHeight wins over the agglayer", func(t *testing.T) {
+		t.Parallel()
+		path := writeConfig(t, "config.toml", base+`networkId = 1
+runSourceHeight = 7
+
+[agglayerClient.GRPC]
+URL = "agglayer.example:443"
+`)
+		cfg, err := LoadConfig(path)
+		require.NoError(t, err)
+		require.False(t, cfg.heightFromAgglayer())
+		require.Equal(t, uint64(7), *cfg.RunSourceHeight)
+	})
+
+	t.Run("runSource naming a run needs no agglayer", func(t *testing.T) {
+		t.Parallel()
+		path := writeConfig(t, "config.toml", `
+runSource = "gs://bucket/runs/1/0000000005"
+l1InfoTreeDBPath = "l1.sqlite"
+
+[agglayerClient.GRPC]
+URL = "agglayer.example:443"
+`)
+		cfg, err := LoadConfig(path)
+		require.NoError(t, err)
+		require.False(t, cfg.heightFromAgglayer())
+	})
+
+	t.Run("archive base in follow mode without agglayerClient nor height", func(t *testing.T) {
+		t.Parallel()
+		path := writeConfig(t, "config.toml", base+`networkId = 1
+followIntervalSeconds = 60
+`)
+		_, err := LoadConfig(path)
+		require.ErrorContains(t, err, "followIntervalSeconds needs a runSource of the archive layout")
+	})
 }

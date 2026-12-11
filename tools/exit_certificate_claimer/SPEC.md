@@ -464,7 +464,8 @@ with an empty `bridges` / `claims` array.
 - UI: how to know whether a bridge exit has already been claimed on L1.
 - Follow mode — gap detection: if the run of height `h+1` is never archived, the claimer stays at `h` (runs
   are applied in order) and `/health` keeps saying `no_new_run`. It does not yet warn when L1 or the agglayer
-  show a higher settled height than the one served. The claimer has no agglayer client; a possible check with
-  what it has is to compare the network's last local exit root in the L1 RollupManager with the served
-  certificate's `new_local_exit_root`.
+  show a higher settled height than the one served. The agglayer is only asked once, at startup (and only when
+  `agglayerClient` is configured or the config is derived); a possible check is to ask it again periodically,
+  or to compare the network's last local exit root in the L1 RollupManager with the served certificate's
+  `new_local_exit_root`.
 

@@ -9,7 +9,10 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/agglayer/aggkit/agglayer"
+	exitcertificate "github.com/agglayer/aggkit/tools/exit_certificate"
 	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive"
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/pelletier/go-toml/v2"
 )
 
@@ -70,6 +73,12 @@ type Config struct {
 	// RunDataDir is the base directory RunSource is downloaded into (one subdirectory per bucket/prefix).
 	// Defaults to "archive-cache" next to the config file.
 	RunDataDir string `json:"runDataDir"`
+	// AgglayerClient is the agglayer the claimer asks for the height of the network's last settled certificate
+	// (optional, same shape as options.agglayerClient of the exit_certificate config; unset gRPC fields take
+	// their defaults). When set, a runSource that is the archive base (not a run) without runSourceHeight serves
+	// the run of that certificate first, and follow mode moves on from it. Without it runSourceHeight is required
+	// with an archive base. Only asked once, at startup.
+	AgglayerClient *agglayer.ClientConfig `json:"agglayerClient"`
 
 	// NetworkID is the source network of the exits. Defaults to the certificate's network_id when 0.
 	NetworkID uint32 `json:"networkId"`
@@ -119,6 +128,9 @@ func LoadConfig(path string) (*Config, error) {
 	}
 
 	cfg.applyDefaults()
+	if err := cfg.applyAgglayerClientDefaults(); err != nil {
+		return nil, err
+	}
 	if cfg.RunSource != "" && cfg.RunDataDir == "" {
 		cfg.RunDataDir = defaultRunDataDir
 	}
@@ -210,6 +222,46 @@ func (c *Config) checkRunSourcePaths() error {
 
 // validateRunSource checks runSource, runSourceHeight, the follow mode options and runDataDir.
 func (c *Config) validateRunSource() error {
+	if c.heightFromAgglayer() {
+		// The run is located once the agglayer gives its height (resolveRunSourceHeight).
+		if _, err := runarchive.ParseURI(c.RunSource); err != nil {
+			return fmt.Errorf("invalid runSource: %w", err)
+		}
+		if c.NetworkID == 0 {
+			return fmt.Errorf("agglayerClient without runSourceHeight makes runSource the archive base: networkId is " +
+				"required to ask the agglayer for its last settled certificate and locate the run " +
+				"(<runSource>/<networkId>/<height>)")
+		}
+	} else if err := c.validateRunRef(); err != nil {
+		return err
+	}
+	if c.RunDataDir == "" {
+		return fmt.Errorf("runDataDir is required with runSource")
+	}
+	return nil
+}
+
+// heightFromAgglayer reports whether the height of the run served first is still to be asked to the agglayer:
+// runSource is the archive base (not a run of the layout), runSourceHeight is unset and agglayerClient is set.
+func (c *Config) heightFromAgglayer() bool {
+	return c.RunSource != "" && c.RunSourceHeight == nil && c.AgglayerClient != nil && !isArchiveRun(c.RunSource)
+}
+
+// applyAgglayerClientDefaults checks agglayerClient, when set, and overlays it onto the gRPC client defaults.
+func (c *Config) applyAgglayerClientDefaults() error {
+	if c.AgglayerClient == nil {
+		return nil
+	}
+	if c.AgglayerClient.GRPC == nil || c.AgglayerClient.GRPC.URL == "" {
+		return fmt.Errorf("agglayerClient.GRPC.URL is required when agglayerClient is set")
+	}
+	merged := exitcertificate.MergeAgglayerClient(c.AgglayerClient)
+	c.AgglayerClient = &merged
+	return nil
+}
+
+// validateRunRef checks the run runSource (and runSourceHeight) name, and that follow mode can locate the next one.
+func (c *Config) validateRunRef() error {
 	ref, err := c.runRef()
 	if err != nil {
 		return err
@@ -218,9 +270,6 @@ func (c *Config) validateRunSource() error {
 		return fmt.Errorf("followIntervalSeconds needs a runSource of the archive layout: a run "+
 			"gs://<bucket>/<base>/<networkID>/<height, 10 digits>, or the base with runSourceHeight (the next run "+
 			"is looked up by height); %s is neither", c.RunSource)
-	}
-	if c.RunDataDir == "" {
-		return fmt.Errorf("runDataDir is required with runSource")
 	}
 	return nil
 }
@@ -282,6 +331,24 @@ func (c *Config) validateL1() error {
 		if c.L1Sync.RPCURL == "" {
 			return fmt.Errorf("l1Sync.rpcUrl is required when l1Sync.enabled is true")
 		}
+		// A missing or malformed address would silently become the zero address and sync an empty tree.
+		if err := requireAddress("l1Sync.globalExitRootAddr", c.L1Sync.GlobalExitRootAddr); err != nil {
+			return err
+		}
+		if err := requireAddress("l1Sync.rollupManagerAddr", c.L1Sync.RollupManagerAddr); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// requireAddress checks that value is a hex address other than the zero address.
+func requireAddress(field, value string) error {
+	if !common.IsHexAddress(value) {
+		return fmt.Errorf("%s is required when l1Sync.enabled is true: a hex address, got %q", field, value)
+	}
+	if common.HexToAddress(value) == (common.Address{}) {
+		return fmt.Errorf("%s must not be the zero address", field)
 	}
 	return nil
 }

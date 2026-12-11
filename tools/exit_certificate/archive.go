@@ -193,6 +193,17 @@ func LastSettledHeight(ctx context.Context, cfg *Config) (height uint64, ok bool
 	return lastSettledHeight(ctx, cfg, newAgglayerClient)
 }
 
+// SettledHeight is LastSettledHeight for an agglayer client config and a network given on their own, for a
+// reader that has no exit_certificate config (the claimer's native config). clientCfg is used as given: merge it
+// onto the gRPC defaults first (MergeAgglayerClient).
+func SettledHeight(
+	ctx context.Context, clientCfg agglayer.ClientConfig, networkID uint32,
+) (height uint64, ok bool, err error) {
+	cfg := &Config{L2NetworkID: networkID}
+	cfg.Options.AgglayerClient = clientCfg
+	return LastSettledHeight(ctx, cfg)
+}
+
 // lastSettledHeight is LastSettledHeight with the function that opens the agglayer client (tests pass a mock).
 func lastSettledHeight(
 	ctx context.Context, cfg *Config, openAgglayer agglayerClientOpener,

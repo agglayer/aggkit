@@ -85,13 +85,16 @@ Relative paths resolve against the directory containing the config file.
 | `pendingBridgesPath` | no | path to `step-pending-l2-bridges.json` (PENDING_CLAIMS step output); when set, those bridges are also served by `/bridges` and `/claim-params` |
 | `runSource` | no | archive of the run to serve, `gs://<bucket>/<base>/<networkID>/<height>`, or the archive base `gs://<bucket>/<base>` together with `runSourceHeight` (see [Serving an archived run](#serving-an-archived-run)); the four run data paths above must then be left empty |
 | `runSourceHeight` | no | makes `runSource` the archive base: the run served is `<runSource>/<networkId>/<runSourceHeight>` (`networkId` is then required). `0` is a valid height |
+| `agglayerClient` | no | agglayer asked at startup for the height of the network's last settled certificate, when `runSource` is the archive base and `runSourceHeight` is not set (`networkId` is then required). Same shape as `options.agglayerClient` of the exit_certificate config (`[agglayerClient.GRPC]` with `URL`, `UseTLS`, …; unset fields take the gRPC defaults) |
 | `followIntervalSeconds` | no (default `0`: disabled) | [follow mode](#follow-mode): look every that many seconds for the run of the next certificate height and switch to it without a restart. Needs `runSource` |
 | `followCleanupOldRuns` | no (default `true`) | in follow mode, remove the local copy of a run once the next one is being served |
 | `runDataDir` | no (default `archive-cache` next to the config) | base directory `runSource` is downloaded into |
 | `networkId` | no | source network; defaults to the certificate's `network_id` |
 | `messageRoutes` | no | list of [message routes](#message-routes): how API v2 decodes the beneficiary of `Message` exits |
 | `l1Sync.enabled` | no | when `false` the L1 Info Tree DB is opened read-only; when `true` it is kept in sync from L1 |
-| `l1Sync.rpcUrl`, `l1Sync.globalExitRootAddr`, `l1Sync.rollupManagerAddr`, … | when `l1Sync.enabled` | L1 sync parameters |
+| `l1Sync.rpcUrl`, `l1Sync.globalExitRootAddr`, `l1Sync.rollupManagerAddr` | when `l1Sync.enabled` | L1 RPC, and the `GlobalExitRoot` and `RollupManager` contracts on L1 (non-zero addresses; a missing one would sync an empty tree) |
+| `l1Sync.initialBlock` | no (default `0`) | L1 block the sync starts at; set it to the block the L1 Info Tree starts at, or the sync walks L1 from genesis |
+| `l1Sync.syncBlockChunkSize`, `l1Sync.blockFinality` | no | blocks per L1 request, and the L1 finality followed (`FinalizedBlock` recommended) |
 
 > **Settlement GER check on startup.** From the WAIT step's `updateL1InfoTree` event the claimer
 > derives the certificate's settlement Global Exit Root (`keccak256(mainnetExitRoot, rollupExitRoot)`)
@@ -216,7 +219,21 @@ The run is named in one of two ways:
   the claimer refuses the incomplete run; restart it, or pass `--run-source-height` with the previous height
   (follow mode then picks the new one up).
 
-A native config (`--config`) has no agglayer, so there `runSource` and `runSourceHeight` stay explicit.
+**The height with a native config** (`--config`): `runSourceHeight`, or, when it is not set and the config
+has `agglayerClient`, the height of the network's last settled certificate, asked to that agglayer at startup
+exactly as above (same refusals). `runSource` is then the archive base and `networkId` is required:
+
+```toml
+runSource             = "gs://<bucket>/runs"
+networkId             = 1
+followIntervalSeconds = 60
+
+[agglayerClient.GRPC]
+URL    = "passthrough:///<agglayer gRPC host>:443"
+UseTLS = true
+```
+
+Without `agglayerClient` an archive base needs `runSourceHeight`.
 
 ```bash
 # serve the last settled run of options.archiveURI and follow the next ones
@@ -320,7 +337,8 @@ Things to know:
 - **Disk.** Each run is downloaded whole (its exit-tree DB is ~3 GB compressed and ~10 GB on disk on mainnet).
   The directory of the run left behind is removed after the switch unless `followCleanupOldRuns = false`.
 - **Restart.** The claimer starts from the run the config names, then catches up through the following ones.
-  Updating `runSourceHeight` (or `runSource`) to the latest height saves downloading the ones in between.
+  Updating `runSourceHeight` (or `runSource`) to the latest height saves downloading the ones in between; with
+  the height asked to the agglayer (`agglayerClient`, or a derived config) it always starts from the latest.
 - A claim built from an older run stays valid on L1: it is anchored to that run's own settlement.
 
 ## HTTP API
