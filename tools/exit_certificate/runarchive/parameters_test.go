@@ -193,8 +193,9 @@ func partialUpload(t *testing.T, dir string) *objects {
 }
 
 // TestUploadParametersResume: a retry after a partial upload never overwrites the parameters object. With
-// the same parameters it is reused; with other ones (the parameters file or the tool changed in between)
-// the archived object is kept and the manifest describes it, so the run can still be completed.
+// the same parameters it is reused and the upload completes; with other ones (the parameters file or the tool
+// changed in between) the upload is refused, and so is its dry run: the run is not archived with parameters
+// that are not the ones of this upload.
 func TestUploadParametersResume(t *testing.T) {
 	ctx := context.Background()
 	dir := runDir(t)
@@ -218,31 +219,45 @@ func TestUploadParametersResume(t *testing.T) {
 		require.Equal(t, plan.Manifest.Parameters, res.Manifest.Parameters)
 	})
 
+	t.Run("same content from another source file", func(t *testing.T) {
+		// The same bytes, built this time from a TOML file: it is the same content, so the object is reused,
+		// and the manifest describes it with the source recorded when it was created.
+		objs := partialUpload(t, dir)
+		fromTOML := testParameters()
+		fromTOML.SourceFormat, fromTOML.SourceSHA256 = runarchive.ParametersSourceTOML, strings.Repeat("cd", 32)
+		res, err := uploadWith(t, objs, dir, fromTOML)
+		require.NoError(t, err)
+		require.Equal(t, runarchive.ParametersReused, res.Parameters)
+		require.Equal(t, "json", res.Manifest.Parameters.SourceFormat)
+		require.Equal(t, testSourceSHA256, res.Manifest.Parameters.SourceSHA256)
+	})
+
 	t.Run("other parameters", func(t *testing.T) {
 		objs := partialUpload(t, dir)
 		other := &runarchive.Parameters{
 			Data: []byte("# other\n"), SourceFormat: runarchive.ParametersSourceTOML, SourceSHA256: strings.Repeat("cd", 32),
 		}
-		plan, err := runarchive.PlanUpload(ctx, newStore(t, objs), testLoc, dir, files, nil, 1, nil,
-			other)
-		require.NoError(t, err)
-		require.Equal(t, runarchive.ParametersKept, plan.Parameters)
+		check := func(err error) {
+			require.ErrorIs(t, err, runarchive.ErrParametersConflict)
+			require.ErrorContains(t, err, sha256Hex([]byte(testParametersTOML)), "the sha256 of the archived object")
+			require.ErrorContains(t, err, sha256Hex(other.Data), "the sha256 this upload would archive")
+			require.ErrorContains(t, err, testSourceSHA256, "the source of the archived object, to find its file")
+		}
+		plan, err := runarchive.PlanUpload(ctx, newStore(t, objs), testLoc, dir, files, nil, 1, nil, other)
+		check(err)
+		require.NotNil(t, plan)
+		require.Nil(t, plan.Manifest.Parameters)
 
 		res, err := uploadWith(t, objs, dir, other)
-		require.NoError(t, err)
-		require.Equal(t, runarchive.ParametersKept, res.Parameters)
-		require.Equal(t, []string{manifestName}, objs.Creates)
+		check(err)
+		require.Nil(t, res)
+		require.Empty(t, objs.Creates, "no manifest: the prefix stays incomplete")
 		require.Equal(t, testParametersTOML, string(objs.Data[name]), "never overwritten")
-		// The manifest describes the object that is archived, with the source it was made from.
-		require.Equal(t, sha256Hex([]byte(testParametersTOML)), res.Manifest.Parameters.SHA256)
-		require.Equal(t, "json", res.Manifest.Parameters.SourceFormat)
-		require.Equal(t, testSourceSHA256, res.Manifest.Parameters.SourceSHA256)
-		require.Equal(t, plan.Manifest.Parameters, res.Manifest.Parameters)
-		m, err := runarchive.ReadManifest(ctx, newStore(t, objs), testLoc)
+
+		// With the parameters of the first attempt it still completes.
+		_, err = uploadWith(t, objs, dir, testParameters())
 		require.NoError(t, err)
-		got, err := runarchive.ReadParameters(ctx, newStore(t, objs), testLoc, m)
-		require.NoError(t, err)
-		require.Equal(t, testParametersTOML, string(got))
+		require.Equal(t, []string{manifestName}, objs.Creates)
 	})
 
 	t.Run("an object that is not the parameters of a run", func(t *testing.T) {
@@ -274,10 +289,10 @@ func asVersion1(t *testing.T, objs *objects) []byte {
 	return v1
 }
 
-// TestUploadOverExistingRunKeepsItsParameters: a complete run is never touched, whatever its manifest
-// version: one archived without parameters (version 1) gets none, and one archived with parameters keeps
-// them even when the upload brings other ones. The files alone decide whether it is the same run.
-func TestUploadOverExistingRunKeepsItsParameters(t *testing.T) {
+// TestUploadOverExistingRun: a complete run is never touched. Uploading it again succeeds, as a no-op, only
+// when it is this very run: the same files and the same parameters. A run archived without parameters
+// (version 1) or with other ones is refused, and so is its dry run; other files are another run, as before.
+func TestUploadOverExistingRun(t *testing.T) {
 	ctx := context.Background()
 	dir := runDir(t)
 	files, err := runarchive.CollectFiles(dir, nil)
@@ -285,8 +300,9 @@ func TestUploadOverExistingRunKeepsItsParameters(t *testing.T) {
 	other := &runarchive.Parameters{
 		Data: []byte("# other\n"), SourceFormat: runarchive.ParametersSourceTOML, SourceSHA256: strings.Repeat("cd", 32),
 	}
+	manifestName := testLoc.ObjectName(runarchive.ManifestFile)
 
-	t.Run("version 1 run", func(t *testing.T) {
+	t.Run("version 1 run: no parameters", func(t *testing.T) {
 		objs := &objects{}
 		_, err := uploadWith(t, objs, dir, testParameters())
 		require.NoError(t, err)
@@ -294,25 +310,24 @@ func TestUploadOverExistingRunKeepsItsParameters(t *testing.T) {
 
 		plan, err := runarchive.PlanUpload(ctx, newStore(t, objs), testLoc, dir, files, nil, 1, nil,
 			testParameters())
-		require.NoError(t, err)
-		require.True(t, plan.AlreadyComplete)
-		require.Equal(t, runarchive.ParametersNone, plan.Parameters)
-		require.Nil(t, plan.Manifest.Parameters)
+		require.ErrorIs(t, err, runarchive.ErrRunWithoutParameters)
+		require.ErrorContains(t, err, "version 1 manifest")
+		require.NotNil(t, plan)
+		require.False(t, plan.AlreadyComplete)
 
 		res, err := uploadWith(t, objs, dir, testParameters())
-		require.NoError(t, err)
-		require.True(t, res.AlreadyComplete)
-		require.Equal(t, 1, res.Manifest.Version)
-		require.Nil(t, res.Manifest.Parameters)
+		require.ErrorIs(t, err, runarchive.ErrRunWithoutParameters)
+		require.Nil(t, res)
 		require.Empty(t, objs.Creates)
 		require.NotContains(t, objs.Data, testLoc.ObjectName(runarchive.ParametersFile))
-		require.Equal(t, string(v1), string(objs.Data[testLoc.ObjectName(runarchive.ManifestFile)]))
+		require.Equal(t, string(v1), string(objs.Data[manifestName]))
 
-		// Other files at a version 1 run: still another run.
+		// Other files at a version 1 run: another run, before anything is said about parameters.
 		otherDir := runDir(t)
 		writeFile(t, otherDir, "exit-certificate-signed.json", `{"height":2}`)
 		_, err = uploadWith(t, objs, otherDir, testParameters())
 		require.ErrorIs(t, err, runarchive.ErrRunExists)
+		require.NotErrorIs(t, err, runarchive.ErrRunWithoutParameters)
 	})
 
 	t.Run("version 2 run", func(t *testing.T) {
@@ -321,12 +336,38 @@ func TestUploadOverExistingRunKeepsItsParameters(t *testing.T) {
 		require.NoError(t, err)
 		objs.Creates = nil
 
-		res, err := uploadWith(t, objs, dir, other)
+		// The same files and the same parameters: the idempotent re-run.
+		plan, err := runarchive.PlanUpload(ctx, newStore(t, objs), testLoc, dir, files, nil, 1, nil,
+			testParameters())
+		require.NoError(t, err)
+		require.True(t, plan.AlreadyComplete)
+		require.Equal(t, runarchive.ParametersNone, plan.Parameters)
+		res, err := uploadWith(t, objs, dir, testParameters())
 		require.NoError(t, err)
 		require.True(t, res.AlreadyComplete)
 		require.Equal(t, first.Manifest.Parameters, res.Manifest.Parameters)
 		require.Empty(t, objs.Creates)
+
+		// The same files with other parameters: refused, both sha256 named.
+		check := func(err error) {
+			require.ErrorIs(t, err, runarchive.ErrParametersConflict)
+			require.ErrorContains(t, err, sha256Hex([]byte(testParametersTOML)))
+			require.ErrorContains(t, err, sha256Hex(other.Data))
+		}
+		plan, err = runarchive.PlanUpload(ctx, newStore(t, objs), testLoc, dir, files, nil, 1, nil, other)
+		check(err)
+		require.False(t, plan.AlreadyComplete)
+		res, err = uploadWith(t, objs, dir, other)
+		check(err)
+		require.Nil(t, res)
+		require.Empty(t, objs.Creates)
 		require.Equal(t, testParametersTOML, string(objs.Data[testLoc.ObjectName(runarchive.ParametersFile)]))
+
+		// Other files: another run, whatever the parameters.
+		otherDir := runDir(t)
+		writeFile(t, otherDir, "exit-certificate-signed.json", `{"height":2}`)
+		_, err = uploadWith(t, objs, otherDir, other)
+		require.ErrorIs(t, err, runarchive.ErrRunExists)
 	})
 }
 

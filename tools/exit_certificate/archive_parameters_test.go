@@ -119,7 +119,6 @@ func TestRedactedParameters(t *testing.T) {
 	require.Equal(t, "42s", grpc["RequestTimeout"])
 	require.Contains(t, grpc, "Retry", "the default retry settings are part of the effective parameters")
 	require.Contains(t, grpc, "MaxDecodingMessageSize")
-	require.NotContains(t, string(data), "not archived", "nothing of the default config is left out")
 
 	// Fully redacted: the admin token and everything of the signer but its method.
 	require.Equal(t, redactedValue, options["agglayerAdminToken"])
@@ -416,8 +415,8 @@ func TestUnknownParametersAreRedacted(t *testing.T) {
 		"newNested":  map[string]any{"Secret": redactedValue, "Enabled": true, "Limit": int64(9)},
 		"newStructs": []any{map[string]any{"Secret": redactedValue, "Enabled": false, "Limit": int64(3)}},
 	}, got)
-	require.ElementsMatch(t, []string{"options.newMap", "options.newHuge"}, r.omitted,
-		"only what cannot be written (a map, a number TOML cannot hold) is left out, and named")
+	require.ElementsMatch(t, []string{"options.newMap", "options.newHuge"}, r.unwritable,
+		"what cannot be written (a map, a number TOML cannot hold) is recorded: archiving the config fails")
 	encoded, err := toml.Marshal(got)
 	require.NoError(t, err)
 	require.NotContains(t, string(encoded), "FUTURESECRET")
@@ -434,7 +433,7 @@ func TestUnknownParametersAreRedacted(t *testing.T) {
 		Options: map[string]string{"a": "FUTURESECRET"},
 	}), "")
 	require.Equal(t, map[string]any{"l2RpcUrl": []any{"https://rpc.example.com/" + redactedValue}}, got)
-	require.Len(t, r.omitted, 2)
+	require.Len(t, r.unwritable, 2)
 
 	// A setting of a nested struct without a rule: here the gRPC URL, with its rule taken away.
 	cfg := writeTestParameters(t, t.TempDir(), "parameters.toml", "out")
@@ -444,7 +443,7 @@ func TestUnknownParametersAreRedacted(t *testing.T) {
 	require.Equal(t, true, nested["UseTLS"], "what is not text is archived as it is")
 	require.Equal(t, "42s", nested["RequestTimeout"])
 	require.Contains(t, nested, "Retry")
-	require.Empty(t, r.omitted)
+	require.Empty(t, r.unwritable)
 }
 
 // TestFutureFieldsOfAllowedStructsAreRedacted: the structs of the agglayer client are archived field by
@@ -531,16 +530,41 @@ func TestFutureFieldsOfAllowedStructsAreRedacted(t *testing.T) {
 	encoded, err := toml.Marshal(got)
 	require.NoError(t, err)
 	require.NotContains(t, string(encoded), "FUTURESECRET")
+}
 
-	// A value that cannot be written is named in the header wherever it is, not dropped in silence:
-	// ConfigurationCache.Capacity is a uint64 and TOML integers stop at int64.
-	cfg := writeTestParameters(t, t.TempDir(), "parameters.toml", "out")
-	cfg.Options.AgglayerClient.ConfigurationCache = &agglayer.CacheConfig{Capacity: math.MaxUint64}
-	data, err := redactedParametersTOML(cfg)
-	require.NoError(t, err)
-	require.Contains(t, string(data),
-		"not archived (not in the allow-list): options.agglayerClient.ConfigurationCache.Capacity\n")
-	require.NotContains(t, string(data), "Capacity =")
+// TestUnwritableParameterIsAnError: a parameter that is set and cannot be written to TOML is not left out of
+// the archived file: archiving fails, naming it, before anything is written (the local copy included) or
+// uploaded, in a dry run too. ConfigurationCache.Capacity is a uint64 and TOML integers stop at int64.
+func TestUnwritableParameterIsAnError(t *testing.T) {
+	t.Parallel()
+	const path = "options.agglayerClient.ConfigurationCache.Capacity"
+	for _, dryRun := range []bool{true, false} {
+		cfg, _ := uploadParametersRun(t, "parameters.toml")
+		cfg.Options.DryRun = dryRun
+		cfg.Options.AgglayerClient.ConfigurationCache = &agglayer.CacheConfig{Capacity: math.MaxUint64}
+
+		_, err := redactedParametersTOML(cfg)
+		require.ErrorIs(t, err, errParameterNotWritable)
+		require.ErrorContains(t, err, path)
+		_, err = archiveParameters(cfg)
+		require.ErrorIs(t, err, errParameterNotWritable)
+
+		objs := &archivetest.Objects{}
+		before := snapshotDir(t, cfg.Options.OutputDir)
+		err = runUpload(context.Background(), cfg, archivetest.Opener(t, objs))
+		require.ErrorIs(t, err, errParameterNotWritable)
+		require.ErrorContains(t, err, path)
+		require.Empty(t, objs.Creates)
+		require.Empty(t, objs.Data)
+		require.Equal(t, before, snapshotDir(t, cfg.Options.OutputDir))
+		require.NoFileExists(t, filepath.Join(cfg.Options.OutputDir, runarchive.ParametersFile))
+
+		// The largest value TOML can hold is archived.
+		cfg.Options.AgglayerClient.ConfigurationCache.Capacity = math.MaxInt64
+		data, err := redactedParametersTOML(cfg)
+		require.NoError(t, err)
+		require.Contains(t, string(data), "Capacity = 9223372036854775807")
+	}
 }
 
 // TestArchivedParametersWithoutAgglayerClient: a config without options.agglayerClient has no gRPC client,
@@ -561,7 +585,6 @@ func TestArchivedParametersWithoutAgglayerClient(t *testing.T) {
 	archived, err := redactedParametersTOML(cfg)
 	require.NoError(t, err)
 	require.NotContains(t, string(archived), "agglayerClient")
-	require.NotContains(t, string(archived), "not archived")
 
 	back := filepath.Join(t.TempDir(), runarchive.ParametersFile)
 	require.NoError(t, os.WriteFile(back, archived, 0o600))
@@ -576,7 +599,7 @@ func TestArchivedParametersWithoutAgglayerClient(t *testing.T) {
 
 // TestAgglayerClientSettingsInClear: the settings of the agglayer client other than its URL are not
 // sensitive and are archived as they are (cache, rate limits, message size, retry exclusions), so the file
-// has no "not archived" note for them and reads back to the same client config.
+// reads back to the same client config.
 func TestAgglayerClientSettingsInClear(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -615,7 +638,6 @@ MethodName = "GetNetworkInfo"
 
 	data, err := redactedParametersTOML(cfg)
 	require.NoError(t, err)
-	require.NotContains(t, string(data), "not archived")
 	require.NotContains(t, string(data), secretMarker)
 	client, ok := decodeTOML(t, data)["options"].(map[string]any)["agglayerClient"].(map[string]any)
 	require.True(t, ok)
@@ -816,20 +838,35 @@ func TestUploadArchivesParameters(t *testing.T) {
 	require.NoError(t, loadJSON(cfg.Options.OutputDir, runarchive.ManifestFile, &local))
 	require.Equal(t, m.Parameters, local.Parameters)
 
-	// Uploading again is a no-op with the local copy of the parameters present (it is not a file of the run),
-	// and also with other parameters (they are not part of the run's identity): the archive keeps what it
-	// has, and the local copy is still the archived object, not the parameters of this attempt.
-	require.NoError(t, runUpload(ctx, cfg, open))
-	require.Len(t, objs.Creates, n)
-	cfg.Options.ConcurrencyLimit++
+	// Uploading again is a no-op with the local copy of the parameters present (it is not a file of the run):
+	// the same files and the same parameters. --permissive is only in the manifest info, which is not compared.
 	cfg.Options.Permissive = false
-	require.NoError(t, runUpload(ctx, cfg, open))
-	require.Len(t, objs.Creates, n)
-	after, _ := objs.Get(loc.ObjectName(runarchive.ParametersFile))
-	require.Equal(t, string(stored), string(after))
-	localCopy, err = os.ReadFile(filepath.Join(cfg.Options.OutputDir, runarchive.ParametersFile))
+	for _, dryRun := range []bool{true, false} {
+		cfg.Options.DryRun = dryRun
+		require.NoError(t, runUpload(ctx, cfg, open))
+		require.Len(t, objs.Creates, n)
+	}
+
+	// With other parameters the run is the same but what would be archived is not: refused, in a dry run too,
+	// naming the sha256 of the archived parameters and of the ones of this attempt. Nothing is touched in the
+	// archive; the local copy holds the parameters of this attempt, the ones that were refused.
+	cfg.Options.ConcurrencyLimit++
+	candidate, err := archiveParameters(cfg)
 	require.NoError(t, err)
-	require.Equal(t, string(stored), string(localCopy))
+	candidateSum := sha256.Sum256(candidate.Data)
+	for _, dryRun := range []bool{true, false} {
+		cfg.Options.DryRun = dryRun
+		err := runUpload(ctx, cfg, open)
+		require.ErrorIs(t, err, runarchive.ErrParametersConflict)
+		require.ErrorContains(t, err, m.Parameters.SHA256)
+		require.ErrorContains(t, err, hex.EncodeToString(candidateSum[:]))
+		require.Len(t, objs.Creates, n)
+		after, _ := objs.Get(loc.ObjectName(runarchive.ParametersFile))
+		require.Equal(t, string(stored), string(after))
+		localCopy, err = os.ReadFile(filepath.Join(cfg.Options.OutputDir, runarchive.ParametersFile))
+		require.NoError(t, err)
+		require.Equal(t, string(candidate.Data), string(localCopy))
+	}
 }
 
 func mustJSON(t *testing.T, v any) []byte {
@@ -839,8 +876,9 @@ func mustJSON(t *testing.T, v any) []byte {
 	return data
 }
 
-// TestUploadOverVersion1Run: a run archived before the parameters existed (version 1 manifest) is left as
-// it is. Uploading it again uploads nothing, not even the parameters: the archive is write-once.
+// TestUploadOverVersion1Run: a run archived before the parameters existed (version 1 manifest) cannot get
+// them: the archive is write-once. Uploading it again fails with a clear error, in a dry run too, and
+// touches nothing in the archive.
 func TestUploadOverVersion1Run(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -864,14 +902,16 @@ func TestUploadOverVersion1Run(t *testing.T) {
 
 	for _, dryRun := range []bool{true, false} {
 		cfg.Options.DryRun = dryRun
-		require.NoError(t, runUpload(ctx, cfg, open))
+		err := runUpload(ctx, cfg, open)
+		require.ErrorIs(t, err, runarchive.ErrRunWithoutParameters)
+		require.ErrorContains(t, err, "already archived without parameters")
 		require.Empty(t, objs.Creates)
 		_, ok := objs.Get(loc.ObjectName(runarchive.ParametersFile))
 		require.False(t, ok, "no parameters are added to a run archived without them")
-		require.NoFileExists(t, filepath.Join(cfg.Options.OutputDir, runarchive.ParametersFile),
-			"no local copy of parameters the archive does not hold")
 		got, _ := objs.Get(manifestName)
 		require.Equal(t, string(v1), string(got))
+		require.NoFileExists(t, filepath.Join(cfg.Options.OutputDir, runarchive.ManifestFile),
+			"the output dir is not marked as uploaded")
 	}
 	// The delta mode still reads it as a previous run.
 	deltaCfg := &Config{L2NetworkID: deltaTestNetworkID, Options: Options{
@@ -890,8 +930,7 @@ func TestDryRunUploadShowsRedactedParameters(t *testing.T) {
 	params, err := archiveParameters(cfg)
 	require.NoError(t, err)
 
-	entry := &runarchive.ParametersEntry{SourceFormat: params.SourceFormat, SourceSHA256: params.SourceSHA256}
-	report := dryRunParametersReport(loc, params.Data, entry, true)
+	report := dryRunParametersReport(loc, params)
 	require.Contains(t, report, "DRY RUN")
 	require.Contains(t, report, loc.ObjectName(runarchive.ParametersFile))
 	require.Contains(t, report, "from the toml file with sha256 "+cfg.ConfigSHA256)
@@ -932,10 +971,11 @@ func TestDryRunUploadShowsRedactedParameters(t *testing.T) {
 	require.False(t, asRunFile)
 }
 
-// TestUploadKeepsParametersOfPartialUpload: a retry after a partial upload, with a config that changed in
-// between, keeps the parameters object of the first attempt. The local copy, the dry-run report and the
-// local manifest all describe that object, the one the archive holds, not the parameters of the retry.
-func TestUploadKeepsParametersOfPartialUpload(t *testing.T) {
+// TestUploadRefusesOtherParametersAfterPartialUpload: a retry after a partial upload, with a config that
+// changed in between, finds the parameters object of the first attempt and is refused, in a dry run too: it
+// is never overwritten, and the run is not completed with parameters that are not the ones of this attempt.
+// The error names both sha256. With the parameters of the first attempt the upload completes.
+func TestUploadRefusesOtherParametersAfterPartialUpload(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	cfg, loc := uploadParametersRun(t, "parameters.toml")
@@ -946,6 +986,7 @@ func TestUploadKeepsParametersOfPartialUpload(t *testing.T) {
 	local := filepath.Join(dir, runarchive.ParametersFile)
 	first, ok := objs.Get(loc.ObjectName(runarchive.ParametersFile))
 	require.True(t, ok)
+	firstSum := sha256.Sum256(first)
 
 	// The upload "did not complete": no manifest in the archive nor in the output dir. Then the config changes.
 	objs.Delete(loc.ObjectName(runarchive.ManifestFile))
@@ -955,28 +996,35 @@ func TestUploadKeepsParametersOfPartialUpload(t *testing.T) {
 	candidate, err := archiveParameters(cfg)
 	require.NoError(t, err)
 	require.NotEqual(t, string(first), string(candidate.Data))
-
-	sum := sha256.Sum256(first)
-	kept := &runarchive.ParametersEntry{SHA256: hex.EncodeToString(sum[:]), SourceFormat: "toml", SourceSHA256: "x"}
-	report := dryRunParametersReport(loc, first, kept, false)
-	require.Contains(t, report, "already holds other parameters")
-	require.Contains(t, report, string(first))
-	require.NotContains(t, report, string(candidate.Data))
+	candidateSum := sha256.Sum256(candidate.Data)
 
 	for _, dryRun := range []bool{true, false} {
 		cfg.Options.DryRun = dryRun
-		require.NoError(t, os.WriteFile(local, []byte("stale"), 0o600))
-		require.NoError(t, runUpload(ctx, cfg, open))
-		written, err := os.ReadFile(local)
-		require.NoError(t, err)
-		require.Equal(t, string(first), string(written), "dry run %t: the local copy is the archived object", dryRun)
+		err := runUpload(ctx, cfg, open)
+		require.ErrorIs(t, err, runarchive.ErrParametersConflict, "dry run %t", dryRun)
+		require.ErrorContains(t, err, hex.EncodeToString(firstSum[:]), "the archived object")
+		require.ErrorContains(t, err, hex.EncodeToString(candidateSum[:]), "this attempt")
+		require.Empty(t, objs.Creates, "no manifest: the prefix stays incomplete")
 		stored, _ := objs.Get(loc.ObjectName(runarchive.ParametersFile))
 		require.Equal(t, string(first), string(stored), "never overwritten")
+		require.NoFileExists(t, filepath.Join(dir, runarchive.ManifestFile))
+		// The local copy holds the parameters of this attempt: what was refused.
+		written, err := os.ReadFile(local)
+		require.NoError(t, err)
+		require.Equal(t, string(candidate.Data), string(written))
 	}
+
+	// Back to the config of the first attempt: the upload resumes and completes.
+	cfg.Options.ConcurrencyLimit -= 5
+	cfg.Options.DryRun = false
+	require.NoError(t, runUpload(ctx, cfg, open))
 	require.Equal(t, []string{loc.ObjectName(runarchive.ManifestFile)}, objs.Creates)
 	var m runarchive.Manifest
 	require.NoError(t, loadJSON(dir, runarchive.ManifestFile, &m))
-	require.Equal(t, hex.EncodeToString(sum[:]), m.Parameters.SHA256, "the manifest describes the local copy")
+	require.Equal(t, hex.EncodeToString(firstSum[:]), m.Parameters.SHA256)
+	written, err := os.ReadFile(local)
+	require.NoError(t, err)
+	require.Equal(t, string(first), string(written), "the local copy is the archived object")
 }
 
 // TestLocalParametersNotWrittenThroughSymlinks: the local copy never follows a symlink, neither at its own

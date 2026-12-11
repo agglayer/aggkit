@@ -316,7 +316,8 @@ The run starts with a `DRY RUN: no remote writes` banner and each skipped write 
   `outputDir/exit-certificate-parameters.toml` and plans their object like the others. The archive is
   write-once, so this is the moment to read what would be stored there;
 - it fails, with the error of the real upload, where that one would fail: the run is not settled or its
-  certificate does not match the settlement, the location already holds another run, or an object already
+  certificate does not match the settlement, the location already holds another run, or this run with other
+  parameters or without them, a value of the config cannot be archived, or an object already
   exists with other content (every file is checked, the error is the first conflict, also when a later
   object cannot be read). It succeeds when the
   location already holds this very run (the real upload would be a no-op);
@@ -868,8 +869,9 @@ step:
   file's SHA-256 as metadata (`source-sha256`); a file that changed between hashing and compressing it (e.g. a
   DB still being written) is refused before its object is created. An object already there for the same original file is kept,
   so **re-running after a failed upload resumes it**; one made from another file is an error. If the prefix
-  already has a manifest, the step succeeds without uploading when it lists the same files, and fails
-  otherwise (another run already settled that height);
+  already has a manifest, the step succeeds without uploading when it lists the same files and was archived
+  with the same parameters, and fails otherwise (another run already settled that height, or this run is
+  there with other parameters or with none, see [Parameters](#parameters--exit-certificate-parameterstoml));
 - writes the run's [parameters](#parameters--exit-certificate-parameterstoml), redacted, to
   `outputDir/exit-certificate-parameters.toml` and uploads those bytes after the files and right before the
   manifest. A run is never archived without them: the step fails if the config was not loaded from a
@@ -895,10 +897,9 @@ certificate, how the agglayer was reached.
 - **Stored uncompressed** as `<prefix>/exit-certificate-parameters.toml`, like the manifest.
 - **Local copy.** The same bytes are written to `outputDir/exit-certificate-parameters.toml`, by the real
   upload and by `--dry-run` (the only file a dry run writes), so they can be read before and after archiving.
-  Every run of the step rewrites it, and it always ends as the object the archive holds, matching the
-  `parameters` entry of the manifest: when the archive keeps other parameters than the ones of this attempt
-  (see below) the copy is those, read back and verified, and when the archived run has none (manifest
-  version 1) there is no copy. Like the local `archive-manifest.json`
+  Every run of the step rewrites it with the parameters of that attempt. After a successful upload it is the
+  archived object, byte for byte; when the step fails, also in a dry run, it holds the parameters that were
+  refused. Like the local `archive-manifest.json`
   it is not a file of the run: it is never uploaded as `<path>.zst`, never listed in `files`, and its presence
   does not change a re-upload.
 - **Always archived.** Every manifest of version 2 has the `parameters` entry; an upload without parameters
@@ -917,8 +918,9 @@ certificate, how the agglayer was reached.
 deny-by-default for text: only the fields listed below are archived as written, and a text field that is not
 listed — including one added to the config later — becomes `"<redacted>"`, also inside a list or a nested
 table. Secrets are text, so a value that is not text (a boolean, a number, an address, a duration) is archived
-as it is even without a rule. A value that cannot be written to the file at all (a map, say) is left out and
-its name listed in a comment at the top.
+as it is even without a rule. A value that is set and cannot be written to the file at all (an integer above
+the 64-bit signed range of TOML, such as a huge `ConfigurationCache.Capacity`) is an **error**: the step fails
+naming the field, before anything is written or uploaded, rather than archive parameters with a value missing.
 
 | Fields | Archived as |
 | ------ | ----------- |
@@ -939,16 +941,21 @@ The allow-list is `archivedParameterRules` in `archive_parameters.go`, one rule 
 the elements of lists included; a unit test fails when a field of the config, or of a struct it embeds (the
 agglayer client's), has no rule there, so adding a field forces the decision.
 
-**Runs already archived.** Nothing is ever overwritten:
+**Runs already archived.** Nothing is ever overwritten, and a run is never left in the archive with parameters
+that are not the ones of the upload that completed it. Each of these is an error of `--step upload`, reported
+by `--dry-run` too, and none of them changes the archive:
 
-- a run that is already complete in the archive is left as it is, whatever its manifest version: uploading it
-  again is still a no-op when the files are the same. A run archived by an older tool (manifest version 1) gets
-  no parameters, and one archived with parameters keeps them even if the config changed since (the parameters
-  are not part of what identifies a run: the files are);
-- a retry after a **partial** upload reuses the parameters object if it is already there. If the retry would
-  archive other parameters (the config or the tool changed in between), the object of the first attempt is kept
-  and the manifest describes that one; the step logs a warning with both hashes, and the local copy (and what
-  `--dry-run` prints) is the object that is kept.
+| What the archive already holds | Result |
+| ------------------------------ | ------ |
+| This run, complete, with the same files and the same parameters | No-op: the step succeeds without uploading (the idempotent re-run) |
+| This run, complete, archived by an older tool (manifest version 1, no parameters) | **Error**: the run is already archived without parameters, and they cannot be added |
+| This run, complete, archived with other parameters (the config or the tool changed since) | **Error**, naming the SHA-256 of the archived parameters and of the ones of this attempt |
+| A partial upload whose parameters object holds the same content | Resumes: the object is reused |
+| A partial upload whose parameters object holds other content | **Error**, naming both SHA-256. Complete the upload with the parameters of the first attempt (the same parameters file and the same version of the tool); the error gives the `sourceSha256` of that file |
+| A run with other files | **Error**: another run already settled that height (as before) |
+
+"The same parameters" means the same archived bytes: the redacted, effective TOML. A change that does not reach
+it (a rotated API key in a URL path, a comment in the file) is not a difference.
 
 Run [`--dry-run --step upload`](#dry-run----dry-run) first to read the redacted parameters before they are
 archived.

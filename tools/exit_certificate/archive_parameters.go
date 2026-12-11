@@ -46,8 +46,8 @@ const (
 	// a secret that reached it could never be deleted, and a field added to the config later must not get
 	// there in clear by default. Secrets are text, so a string is replaced by redactedValue (an empty one
 	// stays empty), also inside a list or a struct; a value that is not text (a boolean, a number, an
-	// address, a duration) is archived as it is. A value that cannot be written at all (a map, say) is left
-	// out and named in the header of the file.
+	// address, a duration) is archived as it is. A value that cannot be written at all (a map, say) is an
+	// error: errParameterNotWritable.
 	ruleRedact parameterRule = iota
 	// ruleClear archives the value as it is. It is a rule for one value (or a list of them), never for a
 	// struct: the fields of a struct each need their own rule (ruleTable).
@@ -177,6 +177,11 @@ var runtimeOnlyParameters = map[string]struct{}{
 	"Options.PreviousRunArchiveManifestSHA256": {},
 }
 
+// errParameterNotWritable is returned when a parameter that is set cannot be written to the archived TOML
+// file (the error names its path): an integer above the int64 of TOML, or a value of a type the file has no
+// form for. The parameters are not archived without it.
+var errParameterNotWritable = errors.New("parameters that cannot be written to the archived TOML file")
+
 // errParametersSourceUnknown is returned when the config was not loaded from a parameters file, so there is
 // no source to record with the archived parameters.
 var errParametersSourceUnknown = errors.New("the config was not loaded from a parameters file (LoadConfig): " +
@@ -239,6 +244,13 @@ func redactedParametersTOML(cfg *Config) ([]byte, error) {
 		}
 	}
 
+	// Every value that is set is archived, as it is or as a placeholder: one that cannot be written is not
+	// left out, the run is not archived with parameters that are not the ones it was made with.
+	if len(r.unwritable) > 0 {
+		sort.Strings(r.unwritable)
+		return nil, fmt.Errorf("%w: %s", errParameterNotWritable, strings.Join(r.unwritable, ", "))
+	}
+
 	body, err := toml.Marshal(params)
 	if err != nil {
 		return nil, fmt.Errorf("encode the archived parameters as TOML: %w", err)
@@ -248,11 +260,6 @@ func redactedParametersTOML(cfg *Config) ([]byte, error) {
 	out.WriteString("# Redacted copy: secrets are \"" + redactedValue + "\", URLs keep scheme, host and port only, " +
 		"and local paths\n# are relative to the parameters file or reduced to their file name. " +
 		"The file the run was given is\n# identified by parameters.sourceSha256 in " + runarchive.ManifestFile + ".\n")
-	if len(r.omitted) > 0 {
-		sort.Strings(r.omitted)
-		out.WriteString("# Set in the run but not archived (not in the allow-list): " +
-			strings.Join(r.omitted, ", ") + "\n")
-	}
 	out.WriteString("\n")
 	out.Write(body)
 	return out.Bytes(), nil
@@ -264,9 +271,9 @@ type parametersRedactor struct {
 	// configDir is the directory of the parameters file ("" when unknown): local paths inside it are
 	// archived relative to it.
 	configDir string
-	// omitted are the paths of the fields that were set but could not be archived, not even as a
-	// placeholder (redacted values that are not strings).
-	omitted []string
+	// unwritable are the paths of the fields that are set and cannot be written to the file, not even as a
+	// placeholder: an integer above the int64 TOML has, a map. Any of them fails redactedParametersTOML.
+	unwritable []string
 }
 
 // table returns the archived form of a struct: one key per exported field that the parameters file can
@@ -365,7 +372,7 @@ func (r *parametersRedactor) redacted(v reflect.Value, path string) (any, bool) 
 		}
 	}
 	if !v.IsZero() {
-		r.omitted = append(r.omitted, path)
+		r.unwritable = append(r.unwritable, path)
 	}
 	return nil, false
 }

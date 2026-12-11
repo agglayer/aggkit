@@ -3,9 +3,7 @@ package exit_certificate
 import (
 	"bufio"
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -317,9 +315,10 @@ func runUpload(ctx context.Context, cfg *Config, open archiveOpener) error {
 	if err != nil {
 		return fmt.Errorf("step %s: build the parameters to archive: %w", stepUpload, err)
 	}
-	// The local copy is what the operator reads before (dry run) and after the upload. It is rewritten on
-	// every run and it is never one of the run's files. It starts as the parameters of this run and ends as
-	// what the archive holds (syncLocalParameters), which is the same unless the archive keeps other ones.
+	// The local copy is what the operator reads before (dry run) and after the upload: the parameters of
+	// this run. It is rewritten on every run and it is never one of the run's files. A successful upload
+	// leaves these very bytes in the archive: when the archive already holds this run with other parameters,
+	// or with none, the upload fails (runarchive.ErrParametersConflict, ErrRunWithoutParameters).
 	if err := writeLocalParameters(dir, params.Data); err != nil {
 		return err
 	}
@@ -369,11 +368,6 @@ func runUpload(ctx context.Context, cfg *Config, open archiveOpener) error {
 	if err != nil {
 		return fmt.Errorf("step %s: %w", stepUpload, err)
 	}
-	// The local copies are of what was archived: the parameters first (the archive may have kept other
-	// ones), then the manifest that describes them.
-	if _, _, err := syncLocalParameters(ctx, store, loc, dir, res.Manifest, params); err != nil {
-		return fmt.Errorf("step %s: %w", stepUpload, err)
-	}
 	logArchivedParameters(loc, res)
 	// Local copy of what was archived (never archived itself): it marks the output dir as uploaded.
 	if err := saveJSON(dir, runarchive.ManifestFile, res.Manifest); err != nil {
@@ -418,58 +412,16 @@ func writeLocalParameters(dir string, data []byte) error {
 	return nil
 }
 
-// syncLocalParameters makes the local copy of the parameters hold what the archive holds for the run whose
-// manifest is m (written by the upload, already there, or the one a dry run found), so the copy is always
-// the archived object, byte for byte, and matches the parameters entry of the manifest:
-//
-//   - the archive has (or would get) the parameters of this run, params: the copy runUpload wrote is it;
-//   - the archive keeps other parameters (a run already complete, or the object of an earlier partial upload,
-//     runarchive.ParametersKept): they are read back, verified against the manifest, and replace the copy;
-//   - the archived run has none (a version 1 manifest): the copy is removed, there is nothing it would describe.
-//
-// It returns the bytes the archive holds (nil when none) and whether they are the ones of params.
-func syncLocalParameters(
-	ctx context.Context, store runarchive.ObjectStore, loc runarchive.Location, dir string, m *runarchive.Manifest,
-	params *runarchive.Parameters,
-) (archived []byte, same bool, err error) {
-	local := filepath.Join(dir, runarchive.ParametersFile)
-	entry := m.Parameters
-	if entry == nil {
-		if err := os.Remove(local); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, false, fmt.Errorf("remove %s: %w", local, err)
-		}
-		return nil, false, nil
-	}
-	sum := sha256.Sum256(params.Data)
-	if entry.Size == int64(len(params.Data)) && entry.SHA256 == hex.EncodeToString(sum[:]) {
-		return params.Data, true, nil
-	}
-	archived, err = runarchive.ReadParameters(ctx, store, loc, m)
-	if err != nil {
-		return nil, false, fmt.Errorf("read the parameters archived at %s: %w", loc, err)
-	}
-	if err := writeLocalParameters(dir, archived); err != nil {
-		return nil, false, err
-	}
-	return archived, false, nil
-}
-
-// logArchivedParameters reports what the upload did with the parameters of the run. A run that was already
-// archived keeps what it has: the parameters it was archived with, or none (a version 1 manifest).
+// logArchivedParameters reports what the upload did with the parameters of the run: archived now, or
+// already there with the same content (the local copy is that object either way).
 func logArchivedParameters(loc runarchive.Location, res *runarchive.UploadResult) {
 	entry := res.Manifest.Parameters
-	switch {
-	case entry == nil:
-		log.Infof("Parameters: %s was archived without them (manifest version %d); the archive is write-once, "+
-			"so they are not added, and there is no local copy", loc, res.Manifest.Version)
-	case res.AlreadyComplete:
-		log.Infof("Parameters: %s already has %s (sha256 %s, from a %s file with sha256 %s); not uploaded again. "+
-			"The local copy is that object", loc, entry.Path, entry.SHA256, entry.SourceFormat, entry.SourceSHA256)
-	default:
-		log.Infof("Parameters: %s (redacted, %d bytes, sha256 %s; from a %s file with sha256 %s): %s",
-			loc.ObjectName(entry.Path), entry.Size, entry.SHA256, entry.SourceFormat, entry.SourceSHA256,
-			res.Parameters)
+	action := string(res.Parameters)
+	if res.AlreadyComplete {
+		action = "already archived with the run, not uploaded again"
 	}
+	log.Infof("Parameters: %s (redacted, %d bytes, sha256 %s; from a %s file with sha256 %s): %s",
+		loc.ObjectName(entry.Path), entry.Size, entry.SHA256, entry.SourceFormat, entry.SourceSHA256, action)
 }
 
 // uploadManifestInfo builds the info of the archive manifest of the run in options.outputDir.

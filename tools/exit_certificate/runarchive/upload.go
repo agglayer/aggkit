@@ -102,7 +102,8 @@ type UploadResult struct {
 	// Uploaded / Reused count the files created now and the ones found already uploaded (same content).
 	Uploaded int
 	Reused   int
-	// AlreadyComplete is true when the prefix already held this very run (same files): nothing was uploaded.
+	// AlreadyComplete is true when the prefix already held this very run (same files, same parameters):
+	// nothing was uploaded.
 	AlreadyComplete bool
 	// Parameters is what was done with the parameters object: ParametersNone when the run was
 	// AlreadyComplete.
@@ -116,11 +117,11 @@ type UploadResult struct {
 //
 // It never overwrites. An object that already exists for a file is kept when its metadata records the same
 // original SHA-256 (so a retry after a partial upload resumes), otherwise Upload fails with
-// ErrObjectConflict. A parameters object that already exists is always kept, and the manifest describes it
-// (ParametersKept when its content is not the one given). If loc already holds a complete run, whatever its
-// manifest version, Upload succeeds without uploading anything when it lists the same files (the parameters
-// are neither compared nor written: a run archived without them stays without them) and fails with
-// ErrRunExists otherwise.
+// ErrObjectConflict. A parameters object that already exists is reused when it holds the same content and is
+// an ErrParametersConflict otherwise. If loc already holds a complete run, Upload fails with ErrRunExists
+// when it lists other files; with the same files it succeeds without uploading anything only when the run
+// was archived with these very parameters, and fails with ErrParametersConflict when it was archived with
+// other ones and with ErrRunWithoutParameters when it was archived with none (a version 1 manifest).
 //
 // dataVersion is the version of the format of the files, recorded in the manifest (Manifest.DataVersion):
 // the tool that produced them declares it.
@@ -129,7 +130,8 @@ func Upload(
 	info map[string]string, tmpDir string, params *Parameters,
 ) (*UploadResult, error) {
 	// Missing or bad parameters are refused before anything is hashed or uploaded.
-	if _, err := params.entry(); err != nil {
+	wantParameters, err := params.entry()
+	if err != nil {
 		return nil, err
 	}
 	manifest, err := buildManifest(dir, files, nil, dataVersion, info)
@@ -137,7 +139,7 @@ func Upload(
 		return nil, err
 	}
 
-	if done, err := checkExistingRun(ctx, store, loc, manifest); done != nil || err != nil {
+	if done, err := checkExistingRun(ctx, store, loc, manifest, wantParameters); done != nil || err != nil {
 		return done, err
 	}
 
@@ -166,7 +168,7 @@ func Upload(
 	err = store.Create(ctx, loc.ObjectName(ManifestFile), bytes.NewReader(data), checksum(data), nil)
 	if err != nil {
 		if errors.Is(err, ErrObjectExists) { // another upload completed meanwhile: accept it only if identical
-			done, cErr := checkExistingRun(ctx, store, loc, manifest)
+			done, cErr := checkExistingRun(ctx, store, loc, manifest, wantParameters)
 			if done == nil && cErr == nil {
 				return nil, fmt.Errorf("upload %s: the store reports it exists but it cannot be read back", ManifestFile)
 			}
@@ -210,9 +212,14 @@ func buildManifest(
 	return manifest, nil
 }
 
-// checkExistingRun returns a non-nil result when loc already holds a complete run with the same files, an
-// ErrRunExists error when it holds a different one, and (nil, nil) when it has no manifest yet.
-func checkExistingRun(ctx context.Context, store ObjectStore, loc Location, manifest *Manifest) (*UploadResult, error) {
+// checkExistingRun returns a non-nil result when loc already holds this very run, complete: the same files
+// and the same parameters (their content: want). It returns (nil, nil) when loc has no manifest yet, and an
+// error when it holds something else: ErrRunExists for a run with other files, ErrRunWithoutParameters for
+// this run archived without parameters (a version 1 manifest) and ErrParametersConflict for this run
+// archived with other parameters. Nothing of a complete run can be changed, so none of them is uploaded over.
+func checkExistingRun(
+	ctx context.Context, store ObjectStore, loc Location, manifest *Manifest, want *ParametersEntry,
+) (*UploadResult, error) {
 	existing, raw, err := readManifest(ctx, store, loc)
 	if errors.Is(err, ErrObjectNotExist) {
 		return nil, nil
@@ -223,7 +230,19 @@ func checkExistingRun(ctx context.Context, store ObjectStore, loc Location, mani
 	if !existing.sameFiles(manifest) {
 		return nil, fmt.Errorf("%s already has a %s listing other files: %w", loc, ManifestFile, ErrRunExists)
 	}
-	log.Infof("archive: %s already holds this run (same %d files), nothing to upload", loc, len(manifest.Files))
+	if existing.Parameters == nil {
+		return nil, fmt.Errorf("%s already holds this run (same %d files) with a version %d manifest, which has no "+
+			"parameters: %w. The archive is write-once, so they cannot be added", loc, len(manifest.Files),
+			existing.Version, ErrRunWithoutParameters)
+	}
+	if !existing.Parameters.sameContent(want) {
+		return nil, fmt.Errorf("%s already holds this run (same %d files) archived with other parameters: %s there "+
+			"has sha256 %s (from a %s parameters file with sha256 %s), and this upload would archive sha256 %s: %w",
+			loc, len(manifest.Files), ParametersFile, existing.Parameters.SHA256, existing.Parameters.SourceFormat,
+			existing.Parameters.SourceSHA256, want.SHA256, ErrParametersConflict)
+	}
+	log.Infof("archive: %s already holds this run (same %d files, same parameters), nothing to upload", loc,
+		len(manifest.Files))
 	return &UploadResult{Manifest: existing, ManifestSHA256: sha256Hex(raw), AlreadyComplete: true}, nil
 }
 

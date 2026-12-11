@@ -34,6 +34,15 @@ var (
 	// ErrParametersRequired is returned by Upload and PlanUpload when they are given no parameters: a run
 	// is always archived with the parameters it was made with.
 	ErrParametersRequired = errors.New("a run cannot be archived without its parameters")
+	// ErrRunWithoutParameters is returned by Upload and PlanUpload when the prefix already holds this run
+	// (same files) archived without parameters, by a tool that wrote version 1 manifests. The archive is
+	// write-once, so the parameters cannot be added to it.
+	ErrRunWithoutParameters = errors.New("the run is already archived without parameters")
+	// ErrParametersConflict is returned by Upload and PlanUpload when the archive already holds parameters
+	// for the run that are not the ones given: in a complete run (same files), or as the object an earlier,
+	// partial upload left. They are never overwritten, and a run is not archived with parameters that are
+	// not its own.
+	ErrParametersConflict = errors.New("the archived parameters differ from the ones of this upload")
 )
 
 // ParametersEntry describes the archived parameters of a run. Unlike a FileEntry it has no separate
@@ -113,16 +122,12 @@ type ParametersAction string
 
 const (
 	// ParametersNone: nothing was done with the parameters, because the run was already complete in the
-	// archive (it keeps what it was archived with: its parameters, or none for a version 1 manifest).
+	// archive, with these very parameters.
 	ParametersNone ParametersAction = ""
 	// ParametersToUpload: the object does not exist and is created.
 	ParametersToUpload ParametersAction = "to upload"
 	// ParametersReused: the object already exists with this very content (an earlier, partial upload).
 	ParametersReused ParametersAction = "already archived"
-	// ParametersKept: the object already exists with other content, written by an earlier partial upload
-	// (the parameters file or the tool changed in between). The archive is write-once, so that object is
-	// kept and the manifest describes it, not the parameters of this attempt.
-	ParametersKept ParametersAction = "kept as archived by an earlier upload (other content)"
 )
 
 // existingParameters describes the parameters object already stored at loc, read back whole: its size,
@@ -157,7 +162,8 @@ func existingParameters(ctx context.Context, store ObjectStore, loc Location) (*
 }
 
 // planParameters works out, without writing, the manifest entry of the parameters and what Upload would do
-// with their object: create it, or keep the one already there (see ParametersKept).
+// with their object: create it, or reuse the one an earlier partial upload left when it holds the same
+// content. An object with other content is an ErrParametersConflict.
 func planParameters(
 	ctx context.Context, store ObjectStore, loc Location, p *Parameters,
 ) (*ParametersEntry, ParametersAction, error) {
@@ -171,16 +177,22 @@ func planParameters(
 		return nil, ParametersNone, err
 	case existing == nil:
 		return want, ParametersToUpload, nil
-	case *existing == *want:
+	case existing.sameContent(want):
+		// The manifest describes the object as stored, with the source recorded when it was created.
 		log.Infof("archive: %s already uploaded, skipping", ParametersFile)
 		return existing, ParametersReused, nil
 	default:
-		log.Warnf("archive: %s was already archived at %s by an earlier upload with other content (sha256 %s, "+
-			"source sha256 %s; this run's would be sha256 %s, source sha256 %s). The archive is write-once: it is "+
-			"kept and the manifest describes it", ParametersFile, loc, existing.SHA256, existing.SourceSHA256,
-			want.SHA256, want.SourceSHA256)
-		return existing, ParametersKept, nil
+		return nil, ParametersNone, fmt.Errorf("%s was left at %s by an earlier, partial upload with sha256 %s "+
+			"(from a %s parameters file with sha256 %s), and this upload would archive sha256 %s: %w. The archive is "+
+			"write-once, so the object cannot be replaced: complete the upload with the parameters of that first "+
+			"attempt (same parameters file and same version of the tool)", ParametersFile, loc, existing.SHA256,
+			existing.SourceFormat, existing.SourceSHA256, want.SHA256, ErrParametersConflict)
 	}
+}
+
+// sameContent reports whether both entries describe the same archived bytes, whatever file they came from.
+func (e *ParametersEntry) sameContent(other *ParametersEntry) bool {
+	return e.Size == other.Size && e.SHA256 == other.SHA256
 }
 
 // uploadParameters stores the parameters object unless it is already there, and returns its manifest

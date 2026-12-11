@@ -16,8 +16,8 @@ type UploadPlan struct {
 	// Manifest is the manifest Upload would write. The object size and CRC32C of an entry are only set
 	// for the files whose object is already archived (the others are not compressed in a dry run).
 	Manifest *Manifest
-	// AlreadyComplete is true when the prefix already holds this very run (same files): Upload would
-	// succeed without uploading, so the objects and the create permission are not looked at.
+	// AlreadyComplete is true when the prefix already holds this very run (same files, same parameters):
+	// Upload would succeed without uploading, so the objects and the create permission are not looked at.
 	AlreadyComplete bool
 	// ToUpload / Reused / Conflicts are the paths of the files whose object Upload would create, would
 	// find already archived with the same content, and would refuse (ErrObjectConflict).
@@ -37,6 +37,8 @@ type UploadPlan struct {
 // every object of the run) and asks the store whether the caller can create objects.
 //
 // It fails where Upload would: ErrRunExists when loc holds a complete run with other files,
+// ErrRunWithoutParameters and ErrParametersConflict when it holds this run archived with no parameters or
+// with other ones, ErrParametersConflict too when a partial upload left a parameters object with other content,
 // ErrObjectConflict when an object exists with other content (every file is checked first; the error is the
 // one of the first conflict, also when a later object cannot be read), and ErrNoCreatePermission when the
 // store says the caller cannot create objects. A store that cannot answer that question is not a failure:
@@ -48,12 +50,14 @@ type UploadPlan struct {
 // find in dir but are not there yet; every other file is read from dir.
 //
 // The plan covers the parameters object too (params, required as in Upload): the existing one, if any, is
-// read back (it is small) to tell whether it holds the same content (UploadPlan.Parameters).
+// read back (it is small) to tell whether it holds the same content (UploadPlan.Parameters: to upload, or
+// already archived; other content is the ErrParametersConflict above).
 func PlanUpload(
 	ctx context.Context, store ObjectStore, loc Location, dir string, files []string, sources map[string]string,
 	dataVersion int, info map[string]string, params *Parameters,
 ) (*UploadPlan, error) {
-	if _, err := params.entry(); err != nil {
+	wantParameters, err := params.entry()
+	if err != nil {
 		return nil, err
 	}
 	manifest, err := buildManifest(dir, files, sources, dataVersion, info)
@@ -62,7 +66,7 @@ func PlanUpload(
 	}
 	plan := &UploadPlan{Manifest: manifest}
 
-	done, err := checkExistingRun(ctx, store, loc, manifest)
+	done, err := checkExistingRun(ctx, store, loc, manifest, wantParameters)
 	if err != nil {
 		return plan, err
 	}
