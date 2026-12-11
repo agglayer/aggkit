@@ -2,8 +2,10 @@ package claimer
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -268,6 +270,13 @@ func TestFollowBucketNeverIncomplete(t *testing.T) {
 	incomplete := fmtWrap(runarchive.ErrIncompleteFiles)
 	require.Equal(t, FollowResultDownloadFailed, followDownloadResult(bucket, incomplete))
 	require.Equal(t, FollowResultIncomplete, followDownloadResult(local, incomplete))
+	// The manifest read at the lookup is gone, or partial, when the run is downloaded.
+	for _, gone := range []error{
+		fmtWrap(runarchive.ErrIncompleteRun), errors.Join(runarchive.ErrIncompleteRun, runarchive.ErrPartialManifest),
+	} {
+		require.Equal(t, FollowResultNoNewRun, followDownloadResult(local, gone))
+		require.Equal(t, FollowResultDownloadFailed, followDownloadResult(bucket, gone))
+	}
 	for _, loc := range []runarchive.Location{bucket, local} {
 		require.Equal(t, FollowResultUnsupportedVersion, followDownloadResult(loc, fmtWrap(runarchive.ErrUnsupportedVersion)))
 		require.Equal(t, FollowResultDownloadFailed, followDownloadResult(loc, fmtWrap(runarchive.ErrCacheDirMismatch)))
@@ -391,4 +400,105 @@ func TestApplyRunSourceFlagsLocal(t *testing.T) {
 	// A relative path is refused.
 	err := apply(newContext("--run-source", "archive", "--run-source-height", "4"), derived(), ec, settled(99))
 	require.ErrorContains(t, err, "a relative path is not accepted")
+}
+
+// vanishingManifestStore is a store of a local archive where the manifest of a run is removed right after
+// it is first read: what the follower sees when the directory is rewritten between its lookup of the next
+// run and the download.
+type vanishingManifestStore struct {
+	runarchive.ObjectStore
+	manifest string // object name
+	path     string // its file
+	reads    int
+}
+
+func (s *vanishingManifestStore) NewReader(ctx context.Context, name string) (io.ReadCloser, error) {
+	r, err := s.ObjectStore.NewReader(ctx, name)
+	if err == nil && name == s.manifest {
+		s.reads++
+		if s.reads == 1 {
+			if rmErr := os.Remove(s.path); rmErr != nil {
+				return nil, rmErr
+			}
+		}
+	}
+	return r, err
+}
+
+// A manifest of a local archive that disappears between the lookup and the download is what it would have
+// been at the lookup: no new run, not a failed download.
+func TestFollowLocalManifestVanishesBetweenReads(t *testing.T) {
+	t.Parallel()
+	e := newLocalFollowEnv(t)
+	e.publish(4, nil)
+	c := e.startLocal(4, e.root)
+	dir := e.publish(5, nil)
+	manifestPath := filepath.Join(dir, runarchive.ManifestFile)
+	whole, err := os.ReadFile(manifestPath)
+	require.NoError(t, err)
+
+	base, err := runarchive.ParseLocation(e.root)
+	require.NoError(t, err)
+	inner, err := runarchive.NewFSStore(base)
+	require.NoError(t, err)
+	store := &vanishingManifestStore{
+		ObjectStore: inner, manifest: base.Run(followNetworkID, 5).ObjectName(runarchive.ManifestFile), path: manifestPath,
+	}
+	c.follow.store = store
+
+	require.Zero(t, c.follow.CheckPending(context.Background()))
+	require.Equal(t, 1, store.reads, "the lookup read the manifest; the download found it gone")
+	require.NoFileExists(t, manifestPath)
+	h := c.health(t)
+	require.Equal(t, FollowResultNoNewRun, h.Follow.LastCheckResult)
+	require.False(t, h.Follow.Preparing)
+	c.requireServing(t, 4)
+
+	// Written again, the run is picked up at the next check.
+	require.NoError(t, os.WriteFile(manifestPath, whole, 0o600))
+	require.Equal(t, 1, c.follow.CheckPending(context.Background()))
+	c.requireServing(t, 5)
+}
+
+// The claimer reads nothing outside the local archive it was pointed at: a file of the next run that is a
+// link out of the archive is not followed, even to a valid copy. It is a failed download (an error to look
+// at), not a run still being copied, and at startup it is fatal.
+func TestLocalArchiveLinkOutOfTheRootIsNotFollowed(t *testing.T) {
+	t.Parallel()
+	const tree = localExitTreeDBFile + ".zst"
+	e := newLocalFollowEnv(t)
+	e.publish(4, nil)
+	c := e.startLocal(4, e.root)
+
+	dir := e.publish(5, nil)
+	outside := filepath.Join(filepath.Dir(e.root), "outside")
+	require.NoError(t, os.MkdirAll(outside, 0o755))
+	require.NoError(t, os.Rename(filepath.Join(dir, tree), filepath.Join(outside, tree)))
+	require.NoError(t, os.Symlink(filepath.Join(outside, tree), filepath.Join(dir, tree)))
+
+	require.Zero(t, c.follow.CheckPending(context.Background()))
+	require.Equal(t, FollowResultDownloadFailed, c.health(t).Follow.LastCheckResult)
+	c.requireServing(t, 4)
+	require.NoFileExists(t, filepath.Join(e.cacheDir(c, 5), localExitTreeDBFile))
+
+	// Starting on that run fails, whether it is named by the base and a height or by itself.
+	logger := log.WithFields("test", t.Name())
+	for _, cfg := range []*Config{
+		{
+			RunSource: e.root, RunSourceHeight: ptr(uint64(5)), NetworkID: followNetworkID, RunDataDir: t.TempDir(),
+			L1InfoTreeDBPath: "l1.sqlite",
+		},
+		{RunSource: dir, RunDataDir: t.TempDir(), L1InfoTreeDBPath: "l1.sqlite"},
+	} {
+		err := fetchRunSource(context.Background(), cfg, logger, noOpener(t))
+		require.ErrorContains(t, err, "inside the archive root")
+		require.NotErrorIs(t, err, runarchive.ErrIncompleteFiles)
+		require.Empty(t, cfg.SignedCertificatePath)
+	}
+
+	// The file back in place, the run is served.
+	require.NoError(t, os.Remove(filepath.Join(dir, tree)))
+	require.NoError(t, os.Rename(filepath.Join(outside, tree), filepath.Join(dir, tree)))
+	require.Equal(t, 1, c.follow.CheckPending(context.Background()))
+	c.requireServing(t, 5)
 }

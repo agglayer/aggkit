@@ -246,7 +246,7 @@ ignore fields they do not know, and must not require these).
 
 | `last_check_result` | Meaning | Still serving `run`? |
 | ------------------- | ------- | -------------------- |
-| `no_new_run` | Nothing complete is archived at `next_run`: no manifest or, in a local directory, a manifest that cannot be parsed yet (still being written). The normal state. | yes |
+| `no_new_run` | Nothing complete is archived at `next_run`: no manifest or, in a local directory, a manifest that cannot be parsed yet (still being written), also when it goes away between the lookup and the download. The normal state. | yes |
 | `switched` | The claimer switched to the run of the next height. Rarely seen: after a switch it checks the following height at once, which usually gives `no_new_run`; use `last_switch_time`. | yes (the new one) |
 | `unsupported_version` | The next run has an unsupported manifest or data version. | yes |
 | `lookup_failed` | The archive could not be read. | yes |

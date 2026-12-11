@@ -299,14 +299,16 @@ func (f *follower) tryRun(ctx context.Context, loc runarchive.Location, height u
 // followDownloadResult is the result of a check whose download of the run at loc failed with err.
 //
 // A file that is missing or does not match the manifest makes the run incomplete only in a local archive,
-// where a run shows up while it is still being copied. A bucket is write-once and its manifest is uploaded
-// last, so there the same error keeps being a failed download.
+// where a run shows up while it is still being copied, and only there a manifest can go away between the
+// lookup and the download. A bucket is write-once and its manifest is uploaded last, so there the same
+// errors keep being a failed download.
 func followDownloadResult(loc runarchive.Location, err error) string {
 	switch {
 	case errors.Is(err, runarchive.ErrUnsupportedVersion):
 		return FollowResultUnsupportedVersion
-	case errors.Is(err, runarchive.ErrPartialManifest):
-		// The manifest changed between the lookup and the download: it is being rewritten.
+	case loc.IsLocal() && errors.Is(err, runarchive.ErrIncompleteRun):
+		// The manifest read at the lookup is gone, or no longer parses (ErrPartialManifest), at the download: in
+		// a directory it is being rewritten. The same state at the lookup is "no new run" too.
 		return FollowResultNoNewRun
 	case loc.IsLocal() && errors.Is(err, runarchive.ErrIncompleteFiles):
 		return FollowResultIncomplete
