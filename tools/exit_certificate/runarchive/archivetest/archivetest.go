@@ -7,12 +7,21 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
 	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive"
 	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive/mocks"
 	"github.com/stretchr/testify/mock"
+)
+
+// Modes of the directories and files WriteDir creates.
+const (
+	dirPermissions  = 0o755
+	filePermissions = 0o600
 )
 
 // Objects is the content behind a store built by NewStore: object name → bytes, plus the names created
@@ -45,6 +54,32 @@ func (o *Objects) Delete(name string) []byte {
 	delete(o.Data, name)
 	delete(o.Metadata, name)
 	return d
+}
+
+// WriteDir writes the objects under the prefix of loc as files of dir, with the layout a local archive has
+// (what mounting the bucket would show): the object "<prefix>/<rel>" becomes dir/<rel>. Objects that skip
+// reports true for (by rel) are left out, to build a run that is still being copied. It returns the rels
+// written.
+func (o *Objects) WriteDir(t *testing.T, loc runarchive.Location, dir string, skip func(rel string) bool) []string {
+	t.Helper()
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	var written []string
+	for name, data := range o.Data {
+		rel, ok := strings.CutPrefix(name, loc.Prefix+"/")
+		if !ok || (skip != nil && skip(rel)) {
+			continue
+		}
+		p := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), dirPermissions); err != nil {
+			t.Fatalf("create %s: %v", filepath.Dir(p), err)
+		}
+		if err := os.WriteFile(p, data, filePermissions); err != nil {
+			t.Fatalf("write %s: %v", p, err)
+		}
+		written = append(written, rel)
+	}
+	return written
 }
 
 // NewStore returns an ObjectStore mock whose calls read and write objs, with the write-once semantics of

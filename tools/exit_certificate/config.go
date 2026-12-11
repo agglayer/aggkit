@@ -155,6 +155,8 @@ type Options struct {
 	// ArchiveURI is the archive base --step upload uses, gs://<bucket>/<prefix> (e.g.
 	// gs://polygonlabs-zkevm-prod-let-archive/runs): the run goes to <ArchiveURI>/<networkID>/<height>,
 	// zero-padded, from the certificate it settled. Optional; only the upload step needs it.
+	// A local directory with the same layout (an absolute path or file://, e.g. the bucket mounted read-only)
+	// is accepted only for the exit_certificate_claimer to read; --step upload refuses it.
 	ArchiveURI string `json:"archiveURI"`
 	// ArchiveCacheDir is the base directory archived runs are downloaded into (one subdirectory per
 	// bucket/prefix). Defaults to "archive-cache" next to OutputDir. Relative paths resolve from the
@@ -317,7 +319,9 @@ func validateRawConfig(raw *rawConfig) error {
 			"set an address whose private key you control so the SC-locked funds can be recovered")
 	}
 	if raw.Options != nil && raw.Options.ArchiveURI != "" {
-		if _, err := runarchive.ParseURI(raw.Options.ArchiveURI); err != nil {
+		// A local directory is accepted here for the exit_certificate_claimer, which reads its archive from this
+		// option; --step upload refuses it (runUpload).
+		if _, err := runarchive.ParseLocation(raw.Options.ArchiveURI); err != nil {
 			return fmt.Errorf("invalid options.archiveURI: %w", err)
 		}
 	}

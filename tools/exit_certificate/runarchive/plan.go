@@ -46,6 +46,9 @@ func PlanUpload(
 	ctx context.Context, store ObjectStore, loc Location, dir string, files []string, sources map[string]string,
 	dataVersion int, info map[string]string,
 ) (*UploadPlan, error) {
+	if loc.IsLocal() {
+		return nil, fmt.Errorf("upload to %s: a local archive location can only be read: %w", loc, ErrReadOnlyStore)
+	}
 	manifest, err := buildManifest(dir, files, sources, dataVersion, info)
 	if err != nil {
 		return nil, err

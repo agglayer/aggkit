@@ -18,8 +18,18 @@ import (
 
 var (
 	// ErrIncompleteRun is returned by Download when the prefix has no manifest: nothing was archived there,
-	// or the upload did not complete.
+	// or the upload did not complete. A local location (FSStore) also gives it, together with
+	// ErrPartialManifest, for a manifest that cannot be parsed.
 	ErrIncompleteRun = errors.New("no complete run archived at this prefix")
+	// ErrPartialManifest is returned, wrapped with ErrIncompleteRun, when the manifest of a local location is
+	// there but cannot be parsed: a directory is not written atomically, so it is taken as a manifest still
+	// being written (the run is not archived yet), not as a damaged run.
+	ErrPartialManifest = errors.New("the archive manifest cannot be parsed (still being written?)")
+	// ErrIncompleteFiles is returned by Download when the run has a manifest but one of the selected files is
+	// missing or does not match it (size, CRC32C or SHA-256; then together with ErrChecksumMismatch). The
+	// error names the file. In a write-once bucket, whose manifest is uploaded last, it means a damaged run;
+	// in a local directory it is what a run still being copied looks like, so the caller may try again later.
+	ErrIncompleteFiles = errors.New("a file of the archived run is missing or does not match the manifest")
 	// ErrChecksumMismatch is returned by Download when a downloaded file does not match the manifest.
 	ErrChecksumMismatch = errors.New("downloaded file does not match the archive manifest")
 	// ErrCacheDirMismatch is returned by Download when the local directory holds files of another run.
@@ -63,17 +73,32 @@ type DownloadResult struct {
 // ReadManifest reads and validates the manifest of the run archived at loc, with a single request and
 // without downloading anything else. It returns ErrIncompleteRun when loc has no manifest (nothing was
 // archived there, or the upload did not complete) and ErrUnsupportedVersion when the manifest has a version
-// this code does not know. The data version is the caller's to check (CheckDataVersion).
+// this code does not know. In a local location a manifest that cannot be parsed is an ErrIncompleteRun too
+// (ErrPartialManifest). The data version is the caller's to check (CheckDataVersion).
 func ReadManifest(ctx context.Context, store ObjectStore, loc Location) (*Manifest, error) {
-	manifest, _, err := readManifest(ctx, store, loc)
-	if errors.Is(err, ErrObjectNotExist) {
-		return nil, fmt.Errorf("%s has no %s (nothing archived there, or the upload did not complete): %w",
-			loc, ManifestFile, ErrIncompleteRun)
-	}
+	manifest, _, err := readRunManifest(ctx, store, loc)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", loc, err)
+		return nil, err
 	}
 	return manifest, nil
+}
+
+// readRunManifest is readManifest for a reader of the run: no manifest is an ErrIncompleteRun, and so is,
+// in a local location, a manifest that cannot be parsed (ErrPartialManifest). A manifest of an unsupported
+// version stays an ErrUnsupportedVersion in both: it was parsed far enough to know.
+func readRunManifest(ctx context.Context, store ObjectStore, loc Location) (*Manifest, []byte, error) {
+	manifest, raw, err := readManifest(ctx, store, loc)
+	var parseErr *manifestParseError
+	switch {
+	case errors.Is(err, ErrObjectNotExist):
+		return nil, nil, fmt.Errorf("%s has no %s (nothing archived there, or the upload did not complete): %w",
+			loc, ManifestFile, ErrIncompleteRun)
+	case loc.IsLocal() && errors.As(err, &parseErr) && !errors.Is(err, ErrUnsupportedVersion):
+		return nil, nil, fmt.Errorf("%s: %w: %w: %w", loc, ErrIncompleteRun, ErrPartialManifest, err)
+	case err != nil:
+		return nil, nil, fmt.Errorf("%s: %w", loc, err)
+	}
+	return manifest, raw, nil
 }
 
 // Download fetches the files of the run archived at loc that sel picks into dir, verifying each one's size,
@@ -81,12 +106,11 @@ func ReadManifest(ctx context.Context, store ObjectStore, loc Location) (*Manife
 // again; one with other content is replaced. dir is meant to hold this run only (see CacheDir): a copy of
 // the manifest is kept there, and a different manifest or a file the manifest does not list is an
 // ErrCacheDirMismatch.
+//
+// The manifest is the integrity check of the run, not only the marker that it is there: a selected file
+// that is missing or does not match it is an ErrIncompleteFiles naming the file, whatever the store.
 func Download(ctx context.Context, store ObjectStore, loc Location, dir string, sel Select) (*DownloadResult, error) {
-	manifest, raw, err := readManifest(ctx, store, loc)
-	if errors.Is(err, ErrObjectNotExist) {
-		return nil, fmt.Errorf("%s has no %s (nothing archived there, or the upload did not complete): %w",
-			loc, ManifestFile, ErrIncompleteRun)
-	}
+	manifest, raw, err := readRunManifest(ctx, store, loc)
 	if err != nil {
 		return nil, err
 	}
@@ -104,6 +128,9 @@ func Download(ctx context.Context, store ObjectStore, loc Location, dir string, 
 	for _, rel := range files {
 		entry, _ := manifest.File(rel)
 		fetched, err := ensureFile(ctx, store, loc, dir, entry)
+		if errors.Is(err, ErrObjectNotExist) || errors.Is(err, ErrChecksumMismatch) {
+			return nil, fmt.Errorf("%s: file %s of the run: %w: %w", loc, entry.Path, ErrIncompleteFiles, err)
+		}
 		if err != nil {
 			return nil, err
 		}

@@ -279,6 +279,10 @@ func runUpload(ctx context.Context, cfg *Config, open archiveOpener) error {
 	if cfg.Options.ArchiveURI == "" {
 		return fmt.Errorf("step %s requires options.archiveURI (gs://<bucket>/<base prefix>)", stepUpload)
 	}
+	if loc, err := runarchive.ParseLocation(cfg.Options.ArchiveURI); err == nil && loc.IsLocal() {
+		return fmt.Errorf("step %s archives in a GCS bucket only (gs://<bucket>/<base prefix>): options.archiveURI "+
+			"%s is a local directory, which only the exit_certificate_claimer reads", stepUpload, cfg.Options.ArchiveURI)
+	}
 	base, err := runarchive.ParseURI(cfg.Options.ArchiveURI)
 	if err != nil {
 		return fmt.Errorf("options.archiveURI: %w", err)

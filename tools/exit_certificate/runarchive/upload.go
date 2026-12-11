@@ -120,6 +120,9 @@ func Upload(
 	ctx context.Context, store ObjectStore, loc Location, dir string, files []string, dataVersion int,
 	info map[string]string, tmpDir string,
 ) (*UploadResult, error) {
+	if loc.IsLocal() {
+		return nil, fmt.Errorf("upload to %s: a local archive location can only be read: %w", loc, ErrReadOnlyStore)
+	}
 	manifest, err := buildManifest(dir, files, nil, dataVersion, info)
 	if err != nil {
 		return nil, err
@@ -337,7 +340,14 @@ func readManifest(ctx context.Context, store ObjectStore, loc Location) (*Manife
 	}
 	m, err := parseManifest(raw)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, &manifestParseError{err: err}
 	}
 	return m, raw, nil
 }
+
+// manifestParseError marks an error of readManifest that comes from the content of the manifest (it was
+// read, but it is not a valid manifest), as opposed to a failure to read it.
+type manifestParseError struct{ err error }
+
+func (e *manifestParseError) Error() string { return e.err.Error() }
+func (e *manifestParseError) Unwrap() error { return e.err }

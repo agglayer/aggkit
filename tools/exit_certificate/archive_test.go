@@ -3,6 +3,7 @@ package exit_certificate
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -43,8 +44,16 @@ func TestArchiveConfig(t *testing.T) {
 
 	_, err = load(t, `,"archiveURI":"gs://bucket-only"`)
 	require.ErrorContains(t, err, "invalid options.archiveURI")
-	_, err = load(t, `,"archiveURI":"/local/dir"`)
+	_, err = load(t, `,"archiveURI":"local/dir"`)
 	require.ErrorContains(t, err, "invalid options.archiveURI")
+	require.ErrorContains(t, err, "a relative path is not accepted")
+	// A local directory (e.g. the bucket mounted read-only) is accepted for the exit_certificate_claimer, which
+	// reads its archive from this option; --step upload refuses it (TestRunUploadRefusesLocalArchive).
+	for _, local := range []string{"/mnt/archive", "file:///mnt/archive"} {
+		cfg, err = load(t, `,"archiveURI":"`+local+`"`)
+		require.NoError(t, err, local)
+		require.Equal(t, local, cfg.Options.ArchiveURI)
+	}
 
 	// A gs:// previousRun is kept as is (not resolved as a path) and validated.
 	cfg, err = load(t, `,"deltaMode":true,"previousRun":"`+testRunURI+`","deltaExitsFile":"exits.json"`)
@@ -162,6 +171,28 @@ func TestArchiveRoundTrip(t *testing.T) {
 	localCfg := &Config{Options: Options{PreviousRun: dir}}
 	require.NoError(t, resolvePreviousRun(context.Background(), localCfg, open, nil))
 	require.Equal(t, dir, localCfg.Options.PreviousRun)
+}
+
+// A local archive is read-only: --step upload refuses it before reading anything, dry run included, and
+// writes nothing there.
+func TestRunUploadRefusesLocalArchive(t *testing.T) {
+	t.Parallel()
+	open := func(context.Context, string) (runarchive.ObjectStore, func() error, error) {
+		t.Error("the archive must not be opened")
+		return nil, nil, errors.New("unexpected")
+	}
+	archive := filepath.Join(t.TempDir(), "archive")
+	for _, uri := range []string{archive, "file://" + archive} {
+		for _, dryRun := range []bool{false, true} {
+			cfg := &Config{L2NetworkID: deltaTestNetworkID, Options: Options{
+				OutputDir: t.TempDir(), ArchiveURI: uri, DryRun: dryRun,
+			}}
+			err := runUpload(context.Background(), cfg, open)
+			require.ErrorContains(t, err, "archives in a GCS bucket only", uri)
+			require.ErrorContains(t, err, "is a local directory", uri)
+		}
+	}
+	require.NoDirExists(t, archive)
 }
 
 func TestRunUploadRequiresSettledRun(t *testing.T) {
