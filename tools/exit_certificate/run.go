@@ -153,6 +153,10 @@ func Run(c *cli.Context) error {
 	}
 
 	step := c.String("step")
+	// Before anything runs or is created: a run that ends in upload must not get as far as submitting.
+	if err := checkUploadArchiveURI(cfg, step); err != nil {
+		return err
+	}
 	if cfg.Options.DeltaMode {
 		// Before the output dir is created: a refused run leaves nothing behind.
 		if err := checkDeltaRunAllowed(cfg, step); err != nil {

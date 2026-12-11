@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -261,6 +262,33 @@ func previousRunRequiredFiles(m *runarchive.Manifest) []string {
 	return []string{cert, fileStepWaitResult, fileStepGLiteDB}
 }
 
+// refuseLocalArchiveURI fails when options.archiveURI is a local directory: the upload step archives in a GCS
+// bucket only. LoadConfig accepts a local directory because the exit_certificate_claimer reads its archive
+// from this option.
+func refuseLocalArchiveURI(cfg *Config) error {
+	if loc, err := runarchive.ParseLocation(cfg.Options.ArchiveURI); err == nil && loc.IsLocal() {
+		return fmt.Errorf("step %s archives in a GCS bucket only (gs://<bucket>/<base prefix>): options.archiveURI "+
+			"%s is a local directory, which only the exit_certificate_claimer reads", stepUpload, cfg.Options.ArchiveURI)
+	}
+	return nil
+}
+
+// checkUploadArchiveURI refuses, before any step runs, a --step value raw that includes the upload step when
+// options.archiveURI is a local directory (dry run included): with `submit-` the run would otherwise submit
+// and wait for the settlement before failing at upload. Without upload among the steps a local directory is
+// fine (it is the claimer that reads it). A value that does not parse is left to fail on its own.
+func checkUploadArchiveURI(cfg *Config, raw string) error {
+	parse := parseStepList
+	if cfg.Options.DeltaMode {
+		parse = deltaStepList
+	}
+	steps, err := parse(raw)
+	if err != nil || !slices.Contains(steps, stepUpload) {
+		return nil
+	}
+	return refuseLocalArchiveURI(cfg)
+}
+
 // runUpload is the `--step upload` entry point: it archives options.outputDir under
 // <options.archiveURI>/<networkID>/<height>, the run of the certificate's height (zero-padded, see
 // runarchive.Location.Run), every file compressed with zstd.
@@ -279,9 +307,9 @@ func runUpload(ctx context.Context, cfg *Config, open archiveOpener) error {
 	if cfg.Options.ArchiveURI == "" {
 		return fmt.Errorf("step %s requires options.archiveURI (gs://<bucket>/<base prefix>)", stepUpload)
 	}
-	if loc, err := runarchive.ParseLocation(cfg.Options.ArchiveURI); err == nil && loc.IsLocal() {
-		return fmt.Errorf("step %s archives in a GCS bucket only (gs://<bucket>/<base prefix>): options.archiveURI "+
-			"%s is a local directory, which only the exit_certificate_claimer reads", stepUpload, cfg.Options.ArchiveURI)
+	// Run refuses it before any step (checkUploadArchiveURI); checked again here for any other caller.
+	if err := refuseLocalArchiveURI(cfg); err != nil {
+		return err
 	}
 	base, err := runarchive.ParseURI(cfg.Options.ArchiveURI)
 	if err != nil {

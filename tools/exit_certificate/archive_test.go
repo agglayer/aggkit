@@ -48,7 +48,7 @@ func TestArchiveConfig(t *testing.T) {
 	require.ErrorContains(t, err, "invalid options.archiveURI")
 	require.ErrorContains(t, err, "a relative path is not accepted")
 	// A local directory (e.g. the bucket mounted read-only) is accepted for the exit_certificate_claimer, which
-	// reads its archive from this option; --step upload refuses it (TestRunUploadRefusesLocalArchive).
+	// reads its archive from this option; a run that includes upload refuses it (TestCheckUploadArchiveURI).
 	for _, local := range []string{"/mnt/archive", "file:///mnt/archive"} {
 		cfg, err = load(t, `,"archiveURI":"`+local+`"`)
 		require.NoError(t, err, local)
@@ -193,6 +193,71 @@ func TestRunUploadRefusesLocalArchive(t *testing.T) {
 		}
 	}
 	require.NoDirExists(t, archive)
+}
+
+// With upload among the steps, a local options.archiveURI is refused before any step runs (so `submit-`
+// never submits); without it, the same config is fine: it is the claimer that reads a local archive.
+func TestCheckUploadArchiveURI(t *testing.T) {
+	t.Parallel()
+	newCfg := func(uri string, delta, dryRun bool) *Config {
+		return &Config{Options: Options{ArchiveURI: uri, DeltaMode: delta, DryRun: dryRun}}
+	}
+	withUpload := []string{"upload", "upload-", "submit-", "wait-", "sign-upload", "submit,wait,upload", "submit-upload"}
+	for _, uri := range []string{"/mnt/archive", "file:///mnt/archive"} {
+		for _, delta := range []bool{false, true} {
+			for _, dryRun := range []bool{false, true} {
+				cfg := newCfg(uri, delta, dryRun)
+				for _, raw := range withUpload {
+					err := checkUploadArchiveURI(cfg, raw)
+					require.ErrorContains(t, err, "archives in a GCS bucket only", raw)
+					require.ErrorContains(t, err, uri, raw)
+				}
+				// No upload among the steps (a value that does not parse fails on its own, later).
+				for _, raw := range []string{"", "all", "recoveries", "sign", "submit", "submit,wait", "sign-wait", "nope"} {
+					require.NoError(t, checkUploadArchiveURI(cfg, raw), raw)
+				}
+			}
+		}
+	}
+	// The full pipeline has steps a delta does not: they are checked in the mode they run in.
+	require.ErrorContains(t, checkUploadArchiveURI(newCfg("/mnt/archive", false, false), "f-upload"), "GCS bucket only")
+	require.NoError(t, checkUploadArchiveURI(newCfg("/mnt/archive", false, false), "f-"), "an open range stops at sign")
+	require.NoError(t, checkUploadArchiveURI(newCfg("/mnt/archive", false, false), "pending_claims"))
+
+	// A bucket, or no archive at all (runUpload asks for it), is never refused here.
+	for _, uri := range []string{testArchiveURI, ""} {
+		for _, raw := range append(withUpload, "all", "sign") {
+			require.NoError(t, checkUploadArchiveURI(newCfg(uri, false, false), raw), raw)
+			require.NoError(t, checkUploadArchiveURI(newCfg(uri, true, true), raw), raw)
+		}
+	}
+}
+
+// Through Run: `submit-` with a local options.archiveURI fails before anything runs or is created.
+func TestRunRefusesLocalArchiveBeforeAnyStep(t *testing.T) {
+	t.Parallel()
+	outputDir := filepath.Join(t.TempDir(), "output")
+	cfg := `{
+  "l2RpcUrl": "http://127.0.0.1:1",
+  "l1RpcUrl": "http://127.0.0.1:1",
+  "l2BridgeAddress": "0x1111111111111111111111111111111111111111",
+  "exitAddress": "0x2222222222222222222222222222222222222222",
+  "targetBlock": "100",
+  "options": {"useAgglayerAdminToStepFCheck": false, "outputDir": "` + outputDir + `", "archiveURI": "/mnt/archive"}
+}`
+	path := filepath.Join(t.TempDir(), "config.json")
+	require.NoError(t, os.WriteFile(path, []byte(cfg), 0o600))
+
+	for _, step := range []string{"submit-", "upload", "sign-upload"} {
+		err := Run(newRunContext(t, []string{"--config", path, "--step", step}))
+		require.ErrorContains(t, err, "archives in a GCS bucket only", step)
+		require.ErrorContains(t, err, "/mnt/archive is a local directory", step)
+		require.NoDirExists(t, outputDir, step)
+	}
+	// Without upload among the steps the config is accepted: the step runs (and fails on its own input).
+	err := Run(newRunContext(t, []string{"--config", path, "--step", "sign"}))
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "GCS bucket only")
 }
 
 func TestRunUploadRequiresSettledRun(t *testing.T) {
