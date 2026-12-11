@@ -103,23 +103,36 @@ type UploadResult struct {
 	Reused   int
 	// AlreadyComplete is true when the prefix already held this very run (same files): nothing was uploaded.
 	AlreadyComplete bool
+	// Parameters is what was done with the parameters object (WithParameters): ParametersNone when the
+	// upload had none or the run was AlreadyComplete.
+	Parameters ParametersAction
 }
 
 // Upload archives the files (relative to dir, see CollectFiles) under loc: each one compressed with zstd as
-// <path>.zst, then the manifest (uncompressed) last. tmpDir holds each compressed file while it is uploaded
-// (empty: the system temp dir); it needs room for the largest one.
+// <path>.zst, then the parameters of the run when given (WithParameters: ParametersFile, uncompressed), then
+// the manifest (uncompressed) last. tmpDir holds each compressed file while it is uploaded (empty: the system
+// temp dir); it needs room for the largest one.
 //
 // It never overwrites. An object that already exists for a file is kept when its metadata records the same
 // original SHA-256 (so a retry after a partial upload resumes), otherwise Upload fails with
-// ErrObjectConflict. If loc already holds a complete run, Upload succeeds without uploading when it lists
-// the same files and fails with ErrRunExists otherwise.
+// ErrObjectConflict. A parameters object that already exists is always kept, and the manifest describes it
+// (ParametersKept when its content is not the one given). If loc already holds a complete run, whatever its
+// manifest version, Upload succeeds without uploading anything when it lists the same files (the parameters
+// are neither compared nor written: a run archived without them stays without them) and fails with
+// ErrRunExists otherwise.
 //
 // dataVersion is the version of the format of the files, recorded in the manifest (Manifest.DataVersion):
 // the tool that produced them declares it.
 func Upload(
 	ctx context.Context, store ObjectStore, loc Location, dir string, files []string, dataVersion int,
-	info map[string]string, tmpDir string,
+	info map[string]string, tmpDir string, opts ...UploadOption,
 ) (*UploadResult, error) {
+	options := newUploadOptions(opts)
+	if options.parameters != nil { // refuse bad parameters before anything is hashed or uploaded
+		if _, err := options.parameters.entry(); err != nil {
+			return nil, err
+		}
+	}
 	manifest, err := buildManifest(dir, files, nil, dataVersion, info)
 	if err != nil {
 		return nil, err
@@ -139,6 +152,13 @@ func Upload(
 			result.Uploaded++
 		} else {
 			result.Reused++
+		}
+	}
+	// The parameters go after the files and right before the manifest, which is still the last object.
+	if options.parameters != nil {
+		manifest.Parameters, result.Parameters, err = uploadParameters(ctx, store, loc, options.parameters)
+		if err != nil {
+			return nil, err
 		}
 	}
 

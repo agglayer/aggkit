@@ -71,7 +71,7 @@ func TestUploadRecordsDataVersion(t *testing.T) {
 	var stored map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(raw, &stored))
 	require.JSONEq(t, "3", string(stored["dataVersion"]))
-	require.JSONEq(t, "1", string(stored["version"]), "the manifest version is a separate field")
+	require.JSONEq(t, "2", string(stored["version"]), "the manifest version is a separate field")
 
 	m, err := runarchive.ReadManifest(context.Background(), newStore(t, objs), testLoc)
 	require.NoError(t, err)
@@ -124,8 +124,8 @@ func TestReadManifest(t *testing.T) {
 		manifest    string
 		unsupported bool
 	}{
-		"newer version":                 {`{"version":2,"compression":"zstd","files":[]}`, true},
-		"newer version, unknown fields": {`{"version":2,"layout":"new","files":{}}`, true},
+		"newer version":                 {`{"version":3,"compression":"zstd","files":[]}`, true},
+		"newer version, unknown fields": {`{"version":3,"layout":"new","files":{}}`, true},
 		"corrupted":                     {`{"version":1,"compre`, false},
 		"no version":                    {`{"compression":"zstd","files":[]}`, false},
 		"unknown field in this version": {`{"version":1,"compression":"zstd","files":[],"extra":1}`, false},

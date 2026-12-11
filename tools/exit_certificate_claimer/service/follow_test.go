@@ -495,7 +495,7 @@ func TestFollowUnsupportedVersion(t *testing.T) {
 		"data version": func(m string) string {
 			return strings.Replace(m, `"dataVersion": 1`, `"dataVersion": 2`, 1)
 		},
-		"manifest version": func(m string) string { return strings.Replace(m, `"version": 1`, `"version": 2`, 1) },
+		"manifest version": func(m string) string { return strings.Replace(m, `"version": 2`, `"version": 3`, 1) },
 	}
 	for name, edit := range edits {
 		t.Run(name, func(t *testing.T) {
@@ -685,7 +685,7 @@ func TestStartupUnsupportedRunFailsFast(t *testing.T) {
 		"data version": func(m string) string {
 			return strings.Replace(m, `"dataVersion": 1`, `"dataVersion": 2`, 1)
 		},
-		"manifest version": func(m string) string { return strings.Replace(m, `"version": 1`, `"version": 2`, 1) },
+		"manifest version": func(m string) string { return strings.Replace(m, `"version": 2`, `"version": 3`, 1) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

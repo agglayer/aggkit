@@ -24,6 +24,9 @@ type UploadPlan struct {
 	ToUpload  []string
 	Reused    []string
 	Conflicts []string
+	// Parameters is what Upload would do with the parameters object (WithParameters), whose entry is
+	// Manifest.Parameters: ParametersNone when the upload has none or the run is AlreadyComplete.
+	Parameters ParametersAction
 	// CreatePermissionErr is why the store could not say whether the caller can create objects (nil when
 	// it answered). It is a warning, not a failure of the plan.
 	CreatePermissionErr error
@@ -38,14 +41,24 @@ type UploadPlan struct {
 // one of the first conflict, also when a later object cannot be read), and ErrNoCreatePermission when the
 // store says the caller cannot create objects. A store that cannot answer that question is not a failure:
 // see UploadPlan.CreatePermissionErr.
-// The plan is returned along with these errors (it is nil only when the files could not be hashed).
+// The plan is returned along with these errors (it is nil only when the files could not be hashed or the
+// parameters given are invalid).
 //
 // sources (optional) maps a relative path to the local file to hash for it, for files that Upload would
 // find in dir but are not there yet; every other file is read from dir.
+//
+// With WithParameters the plan covers the parameters object too: the existing one, if any, is read back
+// (it is small) to tell whether it holds the same content (UploadPlan.Parameters).
 func PlanUpload(
 	ctx context.Context, store ObjectStore, loc Location, dir string, files []string, sources map[string]string,
-	dataVersion int, info map[string]string,
+	dataVersion int, info map[string]string, opts ...UploadOption,
 ) (*UploadPlan, error) {
+	options := newUploadOptions(opts)
+	if options.parameters != nil {
+		if _, err := options.parameters.entry(); err != nil {
+			return nil, err
+		}
+	}
 	manifest, err := buildManifest(dir, files, sources, dataVersion, info)
 	if err != nil {
 		return nil, err
@@ -84,6 +97,12 @@ func PlanUpload(
 	}
 	if firstConflict != nil {
 		return plan, firstConflict
+	}
+	if options.parameters != nil {
+		manifest.Parameters, plan.Parameters, err = planParameters(ctx, store, loc, options.parameters)
+		if err != nil {
+			return plan, err
+		}
 	}
 
 	allowed, err := store.CanCreateObjects(ctx)

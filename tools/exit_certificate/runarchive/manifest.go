@@ -17,10 +17,16 @@ import (
 
 const (
 	// ManifestFile is the name of the manifest, both as an object (<prefix>/archive-manifest.json) and as
-	// the local copy kept next to the downloaded files. It is the only object stored uncompressed.
+	// the local copy kept next to the downloaded files. It is stored uncompressed, like ParametersFile.
 	ManifestFile = "archive-manifest.json"
-	// ManifestVersion is the version of the manifest format.
-	ManifestVersion = 1
+	// ManifestVersion is the version of the manifest format this code writes. Version 2 added the
+	// parameters of the run (Manifest.Parameters, ParametersFile).
+	ManifestVersion = 2
+	// MinManifestVersion is the oldest manifest version this code still reads: every version from it to
+	// ManifestVersion is accepted. A version 1 manifest simply has no parameters.
+	MinManifestVersion = 1
+	// manifestVersionParameters is the first manifest version that can describe the parameters of the run.
+	manifestVersionParameters = 2
 	// DataVersionLegacy is the data version of a manifest that does not record one: the format of the
 	// first archived runs, written before the field existed.
 	DataVersionLegacy = 1
@@ -34,10 +40,13 @@ const (
 
 var crc32cTable = crc32.MakeTable(crc32.Castagnoli)
 
-// ErrUnsupportedVersion is returned when an archived run has a manifest version this code does not know
-// (parsing it, so by ReadManifest, Download and Upload) or a data version outside the range its reader
-// supports (CheckDataVersion). The run is not corrupted: it was written by a newer tool, and reading it
-// needs a newer reader.
+// supportedManifestVersions is the range of manifest versions parseManifest accepts.
+var supportedManifestVersions = VersionRange{Min: MinManifestVersion, Max: ManifestVersion}
+
+// ErrUnsupportedVersion is returned when an archived run has a manifest version this code does not know,
+// that is, outside MinManifestVersion..ManifestVersion (parsing it, so by ReadManifest, Download and Upload),
+// or a data version outside the range its reader supports (CheckDataVersion). The run is not corrupted: it
+// was written by a newer tool, and reading it needs a newer reader.
 var ErrUnsupportedVersion = errors.New("unsupported archive version")
 
 // VersionRange is the inclusive range of data versions a reader of archived runs supports.
@@ -91,7 +100,8 @@ func (e FileEntry) sameSource(other FileEntry) bool {
 
 // Manifest lists the files of an archived run. It is uploaded last: a prefix without it is incomplete.
 type Manifest struct {
-	// Version is the version of the manifest format itself (ManifestVersion).
+	// Version is the version of the manifest format itself: ManifestVersion when written, anything from
+	// MinManifestVersion to it when read.
 	Version int `json:"version"`
 	// DataVersion is the version of the format of the archived files, as their readers see it: the
 	// certificate JSON, the lite syncer DB schema, step-wait-result.json, step-pending-l2-bridges.json and
@@ -102,8 +112,12 @@ type Manifest struct {
 	Compression string `json:"compression"`
 	// Info is free-form metadata about the run (tool version, mode, height, certificate hash...). It is
 	// not compared when deciding whether a prefix already holds the same run.
-	Info  map[string]string `json:"info,omitempty"`
-	Files []FileEntry       `json:"files"`
+	Info map[string]string `json:"info,omitempty"`
+	// Parameters describes the archived parameters of the run (ParametersFile), stored uncompressed next to
+	// the manifest. It is nil for a version 1 manifest and for a run archived without them, and it is not
+	// compared when deciding whether a prefix already holds the same run (the files are).
+	Parameters *ParametersEntry `json:"parameters,omitempty"`
+	Files      []FileEntry      `json:"files"`
 }
 
 // File returns the entry of the file at rel, if any.
@@ -137,10 +151,10 @@ func (m *Manifest) encode() ([]byte, error) {
 	return data, nil
 }
 
-// parseManifest decodes and validates a manifest: known version and compression, safe and unique relative
-// paths, and object names derived from them. A manifest of another version is an ErrUnsupportedVersion
-// (whatever else it holds: a newer format may add fields), and a missing data version is read as
-// DataVersionLegacy.
+// parseManifest decodes and validates a manifest: known version (MinManifestVersion to ManifestVersion) and
+// compression, safe and unique relative paths, object names derived from them and, from version 2, the
+// parameters entry. A manifest of another version is an ErrUnsupportedVersion (whatever else it holds: a
+// newer format may add fields), and a missing data version is read as DataVersionLegacy.
 func parseManifest(data []byte) (*Manifest, error) {
 	var head struct {
 		Version *int `json:"version"`
@@ -148,9 +162,9 @@ func parseManifest(data []byte) (*Manifest, error) {
 	if err := json.Unmarshal(data, &head); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", ManifestFile, err)
 	}
-	if head.Version != nil && *head.Version != ManifestVersion {
-		return nil, fmt.Errorf("%s: manifest version %d, this tool supports %d (use a newer version of the "+
-			"tool): %w", ManifestFile, *head.Version, ManifestVersion, ErrUnsupportedVersion)
+	if head.Version != nil && !supportedManifestVersions.Supports(*head.Version) {
+		return nil, fmt.Errorf("%s: manifest version %d, this tool supports %s (use a newer version of the "+
+			"tool): %w", ManifestFile, *head.Version, supportedManifestVersions, ErrUnsupportedVersion)
 	}
 	var m Manifest
 	dec := json.NewDecoder(bytes.NewReader(data))
@@ -158,8 +172,17 @@ func parseManifest(data []byte) (*Manifest, error) {
 	if err := dec.Decode(&m); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", ManifestFile, err)
 	}
-	if m.Version != ManifestVersion {
-		return nil, fmt.Errorf("%s: missing version (want %d)", ManifestFile, ManifestVersion)
+	if head.Version == nil {
+		return nil, fmt.Errorf("%s: missing version (want %s)", ManifestFile, supportedManifestVersions)
+	}
+	if m.Parameters != nil {
+		if m.Version < manifestVersionParameters {
+			return nil, fmt.Errorf("%s: a version %d manifest cannot have parameters (they need version %d)",
+				ManifestFile, m.Version, manifestVersionParameters)
+		}
+		if err := m.Parameters.validate(); err != nil {
+			return nil, fmt.Errorf("%s: %w", ManifestFile, err)
+		}
 	}
 	if m.DataVersion < 0 {
 		return nil, fmt.Errorf("%s: invalid dataVersion %d", ManifestFile, m.DataVersion)

@@ -190,7 +190,7 @@ func TestResolvePreviousRunVersions(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	newerData := func(m string) string { return strings.Replace(m, `"dataVersion": 1`, `"dataVersion": 2`, 1) }
-	newerManifest := func(m string) string { return strings.Replace(m, `"version": 1`, `"version": 2`, 1) }
+	newerManifest := func(m string) string { return strings.Replace(m, `"version": 2`, `"version": 3`, 1) }
 	legacy := func(m string) string { return strings.Replace(m, `  "dataVersion": 1,`+"\n", "", 1) }
 
 	for name, edit := range map[string]func(string) string{"data version": newerData, "manifest version": newerManifest} {
