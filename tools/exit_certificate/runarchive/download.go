@@ -19,11 +19,12 @@ import (
 var (
 	// ErrIncompleteRun is returned by Download when the prefix has no manifest: nothing was archived there,
 	// or the upload did not complete. A local location (FSStore) also gives it, together with
-	// ErrPartialManifest, for a manifest that cannot be parsed.
+	// ErrPartialManifest, for a manifest that is not whole JSON yet.
 	ErrIncompleteRun = errors.New("no complete run archived at this prefix")
 	// ErrPartialManifest is returned, wrapped with ErrIncompleteRun, when the manifest of a local location is
-	// there but cannot be parsed: a directory is not written atomically, so it is taken as a manifest still
-	// being written (the run is not archived yet), not as a damaged run.
+	// there but is not whole JSON (empty, or cut short): a directory is not written atomically, so it is taken
+	// as a manifest still being written (the run is not archived yet), not as a damaged run. A manifest that is
+	// whole JSON but not valid is not partial: it is a plain error.
 	ErrPartialManifest = errors.New("the archive manifest cannot be parsed (still being written?)")
 	// ErrIncompleteFiles is returned by Download when the run has a manifest but one of the selected files is
 	// missing or does not match it (size, CRC32C or SHA-256; then together with ErrChecksumMismatch). The
@@ -73,7 +74,7 @@ type DownloadResult struct {
 // ReadManifest reads and validates the manifest of the run archived at loc, with a single request and
 // without downloading anything else. It returns ErrIncompleteRun when loc has no manifest (nothing was
 // archived there, or the upload did not complete) and ErrUnsupportedVersion when the manifest has a version
-// this code does not know. In a local location a manifest that cannot be parsed is an ErrIncompleteRun too
+// this code does not know. In a local location a manifest that is not whole JSON yet is an ErrIncompleteRun too
 // (ErrPartialManifest). The data version is the caller's to check (CheckDataVersion).
 func ReadManifest(ctx context.Context, store ObjectStore, loc Location) (*Manifest, error) {
 	manifest, _, err := readRunManifest(ctx, store, loc)
@@ -84,8 +85,9 @@ func ReadManifest(ctx context.Context, store ObjectStore, loc Location) (*Manife
 }
 
 // readRunManifest is readManifest for a reader of the run: no manifest is an ErrIncompleteRun, and so is,
-// in a local location, a manifest that cannot be parsed (ErrPartialManifest). A manifest of an unsupported
-// version stays an ErrUnsupportedVersion in both: it was parsed far enough to know.
+// in a local location, a manifest that is not whole JSON (ErrPartialManifest: empty, or cut short). A
+// manifest that is whole JSON but not a valid manifest (an unknown field, a bad entry...) is a plain error
+// in both, so it is reported instead of waited for; one of an unsupported version is ErrUnsupportedVersion.
 func readRunManifest(ctx context.Context, store ObjectStore, loc Location) (*Manifest, []byte, error) {
 	manifest, raw, err := readManifest(ctx, store, loc)
 	var parseErr *manifestParseError
@@ -93,7 +95,7 @@ func readRunManifest(ctx context.Context, store ObjectStore, loc Location) (*Man
 	case errors.Is(err, ErrObjectNotExist):
 		return nil, nil, fmt.Errorf("%s has no %s (nothing archived there, or the upload did not complete): %w",
 			loc, ManifestFile, ErrIncompleteRun)
-	case loc.IsLocal() && errors.As(err, &parseErr) && !errors.Is(err, ErrUnsupportedVersion):
+	case loc.IsLocal() && errors.As(err, &parseErr) && parseErr.truncated:
 		return nil, nil, fmt.Errorf("%s: %w: %w: %w", loc, ErrIncompleteRun, ErrPartialManifest, err)
 	case err != nil:
 		return nil, nil, fmt.Errorf("%s: %w", loc, err)
@@ -312,7 +314,12 @@ func fetchVerified(ctx context.Context, store ObjectStore, name, tmp string, ent
 	sha := sha256.New()
 	// Never write more than the manifest's size (+1 to detect a longer file): a corrupt or tampered object
 	// cannot fill the disk before the checks below.
-	size, err := io.Copy(io.MultiWriter(f, sha), io.LimitReader(dec, entry.Size+1))
+	size, err := io.Copy(io.MultiWriter(&destWriter{w: f}, sha), io.LimitReader(dec, entry.Size+1))
+	var writeErr *destWriteError
+	if errors.As(err, &writeErr) {
+		// Our own disk (full, read-only...), not the archived object: never a checksum mismatch.
+		return fmt.Errorf("write %s: %w", tmp, writeErr.err)
+	}
 	if err != nil {
 		return fmt.Errorf("decompress %s: %w: %w", name, ErrChecksumMismatch, err)
 	}
@@ -337,3 +344,21 @@ func fetchVerified(ctx context.Context, store ObjectStore, name, tmp string, ent
 	}
 	return f.Close()
 }
+
+// destWriter writes to the local destination of a download and marks its errors (destWriteError), so a
+// failure of the local disk is told apart from a failure to read or decompress the archived object.
+type destWriter struct{ w io.Writer }
+
+func (d *destWriter) Write(p []byte) (int, error) {
+	n, err := d.w.Write(p)
+	if err != nil {
+		return n, &destWriteError{err: err}
+	}
+	return n, nil
+}
+
+// destWriteError is an error writing the local destination of a download.
+type destWriteError struct{ err error }
+
+func (e *destWriteError) Error() string { return e.err.Error() }
+func (e *destWriteError) Unwrap() error { return e.err }

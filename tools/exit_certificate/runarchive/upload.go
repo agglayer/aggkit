@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/crc32"
@@ -340,14 +341,26 @@ func readManifest(ctx context.Context, store ObjectStore, loc Location) (*Manife
 	}
 	m, err := parseManifest(raw)
 	if err != nil {
-		return nil, nil, &manifestParseError{err: err}
+		return nil, nil, &manifestParseError{err: err, truncated: isTruncatedJSON(raw, err)}
 	}
 	return m, raw, nil
 }
 
 // manifestParseError marks an error of readManifest that comes from the content of the manifest (it was
-// read, but it is not a valid manifest), as opposed to a failure to read it.
-type manifestParseError struct{ err error }
+// read, but it is not a valid manifest), as opposed to a failure to read it. truncated says the content is
+// not even whole JSON (isTruncatedJSON), which is what a manifest still being written looks like; a manifest
+// that is whole JSON but not valid (unknown field, bad entry, wrong compression...) is damaged, not partial.
+type manifestParseError struct {
+	err       error
+	truncated bool
+}
+
+// isTruncatedJSON reports whether err, the error of parsing raw as a manifest, says that raw is not a whole
+// JSON document: it is empty, or its syntax is broken or ends early.
+func isTruncatedJSON(raw []byte, err error) bool {
+	var syntaxErr *json.SyntaxError
+	return len(bytes.TrimSpace(raw)) == 0 || errors.As(err, &syntaxErr) || errors.Is(err, io.ErrUnexpectedEOF)
+}
 
 func (e *manifestParseError) Error() string { return e.err.Error() }
 func (e *manifestParseError) Unwrap() error { return e.err }

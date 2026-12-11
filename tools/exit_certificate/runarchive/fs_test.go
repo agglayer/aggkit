@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive"
@@ -503,4 +504,91 @@ func TestDownloadLocalRefusesLinksOutOfTheRoot(t *testing.T) {
 		_, err := runarchive.Download(ctx, fsStore(t, base), run, filepath.Join(t.TempDir(), "cache"), nil)
 		require.NoError(t, err)
 	})
+}
+
+// Only a manifest that is not whole JSON is taken as still being written. One that is whole JSON but is not
+// a valid manifest is damaged: it is an error to report, in a local archive as in a bucket, never "not
+// archived yet" (which would hide it for good).
+func TestLocalManifestWholeButInvalidIsAnError(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for name, edit := range map[string]func(string) string{
+		"unknown field": func(m string) string {
+			return strings.Replace(m, `"compression"`, `"addedByANewerTool": true, "compression"`, 1)
+		},
+		"missing version":   func(m string) string { return strings.Replace(m, `"version": 1,`, ``, 1) },
+		"wrong compression": func(m string) string { return strings.Replace(m, `"zstd"`, `"gzip"`, 1) },
+		"object name mismatch": func(m string) string {
+			return strings.Replace(m, `exit-certificate-signed.json.zst`, `other.json.zst`, 1)
+		},
+		"unsafe path": func(m string) string {
+			return strings.Replace(m, `"exit-certificate-signed.json"`, `"../exit-certificate-signed.json"`, 1)
+		},
+		"wrong type": func(m string) string { return strings.Replace(m, `"files": [`, `"files": 7, "x": [`, 1) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			loc, dir := localArchive(t)
+			manifestPath := filepath.Join(dir, runarchive.ManifestFile)
+			whole, err := os.ReadFile(manifestPath)
+			require.NoError(t, err)
+			edited := edit(string(whole))
+			require.NotEqual(t, string(whole), edited, "the edit must change the manifest")
+			require.NoError(t, os.WriteFile(manifestPath, []byte(edited), 0o600))
+
+			dest := filepath.Join(t.TempDir(), "cache")
+			_, err = runarchive.Download(ctx, fsStore(t, loc), loc, dest, nil)
+			require.Error(t, err)
+			require.NotErrorIs(t, err, runarchive.ErrIncompleteRun)
+			require.NotErrorIs(t, err, runarchive.ErrPartialManifest)
+			require.NoDirExists(t, dest)
+			_, err = runarchive.ReadManifest(ctx, fsStore(t, loc), loc)
+			require.Error(t, err)
+			require.NotErrorIs(t, err, runarchive.ErrIncompleteRun)
+			require.NotErrorIs(t, err, runarchive.ErrPartialManifest)
+		})
+	}
+
+	// What a copy in progress leaves: nothing, blanks, or JSON cut anywhere.
+	for name, partial := range map[string]string{
+		"empty": "", "blank": " \n", "cut in a string": `{"version": 1, "compre`, "cut after a value": `{"version": 1`,
+		"cut in the list": `{"version": 1, "compression": "zstd", "files": [{"path": "a.json"},`,
+	} {
+		loc, dir := localArchive(t)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, runarchive.ManifestFile), []byte(partial), 0o600))
+		_, err := runarchive.ReadManifest(ctx, fsStore(t, loc), loc)
+		require.ErrorIs(t, err, runarchive.ErrPartialManifest, name)
+		require.ErrorIs(t, err, runarchive.ErrIncompleteRun, name)
+	}
+}
+
+// A failure writing the local copy (a full disk) is an error of this host: it is neither a checksum mismatch
+// nor an incomplete run, so nobody waits for a copy that already ended.
+func TestDownloadDestinationWriteErrorIsNotAMismatch(t *testing.T) {
+	t.Parallel()
+	const full = "/dev/full" // every write fails with ENOSPC
+	if _, err := os.Stat(full); err != nil {
+		t.Skipf("%s not available: %v", full, err)
+	}
+	ctx := context.Background()
+	const tree = "step-g-l2bridgesyncerlite.sqlite"
+	loc, _ := localArchive(t)
+	manifest, err := runarchive.ReadManifest(ctx, fsStore(t, loc), loc)
+	require.NoError(t, err)
+	entry, ok := manifest.File(tree)
+	require.True(t, ok)
+
+	err = runarchive.FetchVerified(ctx, fsStore(t, loc), loc.ObjectName(entry.Object), full, entry)
+	require.ErrorIs(t, err, syscall.ENOSPC)
+	require.ErrorContains(t, err, "write "+full)
+	require.NotErrorIs(t, err, runarchive.ErrChecksumMismatch)
+	require.NotErrorIs(t, err, runarchive.ErrIncompleteFiles)
+
+	// The same object into a destination that can be written is fine, and a damaged object still is a mismatch.
+	dest := filepath.Join(t.TempDir(), tree+".partial")
+	require.NoError(t, runarchive.FetchVerified(ctx, fsStore(t, loc), loc.ObjectName(entry.Object), dest, entry))
+	bad := entry
+	bad.SHA256 = sha256Hex([]byte("other content"))
+	err = runarchive.FetchVerified(ctx, fsStore(t, loc), loc.ObjectName(entry.Object), dest, bad)
+	require.ErrorIs(t, err, runarchive.ErrChecksumMismatch)
 }
