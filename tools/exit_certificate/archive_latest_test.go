@@ -30,9 +30,9 @@ func archivePreviousRun(t *testing.T, objs *archivetest.Objects, height uint64) 
 	require.NoError(t, saveJSON(dir, fileStepWaitResult, &StepWaitResult{
 		CertificateHash: cert.CertificateID(), FinalStatus: agglayertypes.Settled,
 	}))
-	cfg := &Config{L2NetworkID: deltaTestNetworkID, Options: Options{
+	cfg := uploadTestConfig(Options{
 		OutputDir: dir, ArchiveURI: testArchiveURI, ArchiveCacheDir: t.TempDir(),
-	}}
+	})
 	require.NoError(t, runUpload(context.Background(), cfg, archivetest.Opener(t, objs)))
 	base, err := runarchive.ParseURI(testArchiveURI)
 	require.NoError(t, err)
@@ -63,9 +63,9 @@ func noAgglayer(t *testing.T) agglayerClientOpener {
 
 func deltaConfig(t *testing.T, previousRun string) *Config {
 	t.Helper()
-	return &Config{L2NetworkID: deltaTestNetworkID, Options: Options{
+	return uploadTestConfig(Options{
 		DeltaMode: true, PreviousRun: previousRun, OutputDir: t.TempDir(), ArchiveCacheDir: t.TempDir(),
-	}}
+	})
 }
 
 // editManifest rewrites the archived manifest of loc.
@@ -297,9 +297,9 @@ func TestRunUploadChecksTheWaitResult(t *testing.T) {
 		dir, _ := writePreviousRun(t, certFile, 3, nil)
 		var cert agglayertypes.Certificate
 		require.NoError(t, loadJSON(dir, fileSignedCertificate, &cert))
-		return &Config{L2NetworkID: deltaTestNetworkID, Options: Options{
+		return uploadTestConfig(Options{
 			OutputDir: dir, ArchiveURI: testArchiveURI, ArchiveCacheDir: t.TempDir(), DeltaMode: delta,
-		}}, &cert
+		}), &cert
 	}
 	upload := func(t *testing.T, cfg *Config) (*archivetest.Objects, error) {
 		t.Helper()

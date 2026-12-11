@@ -27,12 +27,16 @@ import (
 //     checkpointed copy made in the system temp dir, see checkpointedCopies), and no upload temp dir in the
 //     archive cache.
 //
+// The parameters of the run are part of the plan: the redacted TOML the real upload would archive is logged
+// whole (it is what would become public in the archive, so the operator can read it first), and its object
+// is checked like the others.
+//
 // It fails where the real upload would: runarchive.ErrRunExists, runarchive.ErrObjectConflict, and
 // runarchive.ErrNoCreatePermission when the store says these credentials cannot create objects. When it
 // cannot work out what the real upload would hash, it fails with ErrDryRunInconclusive.
 func dryRunUpload(
 	ctx context.Context, cfg *Config, open archiveOpener, loc runarchive.Location, mode string,
-	wait *StepWaitResult, header *certificateHeader,
+	wait *StepWaitResult, header *certificateHeader, params *runarchive.Parameters,
 ) error {
 	dir := cfg.Options.OutputDir
 	log.Infof("DRY RUN: planning the upload of %s into %s, nothing will be written", dir, loc)
@@ -64,7 +68,9 @@ func dryRunUpload(
 		}
 	}()
 
-	plan, err := runarchive.PlanUpload(ctx, store, loc, dir, files, sources, ArchiveDataVersion, info)
+	log.Info(dryRunParametersReport(loc, params))
+	plan, err := runarchive.PlanUpload(ctx, store, loc, dir, files, sources, ArchiveDataVersion, info,
+		runarchive.WithParameters(params))
 	if plan != nil {
 		logUploadPlan(dir, loc, plan)
 	}
@@ -74,13 +80,25 @@ func dryRunUpload(
 	if plan.AlreadyComplete {
 		log.Infof("DRY RUN: %s already holds this run (same files): the real upload would upload nothing", loc)
 	} else {
+		created := len(plan.ToUpload)
+		if plan.Parameters == runarchive.ParametersToUpload {
+			created++
+		}
 		log.Infof("DRY RUN: the real upload would create %d objects and %s in %s (%d already archived)",
-			len(plan.ToUpload), runarchive.ManifestFile, loc, len(plan.Reused))
+			created, runarchive.ManifestFile, loc, len(plan.Reused))
 	}
 	log.Infof("DRY RUN: nothing was written to %s, and %s is untouched (no %s, no %s/ copy)",
 		loc, dir, runarchive.ManifestFile, dirMetaFiles)
 	log.Info("STEP UPLOAD dry run complete")
 	return nil
+}
+
+// dryRunParametersReport is what the dry run prints about the parameters of the run: where the real upload
+// would archive them, the file they come from, and the redacted TOML itself, whole.
+func dryRunParametersReport(loc runarchive.Location, params *runarchive.Parameters) string {
+	return fmt.Sprintf("DRY RUN: parameters the real upload would archive as %s (redacted, %d bytes, from the %s "+
+		"file with sha256 %s):\n%s", loc.ObjectName(runarchive.ParametersFile), len(params.Data),
+		params.SourceFormat, params.SourceSHA256, params.Data)
 }
 
 // dryRunUploadFiles lists the files the real upload would archive, without copying the meta files. It
@@ -262,6 +280,18 @@ func logUploadPlan(dir string, loc runarchive.Location, plan *runarchive.UploadP
 		log.Infof("  file:     %s (%d bytes, sha256 %s): %s", f.Path, f.Size, f.SHA256, status(f.Path))
 	}
 	log.Infof("  total:    %d files, %d bytes before compression", len(m.Files), total)
+	switch p := m.Parameters; {
+	case p != nil && plan.AlreadyComplete:
+		log.Infof("  params:   %s (%d bytes, sha256 %s): already archived with the run, not uploaded again",
+			p.Path, p.Size, p.SHA256)
+	case p != nil:
+		log.Infof("  params:   %s (%d bytes uncompressed, sha256 %s, source %s sha256 %s): %s",
+			p.Path, p.Size, p.SHA256, p.SourceFormat, p.SourceSHA256, plan.Parameters)
+	case plan.AlreadyComplete:
+		log.Infof("  params:   none: the run was archived without them (manifest version %d) and stays so", m.Version)
+	default: // the plan stopped before looking at the parameters object
+		log.Infof("  params:   %s: not checked", runarchive.ParametersFile)
+	}
 	if plan.CreatePermissionErr != nil {
 		log.Warnf("⚠️  DRY RUN: the permission to create objects in %s could not be checked (%v): the real upload "+
 			"may still be refused", loc, plan.CreatePermissionErr)

@@ -91,10 +91,10 @@ func TestUploadArchivesMetaFiles(t *testing.T) {
 
 	objs := &archivetest.Objects{}
 	open := archivetest.Opener(t, objs)
-	upCfg := &Config{L2NetworkID: deltaTestNetworkID, Options: Options{
+	upCfg := uploadTestConfig(Options{
 		OutputDir: dir, ArchiveURI: testArchiveURI, ArchiveCacheDir: t.TempDir(),
 		ArchiveMetaFiles: []string{notes, kit},
-	}}
+	})
 	require.NoError(t, runUpload(context.Background(), upCfg, open))
 	require.FileExists(t, filepath.Join(dir, dirMetaFiles, "notes.md"), "copied, uncompressed, by the upload")
 

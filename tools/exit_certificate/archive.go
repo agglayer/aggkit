@@ -263,7 +263,8 @@ func previousRunRequiredFiles(m *runarchive.Manifest) []string {
 
 // runUpload is the `--step upload` entry point: it archives options.outputDir under
 // <options.archiveURI>/<networkID>/<height>, the run of the certificate's height (zero-padded, see
-// runarchive.Location.Run), every file compressed with zstd.
+// runarchive.Location.Run), every file compressed with zstd, plus the parameters of the run (archiveParameters:
+// the effective config, redacted, as an uncompressed TOML object with its own entry in the manifest).
 // Only a settled run is archived (it is what a later delta or the claimer needs), and the claimer's own L1
 // Info Tree databases are left out. Run every other step on this output dir (pending_claims included)
 // before: the archive is write-once and the prefix is fixed by the certificate height, so files added
@@ -309,8 +310,13 @@ func runUpload(ctx context.Context, cfg *Config, open archiveOpener) error {
 		return err
 	}
 	loc := base.Run(header.NetworkID, header.Height)
+	// Built before anything is written: a config that cannot be archived fails here.
+	params, err := archiveParameters(cfg)
+	if err != nil {
+		return fmt.Errorf("step %s: build the parameters to archive: %w", stepUpload, err)
+	}
 	if cfg.Options.DryRun {
-		return dryRunUpload(ctx, cfg, open, loc, mode, &wait, header)
+		return dryRunUpload(ctx, cfg, open, loc, mode, &wait, header, params)
 	}
 
 	// The meta files join the run here, right before it is archived. Once uploaded (local manifest copy
@@ -351,10 +357,12 @@ func runUpload(ctx context.Context, cfg *Config, open archiveOpener) error {
 	}
 	defer cleanupTmp()
 	log.Infof("Archiving %s (%d files, certificate height %d) into %s", dir, len(files), header.Height, loc)
-	res, err := runarchive.Upload(ctx, store, loc, dir, files, ArchiveDataVersion, info, tmpDir)
+	res, err := runarchive.Upload(ctx, store, loc, dir, files, ArchiveDataVersion, info, tmpDir,
+		runarchive.WithParameters(params))
 	if err != nil {
 		return fmt.Errorf("step %s: %w", stepUpload, err)
 	}
+	logArchivedParameters(loc, res)
 	// Local copy of what was archived (never archived itself): it marks the output dir as uploaded.
 	if err := saveJSON(dir, runarchive.ManifestFile, res.Manifest); err != nil {
 		return err
@@ -363,6 +371,24 @@ func runUpload(ctx context.Context, cfg *Config, open archiveOpener) error {
 		loc, res.ManifestSHA256)
 	log.Info("STEP UPLOAD complete")
 	return nil
+}
+
+// logArchivedParameters reports what the upload did with the parameters of the run. A run that was already
+// archived keeps what it has: the parameters it was archived with, or none (a version 1 manifest).
+func logArchivedParameters(loc runarchive.Location, res *runarchive.UploadResult) {
+	entry := res.Manifest.Parameters
+	switch {
+	case entry == nil:
+		log.Infof("Parameters: %s was archived without them (manifest version %d); the archive is write-once, "+
+			"so they are not added", loc, res.Manifest.Version)
+	case res.AlreadyComplete:
+		log.Infof("Parameters: %s already has %s (sha256 %s, from a %s file with sha256 %s); not uploaded again",
+			loc, entry.Path, entry.SHA256, entry.SourceFormat, entry.SourceSHA256)
+	default:
+		log.Infof("Parameters: %s (redacted, %d bytes, sha256 %s; from a %s file with sha256 %s): %s",
+			loc.ObjectName(entry.Path), entry.Size, entry.SHA256, entry.SourceFormat, entry.SourceSHA256,
+			res.Parameters)
+	}
 }
 
 // uploadManifestInfo builds the info of the archive manifest of the run in options.outputDir.
@@ -379,6 +405,11 @@ func uploadManifestInfo(
 		"prevLocalExitRoot":          header.PrevLocalExitRoot.Hex(),
 		manifestInfoNewLocalExitRoot: header.NewLocalExitRoot.Hex(),
 		"createdAt":                  time.Now().UTC().Format(time.RFC3339),
+	}
+	// CLI-only flags are not in the archived parameters. --dry-run never uploads, so only --permissive is
+	// recorded.
+	if cfg.Options.Permissive {
+		info[manifestInfoPermissive] = "true"
 	}
 	if cfg.Options.DeltaMode {
 		var manifest DeltaManifest
