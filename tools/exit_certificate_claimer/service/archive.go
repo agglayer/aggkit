@@ -88,10 +88,18 @@ func fetchRunSource(ctx context.Context, cfg *Config, logger *log.Logger, open a
 	case errors.Is(err, runarchive.ErrUnsupportedVersion):
 		return fmt.Errorf("runSource %s was archived by a newer exit_certificate than this claimer supports "+
 			"(upgrade the claimer, or serve an older run): %w", ref.Location, err)
-	case errors.Is(err, runarchive.ErrIncompleteFiles):
+	case errors.Is(err, runarchive.ErrIncompleteFiles) && ref.Location.IsLocal():
 		return fmt.Errorf("runSource %s is incomplete: it has a manifest, but a file of the run is missing or does "+
 			"not match it (if the run is still being copied there, start the claimer again once it is done): %w",
 			ref.Location, err)
+	case errors.Is(err, runarchive.ErrIncompleteFiles):
+		// A bucket is write-once and its manifest is uploaded last: this is not a copy in progress.
+		return fmt.Errorf("runSource %s is damaged: it has a manifest, but an object of the run is missing or does "+
+			"not match it (the archived run is corrupt, or the download was): %w", ref.Location, err)
+	case errors.Is(err, runarchive.ErrPartialManifest):
+		// Before the layout hint below: the location is right, its manifest is not whole yet.
+		return fmt.Errorf("runSource %s has a manifest that cannot be parsed yet: it is empty or cut short, as "+
+			"while it is being written (start the claimer again once the run is copied): %w", ref.Location, err)
 	case errors.Is(err, runarchive.ErrIncompleteRun) && !ref.InLayout:
 		return fmt.Errorf("download runSource (a run is <archive base>/<networkID>/<height, 10 digits>; "+
 			"to give the archive base, set runSourceHeight too): %w", err)

@@ -250,7 +250,11 @@ func (f *follower) tryRun(ctx context.Context, loc runarchive.Location, height u
 		// A local archive whose manifest is still being written: not archived yet, but worth a log line.
 		return FollowResultNoNewRun, err
 	case errors.Is(err, runarchive.ErrIncompleteRun):
-		// Not archived yet, or an upload that did not complete (its manifest is uploaded last).
+		// Not archived yet, or an upload that did not complete (its manifest is uploaded last)...
+		if err := f.checkArchivePresent(ctx, store, height); err != nil {
+			// ...unless the local archive itself is gone: then nothing would ever look archived.
+			return FollowResultLookupFailed, err
+		}
 		return FollowResultNoNewRun, nil
 	case errors.Is(err, runarchive.ErrUnsupportedVersion):
 		return FollowResultUnsupportedVersion, err
@@ -294,6 +298,28 @@ func (f *follower) tryRun(ctx context.Context, loc runarchive.Location, height u
 		height, loc, next.info.CertificateHash)
 	f.cleanup(old, next)
 	return FollowResultSwitched, nil
+}
+
+// checkArchivePresent tells "the next run is not archived yet" from "the local archive is not there": a
+// directory that was a mount (Cloud Storage FUSE) and lost it is empty, so every run would look not archived
+// for ever while the claimer reports no_new_run. The run being served (the one before height) came from the
+// archive, so its manifest must still be there; when it is not, the archive is taken as unavailable. A
+// bucket needs no such check: it does not go away silently.
+func (f *follower) checkArchivePresent(ctx context.Context, store runarchive.ObjectStore, height uint64) error {
+	if !f.base.IsLocal() || height == 0 {
+		return nil
+	}
+	served := f.base.Run(f.networkID, height-1)
+	_, err := store.Attrs(ctx, served.ObjectName(runarchive.ManifestFile))
+	switch {
+	case errors.Is(err, runarchive.ErrObjectNotExist):
+		return fmt.Errorf("the local archive %s no longer has the run being served (%s has no %s): is it still "+
+			"mounted? Not looking for new runs until it is back: %w", f.base, served, runarchive.ManifestFile, err)
+	case err != nil:
+		return fmt.Errorf("the local archive %s cannot be read (checking the run being served, %s): %w",
+			f.base, served, err)
+	}
+	return nil
 }
 
 // followDownloadResult is the result of a check whose download of the run at loc failed with err.

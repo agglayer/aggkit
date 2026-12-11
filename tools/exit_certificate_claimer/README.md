@@ -302,12 +302,15 @@ being copied, with files missing or truncated. So, for a run read from a local d
 
 | What the claimer finds | At startup | In follow mode (`follow.last_check_result`) |
 | ---------------------- | ---------- | -------------------------------------------- |
-| No `archive-manifest.json`, or one that cannot be parsed (still being written) | error: nothing archived there | `no_new_run`: keeps serving, checks again at the next interval |
+| No `archive-manifest.json`, or one that is not whole JSON yet (empty or cut short: still being written) | error: nothing archived there, or the manifest cannot be parsed yet | `no_new_run`: keeps serving, checks again at the next interval |
+| A manifest that is whole JSON but not a valid manifest (unknown field, bad entry, ...) | error | `lookup_failed`: a damaged manifest is reported, not waited for |
+| No manifest for the next height **and** the run being served is no longer in the directory (a lost mount leaves an empty directory) | — | `lookup_failed`, with a warning asking whether the archive is still mounted, until it is back |
 | A manifest, but a file it serves is missing, or its size, CRC32C or SHA-256 (after decompression) does not match | error naming the file | `incomplete`: keeps serving the current run, logs a warning naming the file, tries again at the next interval |
 | A manifest and every file matching it | serves the run | `switched` |
 
 An incomplete run is never served, and it is not treated as corrupt: once the copy ends, the next check picks
-it up (files already verified in the cache are kept). The object CRC32C is computed while the file is read
+it up (files already verified in the cache are kept). A failure writing the local copy (for example a
+full `runDataDir`) is reported as such (`download_failed`), not as an incomplete run. The object CRC32C is computed while the file is read
 for decompression, so there is no second pass over it.
 
 **Mounting the bucket with gcsfuse.** Mount it read-only, and only the archive prefix:
