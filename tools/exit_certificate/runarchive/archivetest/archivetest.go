@@ -22,6 +22,10 @@ type Objects struct {
 	Data     map[string][]byte
 	Metadata map[string]map[string]string
 	Creates  []string
+	// DenyCreate and CanCreateErr set the answer of CanCreateObjects: no permission, or the error of a store
+	// that cannot say. By default the caller is allowed to create objects.
+	DenyCreate   bool
+	CanCreateErr error
 }
 
 // Get returns the content of an object.
@@ -91,6 +95,11 @@ func NewStore(t *testing.T, objs *Objects) *mocks.ObjectStore {
 			objs.Creates = append(objs.Creates, name)
 			return nil
 		}).Maybe()
+	store.EXPECT().CanCreateObjects(mock.Anything).RunAndReturn(func(context.Context) (bool, error) {
+		objs.mu.Lock()
+		defer objs.mu.Unlock()
+		return !objs.DenyCreate, objs.CanCreateErr
+	}).Maybe()
 	return store
 }
 

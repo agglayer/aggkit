@@ -139,6 +139,15 @@ type Options struct {
 	// the archive of that run (gs://<bucket>/<prefix>, uploaded by --step upload): the files a delta needs
 	// are then downloaded into ArchiveCacheDir and verified against the archive manifest.
 	PreviousRun string `json:"previousRun"`
+	// DryRun is set by the --dry-run CLI flag (never read from the config file): the steps make no remote
+	// write. Step UPLOAD plans the upload without creating any object nor touching the output dir, and Step
+	// SUBMIT fails with ErrDryRun instead of sending the certificate. Reads still happen.
+	DryRun bool `json:"-"`
+	// Permissive is set by the --permissive CLI flag (never read from the config file): the explicit opt-in
+	// to go ahead past a safety check that is knowingly skipped. For now it only affects the delta Step F:
+	// with UseAgglayerAdminToStepFCheck=false the agglayer balance check is skipped instead of failing. It
+	// never disables a check that is enabled.
+	Permissive bool `json:"-"`
 	// PreviousRunArchive / PreviousRunArchiveManifestSHA256 are set at run time when PreviousRun was an
 	// archive URI: the URI and the SHA-256 of its manifest (recorded in the delta manifest).
 	PreviousRunArchive               string `json:"-"`

@@ -81,6 +81,62 @@ func (_c *ObjectStore_Attrs_Call) RunAndReturn(run func(context.Context, string)
 	return _c
 }
 
+// CanCreateObjects provides a mock function with given fields: ctx
+func (_m *ObjectStore) CanCreateObjects(ctx context.Context) (bool, error) {
+	ret := _m.Called(ctx)
+
+	if len(ret) == 0 {
+		panic("no return value specified for CanCreateObjects")
+	}
+
+	var r0 bool
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context) (bool, error)); ok {
+		return rf(ctx)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context) bool); ok {
+		r0 = rf(ctx)
+	} else {
+		r0 = ret.Get(0).(bool)
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context) error); ok {
+		r1 = rf(ctx)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// ObjectStore_CanCreateObjects_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'CanCreateObjects'
+type ObjectStore_CanCreateObjects_Call struct {
+	*mock.Call
+}
+
+// CanCreateObjects is a helper method to define mock.On call
+//   - ctx context.Context
+func (_e *ObjectStore_Expecter) CanCreateObjects(ctx interface{}) *ObjectStore_CanCreateObjects_Call {
+	return &ObjectStore_CanCreateObjects_Call{Call: _e.mock.On("CanCreateObjects", ctx)}
+}
+
+func (_c *ObjectStore_CanCreateObjects_Call) Run(run func(ctx context.Context)) *ObjectStore_CanCreateObjects_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context))
+	})
+	return _c
+}
+
+func (_c *ObjectStore_CanCreateObjects_Call) Return(_a0 bool, _a1 error) *ObjectStore_CanCreateObjects_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *ObjectStore_CanCreateObjects_Call) RunAndReturn(run func(context.Context) (bool, error)) *ObjectStore_CanCreateObjects_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // Create provides a mock function with given fields: ctx, name, r, crc32c, metadata
 func (_m *ObjectStore) Create(ctx context.Context, name string, r io.Reader, crc32c uint32, metadata map[string]string) error {
 	ret := _m.Called(ctx, name, r, crc32c, metadata)
