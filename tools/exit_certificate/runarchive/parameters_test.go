@@ -30,7 +30,7 @@ func uploadWith(
 	files, err := runarchive.CollectFiles(dir, nil)
 	require.NoError(t, err)
 	return runarchive.Upload(context.Background(), newStore(t, objs), testLoc, dir, files, 1, nil, t.TempDir(),
-		runarchive.WithParameters(p))
+		p)
 }
 
 // TestUploadParameters: the parameters are stored as they are (uncompressed) right before the manifest,
@@ -108,19 +108,49 @@ func keys(m map[string]any) []string {
 	return out
 }
 
-// TestUploadWithoutParameters: an upload that is given no parameters writes a version 2 manifest without
-// the entry, and there is nothing to read.
-func TestUploadWithoutParameters(t *testing.T) {
-	objs := &objects{}
-	res, err := uploadWith(t, objs, runDir(t), nil)
+// TestUploadRequiresParameters: a run is never archived without its parameters. Nothing is hashed, read
+// or created without them, and a version 2 manifest without the entry is not a valid manifest.
+func TestUploadRequiresParameters(t *testing.T) {
+	dir := runDir(t)
+	files, err := runarchive.CollectFiles(dir, nil)
 	require.NoError(t, err)
-	require.Nil(t, res.Manifest.Parameters)
-	require.Equal(t, runarchive.ParametersNone, res.Parameters)
-	require.NotContains(t, objs.Data, testLoc.ObjectName(runarchive.ParametersFile))
-	require.NotContains(t, string(objs.Data[testLoc.ObjectName(runarchive.ManifestFile)]), "parameters")
+	store := mocks.NewObjectStore(t) // no call expected
+	_, err = runarchive.Upload(context.Background(), store, testLoc, dir, files, 1, nil, t.TempDir(), nil)
+	require.ErrorIs(t, err, runarchive.ErrParametersRequired)
+	plan, err := runarchive.PlanUpload(context.Background(), store, testLoc, dir, files, nil, 1, nil, nil)
+	require.ErrorIs(t, err, runarchive.ErrParametersRequired)
+	require.Nil(t, plan)
 
-	_, err = runarchive.ReadParameters(context.Background(), mocks.NewObjectStore(t), testLoc, res.Manifest)
+	// ReadParameters on a version 1 run: there are none.
+	_, err = runarchive.ReadParameters(context.Background(), store, testLoc, &runarchive.Manifest{Version: 1})
 	require.ErrorIs(t, err, runarchive.ErrNoParameters)
+}
+
+// TestParametersFileIsNotARunFile: the local copy of the parameters in a run directory is never collected
+// as a file of the run, nor accepted as one in a manifest or in an upload.
+func TestParametersFileIsNotARunFile(t *testing.T) {
+	dir := runDir(t)
+	writeFile(t, dir, runarchive.ParametersFile, testParametersTOML)
+	writeFile(t, dir, "metafiles/"+runarchive.ParametersFile, "a meta file may have that name")
+	require.True(t, runarchive.IsTransientFile(runarchive.ParametersFile))
+	require.False(t, runarchive.IsTransientFile("metafiles/"+runarchive.ParametersFile))
+	files, err := runarchive.CollectFiles(dir, nil)
+	require.NoError(t, err)
+	require.NotContains(t, files, runarchive.ParametersFile)
+	require.Contains(t, files, "metafiles/"+runarchive.ParametersFile)
+
+	_, err = runarchive.Upload(context.Background(), mocks.NewObjectStore(t), testLoc, dir,
+		[]string{runarchive.ParametersFile}, 1, nil, t.TempDir(), testParameters())
+	require.ErrorContains(t, err, "invalid file path")
+
+	// A download into a directory that has the local copy is not a cache dir mismatch.
+	objs := &objects{}
+	_, err = uploadWith(t, objs, dir, testParameters())
+	require.NoError(t, err)
+	dest := t.TempDir()
+	writeFile(t, dest, runarchive.ParametersFile, testParametersTOML)
+	_, err = runarchive.Download(context.Background(), newStore(t, objs), testLoc, dest, nil)
+	require.NoError(t, err)
 }
 
 // TestUploadRejectsInvalidParameters: nothing is uploaded, nor planned, with parameters that cannot be
@@ -141,10 +171,10 @@ func TestUploadRejectsInvalidParameters(t *testing.T) {
 			edit(p)
 			store := mocks.NewObjectStore(t) // no call expected
 			_, err := runarchive.Upload(context.Background(), store, testLoc, dir, files, 1, nil, t.TempDir(),
-				runarchive.WithParameters(p))
+				p)
 			require.ErrorContains(t, err, "parameters")
 			_, err = runarchive.PlanUpload(context.Background(), store, testLoc, dir, files, nil, 1, nil,
-				runarchive.WithParameters(p))
+				p)
 			require.ErrorContains(t, err, "parameters")
 		})
 	}
@@ -176,7 +206,7 @@ func TestUploadParametersResume(t *testing.T) {
 	t.Run("same parameters", func(t *testing.T) {
 		objs := partialUpload(t, dir)
 		plan, err := runarchive.PlanUpload(ctx, newStore(t, objs), testLoc, dir, files, nil, 1, nil,
-			runarchive.WithParameters(testParameters()))
+			testParameters())
 		require.NoError(t, err)
 		require.Equal(t, runarchive.ParametersReused, plan.Parameters)
 		require.Empty(t, objs.Creates)
@@ -194,7 +224,7 @@ func TestUploadParametersResume(t *testing.T) {
 			Data: []byte("# other\n"), SourceFormat: runarchive.ParametersSourceTOML, SourceSHA256: strings.Repeat("cd", 32),
 		}
 		plan, err := runarchive.PlanUpload(ctx, newStore(t, objs), testLoc, dir, files, nil, 1, nil,
-			runarchive.WithParameters(other))
+			other)
 		require.NoError(t, err)
 		require.Equal(t, runarchive.ParametersKept, plan.Parameters)
 
@@ -219,7 +249,7 @@ func TestUploadParametersResume(t *testing.T) {
 		objs := partialUpload(t, dir)
 		objs.Metadata[name] = nil
 		_, err := runarchive.PlanUpload(ctx, newStore(t, objs), testLoc, dir, files, nil, 1, nil,
-			runarchive.WithParameters(testParameters()))
+			testParameters())
 		require.ErrorIs(t, err, runarchive.ErrObjectConflict)
 		_, err = uploadWith(t, objs, dir, testParameters())
 		require.ErrorIs(t, err, runarchive.ErrObjectConflict)
@@ -263,7 +293,7 @@ func TestUploadOverExistingRunKeepsItsParameters(t *testing.T) {
 		v1 := asVersion1(t, objs)
 
 		plan, err := runarchive.PlanUpload(ctx, newStore(t, objs), testLoc, dir, files, nil, 1, nil,
-			runarchive.WithParameters(testParameters()))
+			testParameters())
 		require.NoError(t, err)
 		require.True(t, plan.AlreadyComplete)
 		require.Equal(t, runarchive.ParametersNone, plan.Parameters)
@@ -351,7 +381,16 @@ func TestManifestVersions(t *testing.T) {
 		require.Contains(t, m, old)
 		return strings.Replace(m, old, replacement, 1)
 	}
+	withoutEntry := func(m string) string {
+		var fields map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal([]byte(m), &fields))
+		delete(fields, "parameters")
+		out, err := json.Marshal(fields)
+		require.NoError(t, err)
+		return string(out)
+	}
 	for name, tc := range map[string]struct{ manifest, want string }{
+		"version 2 without parameters": {withoutEntry(v2), "must have the parameters"},
 		"parameters in a version 1 manifest": {
 			entry(v2, `"version": 2`, `"version": 1`), "cannot have parameters",
 		},
@@ -387,7 +426,7 @@ func TestPlanUploadParameters(t *testing.T) {
 
 	// readOnlyStore has no expectation for Create.
 	plan, err := runarchive.PlanUpload(context.Background(), readOnlyStore(t, true, nil), testLoc, dir, files, nil, 1,
-		nil, runarchive.WithParameters(testParameters()))
+		nil, testParameters())
 	require.NoError(t, err)
 	require.Equal(t, runarchive.ParametersToUpload, plan.Parameters)
 	require.Equal(t, runarchive.ManifestVersion, plan.Manifest.Version)
@@ -402,10 +441,4 @@ func TestPlanUploadParameters(t *testing.T) {
 	res, err := uploadWith(t, objs, dir, testParameters())
 	require.NoError(t, err)
 	require.Equal(t, plan.Manifest.Parameters, res.Manifest.Parameters)
-
-	// Without parameters there is nothing to plan for them.
-	plan, err = runarchive.PlanUpload(context.Background(), readOnlyStore(t, true, nil), testLoc, dir, files, nil, 1, nil)
-	require.NoError(t, err)
-	require.Equal(t, runarchive.ParametersNone, plan.Parameters)
-	require.Nil(t, plan.Manifest.Parameters)
 }

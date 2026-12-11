@@ -16,20 +16,22 @@ import (
 
 // dryRunUpload is `--dry-run --step upload`, called by runUpload once the run passed the pre-upload checks
 // (settled, certificate tied to the settlement, location from the certificate height). It works out what the
-// real upload would do and reports it, writing nothing:
+// real upload would do and reports it, writing nothing but a copy of the redacted parameters:
 //
 //   - the archive is only read (the manifest of the location, the attributes of every object of the run and
 //     the permission to create objects): ObjectStore.Create is never called;
-//   - the output dir is left byte-for-byte as it was: no archive-manifest.json (its local copy marks the dir
-//     as already uploaded), no copy of options.archiveMetaFiles into metafiles/ (planMetaFiles goes through
-//     what copyMetaFiles would do, and they are hashed from their source paths, under the path they would
-//     get), no WAL checkpoint of the SQLite databases (a database with a non-empty WAL is hashed from a
-//     checkpointed copy made in the system temp dir, see checkpointedCopies), and no upload temp dir in the
-//     archive cache.
+//   - the output dir is left as it was but for one file, exit-certificate-parameters.toml (the redacted
+//     parameters the real upload would archive, written by runUpload so they can be inspected; it is not a
+//     file of the run). Everything else is byte-for-byte untouched: no archive-manifest.json (its local
+//     copy marks the dir as already uploaded), no copy of options.archiveMetaFiles into metafiles/
+//     (planMetaFiles goes through what copyMetaFiles would do, and they are hashed from their source paths,
+//     under the path they would get), no WAL checkpoint of the SQLite databases (a database with a
+//     non-empty WAL is hashed from a checkpointed copy made in the system temp dir, see
+//     checkpointedCopies), and no upload temp dir in the archive cache.
 //
 // The parameters of the run are part of the plan: the redacted TOML the real upload would archive is logged
-// whole (it is what would become public in the archive, so the operator can read it first), and its object
-// is checked like the others.
+// whole and left in the output dir (it is what would become public in the archive, so the operator can read
+// it first), and its object is checked like the others.
 //
 // It fails where the real upload would: runarchive.ErrRunExists, runarchive.ErrObjectConflict, and
 // runarchive.ErrNoCreatePermission when the store says these credentials cannot create objects. When it
@@ -69,8 +71,7 @@ func dryRunUpload(
 	}()
 
 	log.Info(dryRunParametersReport(loc, params))
-	plan, err := runarchive.PlanUpload(ctx, store, loc, dir, files, sources, ArchiveDataVersion, info,
-		runarchive.WithParameters(params))
+	plan, err := runarchive.PlanUpload(ctx, store, loc, dir, files, sources, ArchiveDataVersion, info, params)
 	if plan != nil {
 		logUploadPlan(dir, loc, plan)
 	}
@@ -87,8 +88,8 @@ func dryRunUpload(
 		log.Infof("DRY RUN: the real upload would create %d objects and %s in %s (%d already archived)",
 			created, runarchive.ManifestFile, loc, len(plan.Reused))
 	}
-	log.Infof("DRY RUN: nothing was written to %s, and %s is untouched (no %s, no %s/ copy)",
-		loc, dir, runarchive.ManifestFile, dirMetaFiles)
+	log.Infof("DRY RUN: nothing was written to %s, and %s is untouched (no %s, no %s/ copy) but for %s",
+		loc, dir, runarchive.ManifestFile, dirMetaFiles, runarchive.ParametersFile)
 	log.Info("STEP UPLOAD dry run complete")
 	return nil
 }

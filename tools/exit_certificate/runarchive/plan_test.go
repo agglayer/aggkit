@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive"
+	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive/archivetest"
 	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive/mocks"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -31,7 +32,7 @@ func TestPlanUploadNeverCreates(t *testing.T) {
 	require.NoError(t, err)
 
 	plan, err := runarchive.PlanUpload(context.Background(), readOnlyStore(t, true, nil), testLoc, dir, files, nil, 1,
-		map[string]string{"mode": "full"})
+		map[string]string{"mode": "full"}, archivetest.Parameters())
 	require.NoError(t, err)
 	require.False(t, plan.AlreadyComplete)
 	require.Equal(t, files, plan.ToUpload)
@@ -58,12 +59,12 @@ func TestPlanUploadMatchesUpload(t *testing.T) {
 	require.NoError(t, err)
 	objs := &objects{}
 
-	plan, err := runarchive.PlanUpload(context.Background(), newStore(t, objs), testLoc, dir, files, nil, 1, nil)
+	plan, err := runarchive.PlanUpload(context.Background(), newStore(t, objs), testLoc, dir, files, nil, 1, nil, archivetest.Parameters())
 	require.NoError(t, err)
 	require.Empty(t, objs.Creates)
 	require.Empty(t, objs.Data)
 
-	res, err := runarchive.Upload(context.Background(), newStore(t, objs), testLoc, dir, files, 1, nil, t.TempDir())
+	res, err := runarchive.Upload(context.Background(), newStore(t, objs), testLoc, dir, files, 1, nil, t.TempDir(), archivetest.Parameters())
 	require.NoError(t, err)
 	require.Len(t, res.Manifest.Files, len(plan.Manifest.Files))
 	for i, f := range res.Manifest.Files {
@@ -75,14 +76,14 @@ func TestPlanUploadMatchesUpload(t *testing.T) {
 	}
 	creates := len(objs.Creates)
 
-	plan, err = runarchive.PlanUpload(context.Background(), newStore(t, objs), testLoc, dir, files, nil, 1, nil)
+	plan, err = runarchive.PlanUpload(context.Background(), newStore(t, objs), testLoc, dir, files, nil, 1, nil, archivetest.Parameters())
 	require.NoError(t, err)
 	require.True(t, plan.AlreadyComplete)
 	require.Len(t, objs.Creates, creates)
 
 	// Without the manifest (an upload that stopped half way) every object is reused.
 	objs.Delete(testLoc.ObjectName(runarchive.ManifestFile))
-	plan, err = runarchive.PlanUpload(context.Background(), newStore(t, objs), testLoc, dir, files, nil, 1, nil)
+	plan, err = runarchive.PlanUpload(context.Background(), newStore(t, objs), testLoc, dir, files, nil, 1, nil, archivetest.Parameters())
 	require.NoError(t, err)
 	require.False(t, plan.AlreadyComplete)
 	require.Equal(t, files, plan.Reused)
@@ -101,13 +102,13 @@ func TestPlanUploadFailsWhereUploadWould(t *testing.T) {
 
 	t.Run("another run at the location", func(t *testing.T) {
 		objs := &objects{}
-		_, err := runarchive.Upload(ctx, newStore(t, objs), testLoc, dir, files, 1, nil, t.TempDir())
+		_, err := runarchive.Upload(ctx, newStore(t, objs), testLoc, dir, files, 1, nil, t.TempDir(), archivetest.Parameters())
 		require.NoError(t, err)
 		creates := len(objs.Creates)
 
 		other := runDir(t)
 		writeFile(t, other, "exit-certificate-signed.json", `{"height":2}`)
-		plan, err := runarchive.PlanUpload(ctx, newStore(t, objs), testLoc, other, files, nil, 1, nil)
+		plan, err := runarchive.PlanUpload(ctx, newStore(t, objs), testLoc, other, files, nil, 1, nil, archivetest.Parameters())
 		require.ErrorIs(t, err, runarchive.ErrRunExists)
 		require.NotNil(t, plan)
 		require.Len(t, objs.Creates, creates)
@@ -123,7 +124,7 @@ func TestPlanUploadFailsWhereUploadWould(t *testing.T) {
 				testLoc.ObjectName(files[2] + ".zst"): {runarchive.MetadataSourceSHA256: "another"},
 			},
 		}
-		plan, err := runarchive.PlanUpload(ctx, newStore(t, objs), testLoc, dir, files, nil, 1, nil)
+		plan, err := runarchive.PlanUpload(ctx, newStore(t, objs), testLoc, dir, files, nil, 1, nil, archivetest.Parameters())
 		require.ErrorIs(t, err, runarchive.ErrObjectConflict)
 		require.ErrorContains(t, err, files[0], "the error of the first conflict, as Upload")
 		require.Equal(t, []string{files[0], files[2]}, plan.Conflicts, "every file is checked")
@@ -132,20 +133,20 @@ func TestPlanUploadFailsWhereUploadWould(t *testing.T) {
 	})
 
 	t.Run("no permission to create objects", func(t *testing.T) {
-		plan, err := runarchive.PlanUpload(ctx, readOnlyStore(t, false, nil), testLoc, dir, files, nil, 1, nil)
+		plan, err := runarchive.PlanUpload(ctx, readOnlyStore(t, false, nil), testLoc, dir, files, nil, 1, nil, archivetest.Parameters())
 		require.ErrorIs(t, err, runarchive.ErrNoCreatePermission)
 		require.Equal(t, files, plan.ToUpload)
 	})
 
 	t.Run("a store that cannot tell the permission is a warning", func(t *testing.T) {
 		errUnsupported := errors.New("testIamPermissions not supported")
-		plan, err := runarchive.PlanUpload(ctx, readOnlyStore(t, false, errUnsupported), testLoc, dir, files, nil, 1, nil)
+		plan, err := runarchive.PlanUpload(ctx, readOnlyStore(t, false, errUnsupported), testLoc, dir, files, nil, 1, nil, archivetest.Parameters())
 		require.NoError(t, err)
 		require.ErrorIs(t, plan.CreatePermissionErr, errUnsupported)
 	})
 
 	t.Run("invalid data version", func(t *testing.T) {
-		_, err := runarchive.PlanUpload(ctx, mocks.NewObjectStore(t), testLoc, dir, files, nil, 0, nil)
+		_, err := runarchive.PlanUpload(ctx, mocks.NewObjectStore(t), testLoc, dir, files, nil, 0, nil, archivetest.Parameters())
 		require.ErrorContains(t, err, "invalid data version")
 	})
 }
@@ -159,7 +160,7 @@ func TestPlanUploadSources(t *testing.T) {
 	files := []string{"exit-certificate-signed.json", "metafiles/notes.md"}
 
 	plan, err := runarchive.PlanUpload(context.Background(), readOnlyStore(t, true, nil), testLoc, dir, files,
-		map[string]string{"metafiles/notes.md": src}, 1, nil)
+		map[string]string{"metafiles/notes.md": src}, 1, nil, archivetest.Parameters())
 	require.NoError(t, err)
 	entry, ok := plan.Manifest.File("metafiles/notes.md")
 	require.True(t, ok)
@@ -167,7 +168,7 @@ func TestPlanUploadSources(t *testing.T) {
 	require.Equal(t, "metafiles/notes.md.zst", entry.Object)
 	require.NoDirExists(t, filepath.Join(dir, "metafiles"))
 
-	_, err = runarchive.PlanUpload(context.Background(), mocks.NewObjectStore(t), testLoc, dir, files, nil, 1, nil)
+	_, err = runarchive.PlanUpload(context.Background(), mocks.NewObjectStore(t), testLoc, dir, files, nil, 1, nil, archivetest.Parameters())
 	require.ErrorContains(t, err, "metafiles/notes.md", "without a source it is read from the run directory")
 }
 
@@ -186,7 +187,7 @@ func TestPlanUploadConflictWinsOverLaterError(t *testing.T) {
 		Return(runarchive.ObjectAttrs{Metadata: map[string]string{runarchive.MetadataSourceSHA256: "other"}}, nil).Once()
 	store.EXPECT().Attrs(mock.Anything, testLoc.ObjectName(files[1]+".zst")).Return(runarchive.ObjectAttrs{}, errAttrs)
 
-	plan, err := runarchive.PlanUpload(context.Background(), store, testLoc, dir, files, nil, 1, nil)
+	plan, err := runarchive.PlanUpload(context.Background(), store, testLoc, dir, files, nil, 1, nil, archivetest.Parameters())
 	require.ErrorIs(t, err, runarchive.ErrObjectConflict)
 	require.NotErrorIs(t, err, errAttrs)
 	require.Equal(t, []string{files[0]}, plan.Conflicts)
@@ -195,6 +196,6 @@ func TestPlanUploadConflictWinsOverLaterError(t *testing.T) {
 	store = mocks.NewObjectStore(t)
 	store.EXPECT().NewReader(mock.Anything, mock.Anything).Return(nil, runarchive.ErrObjectNotExist)
 	store.EXPECT().Attrs(mock.Anything, mock.Anything).Return(runarchive.ObjectAttrs{}, errAttrs).Once()
-	_, err = runarchive.PlanUpload(context.Background(), store, testLoc, dir, files, nil, 1, nil)
+	_, err = runarchive.PlanUpload(context.Background(), store, testLoc, dir, files, nil, 1, nil, archivetest.Parameters())
 	require.ErrorIs(t, err, errAttrs)
 }

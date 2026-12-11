@@ -41,14 +41,17 @@ type parameterRule int
 const (
 	// ruleRedact is the rule of every field that has no rule (the zero value): the archive is write-once, so
 	// a secret that reached it could never be deleted, and a field added to the config later must not get
-	// there in clear by default. A string is replaced by redactedValue (an empty one stays empty); a value
-	// of any other type is left out, and named in the header of the file when it was set.
+	// there in clear by default. Secrets are text, so a string is replaced by redactedValue (an empty one
+	// stays empty), also inside a list or a struct; a value that is not text (a boolean, a number, an
+	// address, a duration) is archived as it is. A value that cannot be written at all (a map, say) is left
+	// out and named in the header of the file.
 	ruleRedact parameterRule = iota
 	// ruleClear archives the value as it is. On a struct, or a list of structs, it archives every field
 	// below it: only use it there when nothing in that subtree can hold a secret.
 	ruleClear
 	// ruleURL keeps the scheme, host and port of a URL and drops userinfo, path, query and fragment (many
-	// providers put the API key in the path): https://host/<redacted>.
+	// providers put the API key in the path): https://host/<redacted>. A URL with none of them is kept as
+	// it is.
 	ruleURL
 	// ruleGRPCTarget keeps the host:port of a gRPC target.
 	ruleGRPCTarget
@@ -292,14 +295,56 @@ func (r *parametersRedactor) value(v reflect.Value, path string) (any, bool) {
 		}
 	}
 	// No rule, or a rule that does not fit the type of the field: redacted.
-	if v.Kind() == reflect.String {
+	return r.redacted(v, path)
+}
+
+// redacted is ruleRedact: text is replaced by redactedValue, values that are not text are archived as they
+// are, and structs and lists are walked so the same holds for what they contain (a field of a struct that
+// has a rule of its own follows it).
+func (r *parametersRedactor) redacted(v reflect.Value, path string) (any, bool) {
+	if plain, ok := clearLeaf(v); ok {
+		return plain, true
+	}
+	switch v.Kind() {
+	case reflect.String:
 		if v.Len() == 0 {
 			return "", true
 		}
 		return redactedValue, true
+	case reflect.Slice:
+		list := make([]any, 0, v.Len())
+		for i := range v.Len() {
+			if item, ok := r.value(v.Index(i), path); ok {
+				list = append(list, item)
+			}
+		}
+		return list, true
+	case reflect.Struct:
+		table := r.table(v, path+".")
+		return table, len(table) > 0
+	case reflect.Map, reflect.Interface, reflect.Array, reflect.Chan, reflect.Func:
+		// Not a value that can be written and trusted to hold no text: left out, below.
+	default: // booleans and numbers
+		if plain, ok := clearParameter(v); ok {
+			return plain, true
+		}
 	}
 	if !v.IsZero() {
 		r.omitted = append(r.omitted, path)
+	}
+	return nil, false
+}
+
+// clearLeaf converts the config types that are written as one value and are not free text: an address, a
+// block reference, a duration.
+func clearLeaf(v reflect.Value) (any, bool) {
+	switch x := v.Interface().(type) {
+	case common.Address:
+		return x.Hex(), true
+	case aggkittypes.BlockNumberFinality:
+		return x.String(), true
+	case configtypes.Duration:
+		return x.String(), true
 	}
 	return nil, false
 }
@@ -314,13 +359,8 @@ func clearParameter(v reflect.Value) (any, bool) {
 		}
 		v = v.Elem()
 	}
-	switch x := v.Interface().(type) {
-	case common.Address:
-		return x.Hex(), true
-	case aggkittypes.BlockNumberFinality:
-		return x.String(), true
-	case configtypes.Duration:
-		return x.String(), true
+	if plain, ok := clearLeaf(v); ok {
+		return plain, true
 	}
 	switch v.Kind() {
 	case reflect.String:
@@ -404,9 +444,10 @@ func (r *parametersRedactor) previousRun(previousRun string) string {
 	return r.localPath(previousRun)
 }
 
-// redactURL keeps the scheme, host and port of a URL: <scheme>://<host>/<redacted>, whatever came after
-// the host (and also when nothing did, so the result does not say). Userinfo, path, query and fragment are
-// dropped. A value that is not a URL with a host is redacted whole.
+// redactURL keeps the scheme, host and port of a URL. A URL that has nothing else (no userinfo, no path
+// beyond "/", no query, no fragment) is archived as it is; when it has any of them, presumably an API key,
+// they are all dropped and replaced: <scheme>://<host>/<redacted>. A value that is not a URL with a scheme
+// and a host is redacted whole.
 func redactURL(raw string) string {
 	if raw == "" {
 		return ""
@@ -414,6 +455,11 @@ func redactURL(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return redactedValue
+	}
+	bare := u.User == nil && (u.Path == "" || u.Path == "/") && u.RawQuery == "" && !u.ForceQuery &&
+		u.Fragment == "" && u.Opaque == ""
+	if bare {
+		return raw
 	}
 	return u.Scheme + "://" + u.Host + "/" + redactedValue
 }

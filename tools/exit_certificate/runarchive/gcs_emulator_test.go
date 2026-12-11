@@ -53,7 +53,7 @@ func TestGCSStoreEmulator(t *testing.T) {
 	files, err := runarchive.CollectFiles(dir, nil)
 	require.NoError(t, err)
 
-	res, err := runarchive.Upload(ctx, store, loc, dir, files, 1, map[string]string{"mode": "full"}, t.TempDir())
+	res, err := runarchive.Upload(ctx, store, loc, dir, files, 1, map[string]string{"mode": "full"}, t.TempDir(), archivetest.Parameters())
 	require.NoError(t, err)
 	require.Equal(t, 2, res.Uploaded)
 
@@ -71,7 +71,7 @@ func TestGCSStoreEmulator(t *testing.T) {
 		archivetest.CRC32C([]byte("other")), nil)
 	require.ErrorIs(t, err, runarchive.ErrObjectExists)
 
-	res, err = runarchive.Upload(ctx, store, loc, dir, files, 1, nil, t.TempDir())
+	res, err = runarchive.Upload(ctx, store, loc, dir, files, 1, nil, t.TempDir(), archivetest.Parameters())
 	require.NoError(t, err)
 	require.True(t, res.AlreadyComplete)
 
@@ -95,7 +95,7 @@ func TestGCSStoreEmulator(t *testing.T) {
 	_, err = runarchive.ReadManifest(ctx, store, base.Run(1, 5))
 	require.ErrorIs(t, err, runarchive.ErrIncompleteRun, "a prefix without manifest is not a run")
 	_, err = runarchive.Upload(ctx, store, base.Run(1, 6), small, []string{"exit-certificate-signed.json"}, 2, nil,
-		t.TempDir())
+		t.TempDir(), archivetest.Parameters())
 	require.NoError(t, err)
 	m, err := runarchive.ReadManifest(ctx, store, base.Run(1, 6))
 	require.NoError(t, err)

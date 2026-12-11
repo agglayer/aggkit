@@ -114,7 +114,7 @@ type Manifest struct {
 	// not compared when deciding whether a prefix already holds the same run.
 	Info map[string]string `json:"info,omitempty"`
 	// Parameters describes the archived parameters of the run (ParametersFile), stored uncompressed next to
-	// the manifest. It is nil for a version 1 manifest and for a run archived without them, and it is not
+	// the manifest. It is nil only for a version 1 manifest (from version 2 it is required), and it is not
 	// compared when deciding whether a prefix already holds the same run (the files are).
 	Parameters *ParametersEntry `json:"parameters,omitempty"`
 	Files      []FileEntry      `json:"files"`
@@ -175,11 +175,13 @@ func parseManifest(data []byte) (*Manifest, error) {
 	if head.Version == nil {
 		return nil, fmt.Errorf("%s: missing version (want %s)", ManifestFile, supportedManifestVersions)
 	}
-	if m.Parameters != nil {
-		if m.Version < manifestVersionParameters {
-			return nil, fmt.Errorf("%s: a version %d manifest cannot have parameters (they need version %d)",
-				ManifestFile, m.Version, manifestVersionParameters)
-		}
+	switch {
+	case m.Parameters == nil && m.Version >= manifestVersionParameters:
+		return nil, fmt.Errorf("%s: a version %d manifest must have the parameters of the run", ManifestFile, m.Version)
+	case m.Parameters != nil && m.Version < manifestVersionParameters:
+		return nil, fmt.Errorf("%s: a version %d manifest cannot have parameters (they need version %d)",
+			ManifestFile, m.Version, manifestVersionParameters)
+	case m.Parameters != nil:
 		if err := m.Parameters.validate(); err != nil {
 			return nil, fmt.Errorf("%s: %w", ManifestFile, err)
 		}
@@ -220,7 +222,7 @@ func objectName(rel string) string {
 // validateRelPath rejects anything but a clean, relative, slash-separated path inside the run directory,
 // so a (tampered) manifest cannot make a download write outside it.
 func validateRelPath(rel string) error {
-	if rel == "" || rel == ManifestFile || path.IsAbs(rel) || strings.Contains(rel, "\\") ||
+	if rel == "" || rel == ManifestFile || rel == ParametersFile || path.IsAbs(rel) || strings.Contains(rel, "\\") ||
 		path.Clean(rel) != rel || rel == ".." || strings.HasPrefix(rel, "../") {
 		return fmt.Errorf("invalid file path %q", rel)
 	}

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive"
+	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive/archivetest"
 	"github.com/stretchr/testify/require"
 )
 
@@ -62,7 +63,7 @@ func TestUploadRecordsDataVersion(t *testing.T) {
 	dir := runDir(t)
 	files, err := runarchive.CollectFiles(dir, nil)
 	require.NoError(t, err)
-	res, err := runarchive.Upload(context.Background(), newStore(t, objs), testLoc, dir, files, 3, nil, t.TempDir())
+	res, err := runarchive.Upload(context.Background(), newStore(t, objs), testLoc, dir, files, 3, nil, t.TempDir(), archivetest.Parameters())
 	require.NoError(t, err)
 	require.Equal(t, 3, res.Manifest.DataVersion)
 
@@ -81,7 +82,7 @@ func TestUploadRecordsDataVersion(t *testing.T) {
 	require.ErrorIs(t, err, runarchive.ErrUnsupportedVersion)
 	require.ErrorContains(t, err, "data version 3")
 
-	_, err = runarchive.Upload(context.Background(), newStore(t, &objects{}), testLoc, dir, files, 0, nil, t.TempDir())
+	_, err = runarchive.Upload(context.Background(), newStore(t, &objects{}), testLoc, dir, files, 0, nil, t.TempDir(), archivetest.Parameters())
 	require.ErrorContains(t, err, "invalid data version")
 }
 

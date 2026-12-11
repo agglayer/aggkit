@@ -35,10 +35,10 @@ func TestFetchRunSourceManifestVersions(t *testing.T) {
 		}
 		objs := &archivetest.Objects{}
 		_, err := runarchive.Upload(ctx, archivetest.NewStore(t, objs), loc, dir, files, 1, nil, t.TempDir(),
-			runarchive.WithParameters(&runarchive.Parameters{
+			&runarchive.Parameters{
 				Data: []byte("l2NetworkId = 1\n"), SourceFormat: runarchive.ParametersSourceTOML,
 				SourceSHA256: strings.Repeat("ab", 32),
-			}))
+			})
 		require.NoError(t, err)
 		return objs
 	}

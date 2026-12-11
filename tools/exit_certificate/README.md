@@ -312,8 +312,9 @@ The run starts with a `DRY RUN: no remote writes` banner and each skipped write 
   would happen to its object (`to upload`, `already archived` or `CONFLICT`). With `--verbose` it also logs
   the manifest the real upload would write; no manifest file is written;
 - it prints, whole, the **redacted parameters** the real upload would archive
-  ([`exit-certificate-parameters.toml`](#parameters--exit-certificate-parameterstoml)) and plans their object
-  like the others. The archive is write-once, so this is the moment to read what would be stored there;
+  ([`exit-certificate-parameters.toml`](#parameters--exit-certificate-parameterstoml)), writes them to
+  `outputDir/exit-certificate-parameters.toml` and plans their object like the others. The archive is
+  write-once, so this is the moment to read what would be stored there;
 - it fails, with the error of the real upload, where that one would fail: the run is not settled or its
   certificate does not match the settlement, the location already holds another run, or an object already
   exists with other content (every file is checked, the error is the first conflict, also when a later
@@ -326,7 +327,8 @@ The run starts with a `DRY RUN: no remote writes` banner and each skipped write 
   claimer serves no pending pre-certificate bridges from this run: run `--step pending_claims` first) and
   the files a later delta needs from its `previousRun` (certificate, `step-wait-result.json`,
   `step-g-l2bridgesyncerlite.sqlite`);
-- it leaves `outputDir` byte-for-byte unchanged: no `archive-manifest.json` (which would mark the dir as
+- apart from that one file (the single exception: it is there to be inspected, and it is never uploaded as a
+  file of the run), it leaves `outputDir` byte-for-byte unchanged: no `archive-manifest.json` (which would mark the dir as
   already uploaded), no copy of `options.archiveMetaFiles` into `metafiles/`, no SQLite checkpoint and
   nothing in `<archiveCacheDir>/.upload-tmp/`. If `outputDir` does not exist it is not created (the same
   goes for `--dry-run --step submit`). Files are not compressed, so compressed sizes are not reported;
@@ -868,8 +870,10 @@ step:
   so **re-running after a failed upload resumes it**; one made from another file is an error. If the prefix
   already has a manifest, the step succeeds without uploading when it lists the same files, and fails
   otherwise (another run already settled that height);
-- uploads the run's [parameters](#parameters--exit-certificate-parameterstoml), redacted, after the files and
-  right before the manifest;
+- writes the run's [parameters](#parameters--exit-certificate-parameterstoml), redacted, to
+  `outputDir/exit-certificate-parameters.toml` and uploads those bytes after the files and right before the
+  manifest. A run is never archived without them: the step fails if the config was not loaded from a
+  parameters file;
 - writes a local copy of the manifest (`archive-manifest.json`) in `outputDir`.
 
 Upload is the last step of a run: the archive cannot be changed, so files written afterwards (e.g. a late
@@ -889,6 +893,13 @@ certificate, how the agglayer was reached.
   same content are archived as the same bytes. It is a valid parameters file (the tool reads it back), with
   placeholders where values were redacted.
 - **Stored uncompressed** as `<prefix>/exit-certificate-parameters.toml`, like the manifest.
+- **Local copy.** The same bytes are written to `outputDir/exit-certificate-parameters.toml`, by the real
+  upload and by `--dry-run` (the only file a dry run writes), so they can be read before and after archiving.
+  The copy is derived from the config: every run of the step rewrites it. Like the local `archive-manifest.json`
+  it is not a file of the run: it is never uploaded as `<path>.zst`, never listed in `files`, and its presence
+  does not change a re-upload.
+- **Always archived.** Every manifest of version 2 has the `parameters` entry; an upload without parameters
+  is an error.
 - **Its own manifest entry**, `parameters` (it is not one of `files`): `path`, and the `size`, `sha256` and
   `crc32c` of the object as stored (there is no separate compressed object), plus where it came from:
   `sourceFormat` (`toml` or `json`, the format of the file given to `--config`) and `sourceSha256` (the SHA-256
@@ -900,14 +911,16 @@ certificate, how the agglayer was reached.
   object and checks its size, SHA-256 and CRC32C against the manifest entry (`runarchive.ReadParameters`).
 
 **Redaction.** The archive is write-once: a secret that reached it could never be deleted. So the redaction is
-deny-by-default: only the fields listed below are archived, and a field that is not listed — including one
-added to the config later — is redacted (a string becomes `"<redacted>"`; a value of another type is left out
-and its name listed in a comment at the top of the file).
+deny-by-default for text: only the fields listed below are archived as written, and a text field that is not
+listed — including one added to the config later — becomes `"<redacted>"`, also inside a list or a nested
+table. Secrets are text, so a value that is not text (a boolean, a number, an address, a duration) is archived
+as it is even without a rule. A value that cannot be written to the file at all (a map, say) is left out and
+its name listed in a comment at the top.
 
 | Fields | Archived as |
 | ------ | ----------- |
 | `options.agglayerAdminToken`; every key of `signerConfig` except `Method` (keystore path and password, key name or id of a remote signer) | `"<redacted>"` |
-| URLs: `l1RpcUrl`, `l2RpcUrl`, `options.agglayerAdminURL`, `options.bridgeServiceURL` | scheme, host and port only: `https://l1-rpc.example.com/<redacted>`. Userinfo, path, query and fragment are dropped (many providers put the API key in the path). A value that is not a URL with a host is redacted whole |
+| URLs: `l1RpcUrl`, `l2RpcUrl`, `options.agglayerAdminURL`, `options.bridgeServiceURL` | a URL with nothing but scheme, host and port (`http://127.0.0.1:8545`) is archived as it is. When it has userinfo, a path, a query or a fragment (presumably an API key: many providers put it in the path), all of them are dropped: `https://l1-rpc.example.com/<redacted>`. A value that is not a URL with a scheme and a host is redacted whole |
 | `options.agglayerClient.GRPC.URL` | `host:port` only: `agglayer.example.com:443` |
 | Local paths: `options.outputDir`, `options.archiveCacheDir`, `options.recoveriesPath`, `options.deltaExitsFile`, `options.archiveMetaFiles`, and `options.previousRun` when it is a local directory | the path relative to the directory of the parameters file when it is inside it, else the file name only (an absolute path would expose the operator's machine and user name) |
 | Network and contracts: `l2NetworkId`, `destinationNetwork`, `l1BridgeAddress`, `l2BridgeAddress`, `sovereignRollupAddr`, `l1GlobalExitRootAddress`, `rollupManagerAddress`, `exitAddress` | in clear |
@@ -916,7 +929,7 @@ and its name listed in a comment at the top of the file).
 | Tuning: `blockRange`, `concurrencyLimit`, `rpcBatchSize`, `rpcDelayMs` | in clear |
 | `bridgeServiceType`, `archiveURI`, `previousRun` when it is a `gs://` archive (also when the run was downloaded from one) | in clear |
 | Agglayer client (`options.agglayerClient`), everything but the URL: `GRPC.UseTLS`, `GRPC.MinConnectTimeout`, `GRPC.RequestTimeout`, `GRPC.MaxDecodingMessageSize`, `GRPC.Retry` (`InitialBackoff`, `MaxBackoff`, `BackoffMultiplier`, `MaxAttempts`, `Excluded`), `Cached`, `ConfigurationCache`, `APIRateLimits`; `signerConfig.Method` | in clear |
-| Anything else (future fields) | redacted |
+| Anything else (future fields) | text: `"<redacted>"`; booleans, numbers, addresses, durations: in clear |
 
 The hosts of the URLs stay visible: which RPC provider was used, and the agglayer and bridge-service hosts.
 The allow-list is `archivedParameterRules` in `archive_parameters.go`; a unit test fails when a field of the

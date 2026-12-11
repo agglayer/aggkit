@@ -36,10 +36,11 @@ const partialSuffix = ".partial"
 // archived: the database must be checkpointed into its main file first (see Upload).
 var sqliteSideSuffixes = []string{"-wal", "-shm", "-journal"}
 
-// IsTransientFile reports whether rel is a file never archived nor expected in a run directory: SQLite side
-// files, partial downloads and the local copy of the manifest.
+// IsTransientFile reports whether rel is a file never archived as a file of the run nor expected among the
+// files of a run directory: SQLite side files, partial downloads, the local copy of the manifest and the
+// local copy of the parameters (ParametersFile, archived apart with its own manifest entry).
 func IsTransientFile(rel string) bool {
-	if rel == ManifestFile || strings.HasSuffix(rel, partialSuffix) {
+	if rel == ManifestFile || rel == ParametersFile || strings.HasSuffix(rel, partialSuffix) {
 		return true
 	}
 	for _, s := range sqliteSideSuffixes {
@@ -51,9 +52,9 @@ func IsTransientFile(rel string) bool {
 }
 
 // CollectFiles walks dir and returns the slash-separated relative paths of the files of the run, sorted.
-// SQLite side files, partial downloads and the manifest are always left out; skip (optional) excludes more
-// files or whole directories. A symlink or any other non-regular file is an error: an archived run must
-// be self-contained.
+// SQLite side files, partial downloads, the manifest and the local copy of the parameters are always left
+// out; skip (optional) excludes more files or whole directories. A symlink or any other non-regular file is
+// an error: an archived run must be self-contained.
 func CollectFiles(dir string, skip func(rel string, isDir bool) bool) ([]string, error) {
 	var files []string
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
@@ -103,13 +104,13 @@ type UploadResult struct {
 	Reused   int
 	// AlreadyComplete is true when the prefix already held this very run (same files): nothing was uploaded.
 	AlreadyComplete bool
-	// Parameters is what was done with the parameters object (WithParameters): ParametersNone when the
-	// upload had none or the run was AlreadyComplete.
+	// Parameters is what was done with the parameters object: ParametersNone when the run was
+	// AlreadyComplete.
 	Parameters ParametersAction
 }
 
 // Upload archives the files (relative to dir, see CollectFiles) under loc: each one compressed with zstd as
-// <path>.zst, then the parameters of the run when given (WithParameters: ParametersFile, uncompressed), then
+// <path>.zst, then the parameters of the run (params, required: ParametersFile, uncompressed), then
 // the manifest (uncompressed) last. tmpDir holds each compressed file while it is uploaded (empty: the system
 // temp dir); it needs room for the largest one.
 //
@@ -125,13 +126,11 @@ type UploadResult struct {
 // the tool that produced them declares it.
 func Upload(
 	ctx context.Context, store ObjectStore, loc Location, dir string, files []string, dataVersion int,
-	info map[string]string, tmpDir string, opts ...UploadOption,
+	info map[string]string, tmpDir string, params *Parameters,
 ) (*UploadResult, error) {
-	options := newUploadOptions(opts)
-	if options.parameters != nil { // refuse bad parameters before anything is hashed or uploaded
-		if _, err := options.parameters.entry(); err != nil {
-			return nil, err
-		}
+	// Missing or bad parameters are refused before anything is hashed or uploaded.
+	if _, err := params.entry(); err != nil {
+		return nil, err
 	}
 	manifest, err := buildManifest(dir, files, nil, dataVersion, info)
 	if err != nil {
@@ -155,11 +154,9 @@ func Upload(
 		}
 	}
 	// The parameters go after the files and right before the manifest, which is still the last object.
-	if options.parameters != nil {
-		manifest.Parameters, result.Parameters, err = uploadParameters(ctx, store, loc, options.parameters)
-		if err != nil {
-			return nil, err
-		}
+	manifest.Parameters, result.Parameters, err = uploadParameters(ctx, store, loc, params)
+	if err != nil {
+		return nil, err
 	}
 
 	data, err := manifest.encode()

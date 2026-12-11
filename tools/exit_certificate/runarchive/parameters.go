@@ -27,9 +27,14 @@ const (
 	maxParametersSize = 1 << 20
 )
 
-// ErrNoParameters is returned by ReadParameters when the archived run has no parameters: its manifest is
-// version 1, or the run was archived without them.
-var ErrNoParameters = errors.New("the archived run has no parameters")
+var (
+	// ErrNoParameters is returned by ReadParameters when the archived run has no parameters: its manifest
+	// is version 1, written before they were archived.
+	ErrNoParameters = errors.New("the archived run has no parameters")
+	// ErrParametersRequired is returned by Upload and PlanUpload when they are given no parameters: a run
+	// is always archived with the parameters it was made with.
+	ErrParametersRequired = errors.New("a run cannot be archived without its parameters")
+)
 
 // ParametersEntry describes the archived parameters of a run. Unlike a FileEntry it has no separate
 // object: the object is the file itself, uncompressed, so Size, SHA256 and CRC32C are those of the object.
@@ -80,6 +85,9 @@ type Parameters struct {
 
 // entry returns the manifest entry of the parameters as this upload would store them.
 func (p *Parameters) entry() (*ParametersEntry, error) {
+	if p == nil {
+		return nil, ErrParametersRequired
+	}
 	if len(p.Data) == 0 || len(p.Data) > maxParametersSize {
 		return nil, fmt.Errorf("invalid parameters: %d bytes (want 1 to %d)", len(p.Data), maxParametersSize)
 	}
@@ -92,32 +100,12 @@ func (p *Parameters) entry() (*ParametersEntry, error) {
 	}, nil
 }
 
-// UploadOption customizes Upload and PlanUpload.
-type UploadOption func(*uploadOptions)
-
-type uploadOptions struct {
-	parameters *Parameters
-}
-
-// WithParameters makes Upload archive the parameters of the run as ParametersFile, uncompressed, right
-// before the manifest, and record them in Manifest.Parameters (PlanUpload plans it). A nil p is no option.
-func WithParameters(p *Parameters) UploadOption {
-	return func(o *uploadOptions) { o.parameters = p }
-}
-
-func newUploadOptions(opts []UploadOption) *uploadOptions {
-	o := &uploadOptions{}
-	for _, opt := range opts {
-		opt(o)
-	}
-	return o
-}
-
 // ParametersAction is what Upload does (and PlanUpload would do) with the parameters object of a run.
 type ParametersAction string
 
 const (
-	// ParametersNone: the upload has no parameters to archive.
+	// ParametersNone: nothing was done with the parameters, because the run was already complete in the
+	// archive (it keeps what it was archived with: its parameters, or none for a version 1 manifest).
 	ParametersNone ParametersAction = ""
 	// ParametersToUpload: the object does not exist and is created.
 	ParametersToUpload ParametersAction = "to upload"

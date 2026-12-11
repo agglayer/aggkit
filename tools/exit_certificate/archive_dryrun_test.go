@@ -22,7 +22,9 @@ import (
 )
 
 // snapshotDir records every entry under dir: its mode, size, modification time and content hash. Two equal
-// snapshots mean the directory was left byte-for-byte unchanged.
+// snapshots mean the directory was left byte-for-byte unchanged, but for the local copy of the redacted
+// parameters (runarchive.ParametersFile), which is not recorded: it is the one file --step upload writes in
+// the output dir even in a dry run (TestDryRunUploadShowsRedactedParameters checks it).
 func snapshotDir(t *testing.T, dir string) map[string]string {
 	t.Helper()
 	snap := map[string]string{}
@@ -33,6 +35,9 @@ func snapshotDir(t *testing.T, dir string) map[string]string {
 		rel, err := filepath.Rel(dir, p)
 		if err != nil {
 			return err
+		}
+		if !d.IsDir() && d.Name() == runarchive.ParametersFile {
+			return nil
 		}
 		info, err := d.Info()
 		if err != nil {
@@ -105,6 +110,7 @@ func TestDryRunUploadWritesNothing(t *testing.T) {
 	require.NoError(t, runUpload(context.Background(), cfg, open))
 
 	require.Equal(t, before, snapshotDir(t, parent), "the output dir and its surroundings are untouched")
+	require.FileExists(t, filepath.Join(cfg.Options.OutputDir, runarchive.ParametersFile), "the one file it writes")
 	require.NoFileExists(t, filepath.Join(cfg.Options.OutputDir, runarchive.ManifestFile))
 	require.NoDirExists(t, filepath.Join(cfg.Options.OutputDir, dirMetaFiles))
 	require.NoDirExists(t, ArchiveCacheDir(cfg.Options))

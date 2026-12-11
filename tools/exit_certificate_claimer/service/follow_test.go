@@ -165,7 +165,7 @@ func (e *followEnv) archiveAt(prefixHeight, certHeight uint64) runarchive.Locati
 	files, err := runarchive.CollectFiles(dir, func(rel string, _ bool) bool { return strings.Contains(rel, "sqlite-") })
 	require.NoError(t, err)
 	_, err = runarchive.Upload(context.Background(), archivetest.NewStore(t, e.objs), loc, dir, files,
-		exitcertificate.ArchiveDataVersion, map[string]string{"height": fmt.Sprint(certHeight)}, t.TempDir())
+		exitcertificate.ArchiveDataVersion, map[string]string{"height": fmt.Sprint(certHeight)}, t.TempDir(), archivetest.Parameters())
 	require.NoError(t, err)
 	return loc
 }

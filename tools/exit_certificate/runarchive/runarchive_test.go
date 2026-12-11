@@ -96,7 +96,7 @@ func upload(t *testing.T, store runarchive.ObjectStore, dir string) (*runarchive
 	files, err := runarchive.CollectFiles(dir, nil)
 	require.NoError(t, err)
 	return runarchive.Upload(context.Background(), store, testLoc, dir, files, 1, map[string]string{"mode": "full"},
-		t.TempDir())
+		t.TempDir(), archivetest.Parameters())
 }
 
 func TestUpload(t *testing.T) {
@@ -219,7 +219,7 @@ func TestUploadManifestExistsButUnreadable(t *testing.T) {
 
 func TestUploadRejectsUnsafePath(t *testing.T) {
 	_, err := runarchive.Upload(context.Background(), mocks.NewObjectStore(t), testLoc, t.TempDir(),
-		[]string{"../escape"}, 1, nil, t.TempDir())
+		[]string{"../escape"}, 1, nil, t.TempDir(), archivetest.Parameters())
 	require.ErrorContains(t, err, "invalid file path")
 }
 

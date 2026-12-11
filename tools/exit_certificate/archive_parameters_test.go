@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive"
 	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive/archivetest"
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/pelletier/go-toml/v2"
 	"github.com/stretchr/testify/require"
 )
@@ -184,20 +186,35 @@ func TestRedactedParametersDelta(t *testing.T) {
 func TestRedactURL(t *testing.T) {
 	t.Parallel()
 	for raw, want := range map[string]string{
-		"":                                       "",
-		"https://rpc.example.com":                "https://rpc.example.com/<redacted>",
-		"https://rpc.example.com/":               "https://rpc.example.com/<redacted>",
-		"https://rpc.example.com/v2/TOKENSECRET": "https://rpc.example.com/<redacted>",
+		"": "",
+		// Nothing but scheme, host and port: archived as it is.
+		"https://rpc.example.com":      "https://rpc.example.com",
+		"https://rpc.example.com/":     "https://rpc.example.com/",
+		"http://127.0.0.1:8545":        "http://127.0.0.1:8545",
+		"http://[::1]:8545":            "http://[::1]:8545",
+		"wss://rpc.example.com:443/":   "wss://rpc.example.com:443/",
+		"HTTPS://RPC.example.com:8443": "HTTPS://RPC.example.com:8443",
+		// Anything else in it (presumably an API key): dropped and replaced.
+		"https://rpc.example.com/v2/TOKENSECRET":           "https://rpc.example.com/<redacted>",
 		"https://rpc.example.com:8443/x?key=TOKENSECRET#f": "https://rpc.example.com:8443/<redacted>",
+		"https://rpc.example.com?key=TOKENSECRET":          "https://rpc.example.com/<redacted>",
+		"https://rpc.example.com/?key=TOKENSECRET":         "https://rpc.example.com/<redacted>",
+		"https://rpc.example.com#TOKENSECRET":              "https://rpc.example.com/<redacted>",
+		"https://rpc.example.com/#TOKENSECRET":             "https://rpc.example.com/<redacted>",
+		"https://rpc.example.com?":                         "https://rpc.example.com/<redacted>",
+		"https://user:TOKENSECRET@rpc.example.com":         "https://rpc.example.com/<redacted>",
+		"https://TOKENSECRET@rpc.example.com/":             "https://rpc.example.com/<redacted>",
 		"https://user:TOKENSECRET@rpc.example.com/x":       "https://rpc.example.com/<redacted>",
-		"http://127.0.0.1:8545":                            "http://127.0.0.1:8545/<redacted>",
 		"http://[::1]:8545/TOKENSECRET":                    "http://[::1]:8545/<redacted>",
 		"wss://rpc.example.com/ws/TOKENSECRET":             "wss://rpc.example.com/<redacted>",
-		"rpc.example.com/TOKENSECRET":                      redactedValue, // no scheme: not a URL with a host
-		"TOKENSECRET":                                      redactedValue,
-		"https://":                                         redactedValue,
-		"https://rpc.example.com/%zz/TOKENSECRET":          redactedValue, // does not parse
-		"file:///home/operator-HOMESECRET/socket":          redactedValue,
+		"https://rpc.example.com//":                        "https://rpc.example.com/<redacted>",
+		// Not a URL with a scheme and a host: redacted whole.
+		"rpc.example.com/TOKENSECRET": redactedValue,
+		"TOKENSECRET":                 redactedValue,
+		"https://":                    redactedValue,
+		"https://rpc.example.com/%zz/TOKENSECRET": redactedValue, // does not parse
+		"file:///home/operator-HOMESECRET/socket": redactedValue,
+		"mailto:TOKENSECRET@example.com":          redactedValue,
 	} {
 		got := redactURL(raw)
 		require.Equal(t, want, got, raw)
@@ -289,49 +306,77 @@ func TestArchivedParameterRulesCoverConfig(t *testing.T) {
 // a nested struct that is not in the allow-list) never reaches the archive in clear.
 func TestUnknownParametersAreRedacted(t *testing.T) {
 	t.Parallel()
+	type futureNested struct {
+		Secret  string
+		Enabled bool
+		Limit   uint64
+	}
 	type futureOptions struct {
-		BlockRange  int      `json:"blockRange"` // has a rule: in clear
-		NewToken    string   `json:"newToken"`
-		NewUnset    string   `json:"newUnset"`
-		NewFlag     bool     `json:"newFlag"`
-		NewList     []string `json:"newList"`
-		NewZero     int      `json:"newZero"`
+		BlockRange  int               `json:"blockRange"` // has a rule: in clear
+		NewToken    string            `json:"newToken"`
+		NewUnset    string            `json:"newUnset"`
+		NewFlag     bool              `json:"newFlag"`
+		NewCount    int               `json:"newCount"`
+		NewRatio    float64           `json:"newRatio"`
+		NewAddress  common.Address    `json:"newAddress"`
+		NewList     []string          `json:"newList"`
+		NewNumbers  []int             `json:"newNumbers"`
+		NewNested   futureNested      `json:"newNested"`
+		NewPointer  *futureNested     `json:"newPointer"`
+		NewStructs  []futureNested    `json:"newStructs"`
+		NewMap      map[string]string `json:"newMap"`
+		NewHuge     uint64            `json:"newHuge"`
 		NewNoTag    string
 		NewInternal string `json:"-"`
 	}
 	r := &parametersRedactor{cfg: &Config{}}
 	got := r.table(reflect.ValueOf(futureOptions{
-		BlockRange: 5, NewToken: "FUTURESECRET", NewFlag: true, NewList: []string{"FUTURESECRET"},
+		BlockRange: 5, NewToken: "FUTURESECRET", NewFlag: true, NewCount: 7, NewRatio: 1.5,
+		NewAddress: common.HexToAddress("0x00000000000000000000000000000000000000a1"),
+		NewList:    []string{"FUTURESECRET", ""}, NewNumbers: []int{1, 2},
+		NewNested:  futureNested{Secret: "FUTURESECRET", Enabled: true, Limit: 9},
+		NewStructs: []futureNested{{Secret: "FUTURESECRET", Limit: 3}},
+		NewMap:     map[string]string{"FUTURESECRET": "FUTURESECRET"}, NewHuge: math.MaxUint64,
 		NewNoTag: "FUTURESECRET", NewInternal: "FUTURESECRET",
 	}), "options.")
+	// Text is redacted wherever it is; what is not text is archived as it is.
 	require.Equal(t, map[string]any{
 		"blockRange": int64(5), "newToken": redactedValue, "newUnset": "", "NewNoTag": redactedValue,
+		"newFlag": true, "newCount": int64(7), "newRatio": 1.5,
+		"newAddress": "0x00000000000000000000000000000000000000A1",
+		"newList":    []any{redactedValue, ""}, "newNumbers": []any{int64(1), int64(2)},
+		"newNested":  map[string]any{"Secret": redactedValue, "Enabled": true, "Limit": int64(9)},
+		"newStructs": []any{map[string]any{"Secret": redactedValue, "Enabled": false, "Limit": int64(3)}},
 	}, got)
-	require.ElementsMatch(t, []string{"options.newFlag", "options.newList"}, r.omitted,
-		"values that cannot be replaced by a placeholder are left out and named")
+	require.ElementsMatch(t, []string{"options.newMap", "options.newHuge"}, r.omitted,
+		"only what cannot be written (a map, a number TOML cannot hold) is left out, and named")
+	encoded, err := toml.Marshal(got)
+	require.NoError(t, err)
+	require.NotContains(t, string(encoded), "FUTURESECRET")
 
-	// A rule that does not fit the type of its field does not archive it in clear either.
+	// A rule that does not fit the type of its field does not archive text in clear either.
 	type wrongTypes struct {
-		L2RPCURL  []string          `json:"l2RpcUrl"`  // ruleURL
-		OutputDir map[string]string `json:"outputDir"` // ruleLocalPath
-		CapMode   map[string]string `json:"capMode"`   // ruleClear
+		L2RPCURL    []string          `json:"l2RpcUrl"`    // ruleURL: applied to each
+		TargetBlock map[string]string `json:"targetBlock"` // ruleClear
+		Options     map[string]string `json:"options"`     // ruleTable
 	}
 	r = &parametersRedactor{cfg: &Config{}}
 	got = r.table(reflect.ValueOf(wrongTypes{
-		L2RPCURL: []string{"https://rpc.example.com/FUTURESECRET"}, OutputDir: map[string]string{"a": "FUTURESECRET"},
-		CapMode: map[string]string{"a": "FUTURESECRET"},
-	}), "options.")
-	require.Empty(t, got)
-	require.Len(t, r.omitted, 3)
+		L2RPCURL: []string{"https://rpc.example.com/FUTURESECRET"}, TargetBlock: map[string]string{"a": "FUTURESECRET"},
+		Options: map[string]string{"a": "FUTURESECRET"},
+	}), "")
+	require.Equal(t, map[string]any{"l2RpcUrl": []any{"https://rpc.example.com/" + redactedValue}}, got)
+	require.Len(t, r.omitted, 2)
 
 	// A setting of a nested struct without a rule: here the gRPC URL, with its rule taken away.
 	cfg := writeTestParameters(t, t.TempDir(), "parameters.toml", "out")
 	r = &parametersRedactor{cfg: cfg}
 	nested := r.table(reflect.ValueOf(*cfg.Options.AgglayerClient.GRPC), "options.agglayerClient.unknown.")
-	require.Equal(t, redactedValue, nested["URL"])
-	require.NotContains(t, nested, "UseTLS")
-	require.NotContains(t, nested, "Retry")
-	require.Contains(t, r.omitted, "options.agglayerClient.unknown.UseTLS")
+	require.Equal(t, redactedValue, nested["URL"], "text without a rule is redacted")
+	require.Equal(t, true, nested["UseTLS"], "what is not text is archived as it is")
+	require.Equal(t, "42s", nested["RequestTimeout"])
+	require.Contains(t, nested, "Retry")
+	require.Empty(t, r.omitted)
 }
 
 // TestAgglayerClientSettingsInClear: the settings of the agglayer client other than its URL are not
@@ -550,7 +595,13 @@ func TestUploadArchivesParameters(t *testing.T) {
 		CRC32C: archivetest.CRC32C(stored), SourceFormat: "json", SourceSHA256: cfg.ConfigSHA256,
 	}, m.Parameters)
 	_, isFile := m.File(runarchive.ParametersFile)
-	require.False(t, isFile)
+	require.False(t, isFile, "the local copy in the output dir is not uploaded as a file of the run")
+	for _, f := range m.Files {
+		require.NotContains(t, f.Path, runarchive.ParametersFile)
+	}
+	localCopy, err := os.ReadFile(filepath.Join(cfg.Options.OutputDir, runarchive.ParametersFile))
+	require.NoError(t, err)
+	require.Equal(t, string(stored), string(localCopy), "the local copy is the archived object, byte for byte")
 	require.Equal(t, "true", m.Info[manifestInfoPermissive], "--permissive is recorded in the info")
 	var fields map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(raw, &fields))
@@ -570,13 +621,20 @@ func TestUploadArchivesParameters(t *testing.T) {
 	require.NoError(t, loadJSON(cfg.Options.OutputDir, runarchive.ManifestFile, &local))
 	require.Equal(t, m.Parameters, local.Parameters)
 
-	// Uploading again is a no-op, also with other parameters (they are not part of the run's identity).
+	// Uploading again is a no-op with the local copy of the parameters present (it is not a file of the run),
+	// and also with other parameters (they are not part of the run's identity): the archive keeps what it
+	// has, and the local copy is rewritten from the config.
+	require.NoError(t, runUpload(ctx, cfg, open))
+	require.Len(t, objs.Creates, n)
 	cfg.Options.ConcurrencyLimit++
 	cfg.Options.Permissive = false
 	require.NoError(t, runUpload(ctx, cfg, open))
 	require.Len(t, objs.Creates, n)
 	after, _ := objs.Get(loc.ObjectName(runarchive.ParametersFile))
 	require.Equal(t, string(stored), string(after))
+	localCopy, err = os.ReadFile(filepath.Join(cfg.Options.OutputDir, runarchive.ParametersFile))
+	require.NoError(t, err)
+	require.NotEqual(t, string(stored), string(localCopy))
 }
 
 func mustJSON(t *testing.T, v any) []byte {
@@ -643,11 +701,35 @@ func TestDryRunUploadShowsRedactedParameters(t *testing.T) {
 	require.Contains(t, report, `l2RpcUrl = 'https://l2-rpc.example.com:8545/<redacted>'`)
 	require.NotContains(t, report, secretMarker)
 
+	// The dry run leaves the redacted parameters in the output dir, to be read before the real upload, and
+	// nothing else: no object, no manifest copy.
 	cfg.Options.DryRun = true
 	objs := &archivetest.Objects{}
-	before := snapshotDir(t, cfg.Options.OutputDir)
+	dir := cfg.Options.OutputDir
+	local := filepath.Join(dir, runarchive.ParametersFile)
+	require.NoFileExists(t, local)
+	before := snapshotDir(t, dir)
 	require.NoError(t, runUpload(ctx, cfg, archivetest.Opener(t, objs)))
 	require.Empty(t, objs.Creates)
 	require.Empty(t, objs.Data)
-	require.Equal(t, before, snapshotDir(t, cfg.Options.OutputDir))
+	require.Equal(t, before, snapshotDir(t, dir))
+	require.NoFileExists(t, filepath.Join(dir, runarchive.ManifestFile))
+	written, err := os.ReadFile(local)
+	require.NoError(t, err)
+	require.Equal(t, string(params.Data), string(written))
+	require.NotContains(t, string(written), secretMarker)
+	require.NoFileExists(t, local+".partial")
+
+	// A stale copy is replaced (it is derived from the config), and the real upload that follows archives
+	// those very bytes, without taking the local copy for a file of the run.
+	require.NoError(t, os.WriteFile(local, []byte("stale"), 0o600))
+	cfg.Options.DryRun = false
+	require.NoError(t, runUpload(ctx, cfg, archivetest.Opener(t, objs)))
+	written, err = os.ReadFile(local)
+	require.NoError(t, err)
+	stored, ok := objs.Get(loc.ObjectName(runarchive.ParametersFile))
+	require.True(t, ok)
+	require.Equal(t, string(stored), string(written))
+	_, asRunFile := objs.Get(loc.ObjectName(runarchive.ParametersFile + ".zst"))
+	require.False(t, asRunFile)
 }
