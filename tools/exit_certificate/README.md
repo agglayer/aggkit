@@ -311,8 +311,13 @@ The run starts with a `DRY RUN: no remote writes` banner and each skipped write 
 - it reports the plan: the target URI, the manifest `info`, and every file with its size, SHA-256 and what
   would happen to its object (`to upload`, `already archived` or `CONFLICT`). With `--verbose` it also logs
   the manifest the real upload would write; no manifest file is written;
+- it prints, whole, the **redacted parameters** the real upload would archive
+  ([`exit-certificate-parameters.toml`](#parameters--exit-certificate-parameterstoml)), writes them to
+  `outputDir/exit-certificate-parameters.toml` and plans their object like the others. The archive is
+  write-once, so this is the moment to read what would be stored there;
 - it fails, with the error of the real upload, where that one would fail: the run is not settled or its
-  certificate does not match the settlement, the location already holds another run, or an object already
+  certificate does not match the settlement, the location already holds another run, or this run with other
+  parameters or without them, a value of the config cannot be archived, or an object already
   exists with other content (every file is checked, the error is the first conflict, also when a later
   object cannot be read). It succeeds when the
   location already holds this very run (the real upload would be a no-op);
@@ -323,7 +328,8 @@ The run starts with a `DRY RUN: no remote writes` banner and each skipped write 
   claimer serves no pending pre-certificate bridges from this run: run `--step pending_claims` first) and
   the files a later delta needs from its `previousRun` (certificate, `step-wait-result.json`,
   `step-g-l2bridgesyncerlite.sqlite`);
-- it leaves `outputDir` byte-for-byte unchanged: no `archive-manifest.json` (which would mark the dir as
+- apart from that one file (the single exception: it is there to be inspected, and it is never uploaded as a
+  file of the run), it leaves `outputDir` byte-for-byte unchanged: no `archive-manifest.json` (which would mark the dir as
   already uploaded), no copy of `options.archiveMetaFiles` into `metafiles/`, no SQLite checkpoint and
   nothing in `<archiveCacheDir>/.upload-tmp/`. If `outputDir` does not exist it is not created (the same
   goes for `--dry-run --step submit`). Files are not compressed, so compressed sizes are not reported;
@@ -768,7 +774,9 @@ only `roles/storage.objectViewer`.
 
 One prefix per run, named after the **certificate it settled**: `<archiveURI>/<networkID>/<height>/`, the
 height zero-padded to 10 digits so runs sort by height. Each file of the output directory is stored
-**compressed with zstd** as `<relative path>.zst`; only `archive-manifest.json` is plain JSON:
+**compressed with zstd** as `<relative path>.zst`. Two objects are stored as they are, so they can be read in
+place (console, `gcloud storage cat`): the manifest `archive-manifest.json` (JSON) and the run's parameters
+`exit-certificate-parameters.toml` (TOML, redacted, see [Parameters](#parameters--exit-certificate-parameterstoml)):
 
 ```text
 gs://polygonlabs-zkevm-prod-let-archive/
@@ -776,12 +784,14 @@ gs://polygonlabs-zkevm-prod-let-archive/
     └── 1/                                  ← network ID
         ├── 0000000004/                     ← the full run (certificate height 4)
         │   ├── archive-manifest.json
+        │   ├── exit-certificate-parameters.toml
         │   ├── exit-certificate-signed.json.zst
         │   ├── step-g-l2bridgesyncerlite.sqlite.zst
         │   ├── step-wait-result.json.zst
         │   └── ...                         (every other file of the output dir, .zst)
         └── 0000000005/                     ← delta 1 (height 5)
             ├── archive-manifest.json
+            ├── exit-certificate-parameters.toml
             ├── exit-certificate-full.json.zst
             ├── delta-manifest.json.zst
             ├── recoveries/...zst
@@ -792,12 +802,39 @@ One height is one run: the bucket is write-once, so a second, different run for 
 uploaded. After the sunset every certificate of the network is one of ours, so the heights are consecutive and
 the run that follows height `h` is always at `h+1`.
 
-`archive-manifest.json` has `"version": 1` (the manifest format), `"dataVersion"` (the format of the archived
+`archive-manifest.json` has `"version": 2` (the manifest format), `"dataVersion"` (the format of the archived
 files, see [Versions](#versions)), `"compression": "zstd"` and lists every file with the size and SHA-256 of the
 **original** file plus the name, size and CRC32C of its compressed object. Its `info` records the run: tool
 version, `full`/`delta`, network ID, `height`, `prevLocalExitRoot`, `newLocalExitRoot`, certificate hash,
-`createdAt`, and for a delta the archive of its previous run. It is uploaded **last**: a prefix without it is
-an incomplete upload and is never read.
+`createdAt`, for a delta the archive of its previous run, and `"permissive": "true"` when the upload ran with
+[`--permissive`](#permissive----permissive). The run's parameters have their own entry, `parameters`, apart
+from `files`. The manifest is uploaded **last**: a prefix without it is an incomplete upload and is never read.
+
+```json
+{
+  "version": 2,
+  "dataVersion": 1,
+  "compression": "zstd",
+  "info": { "tool": "exit_certificate", "mode": "full", "height": "4", "...": "..." },
+  "parameters": {
+    "path": "exit-certificate-parameters.toml",
+    "size": 1234,
+    "sha256": "<sha256 of the archived TOML>",
+    "crc32c": 123456,
+    "sourceFormat": "json",
+    "sourceSha256": "<sha256 of the file passed to --config, as it was read>"
+  },
+  "files": [
+    {
+      "path": "exit-certificate-signed.json", "size": 1024, "sha256": "...",
+      "object": "exit-certificate-signed.json.zst", "objectSize": 512, "objectCrc32c": 123
+    }
+  ]
+}
+```
+
+A manifest written before the parameters were archived has `"version": 1` and no `parameters`; it is read
+just the same.
 
 ### Upload — `--step upload`
 
@@ -832,8 +869,13 @@ step:
   file's SHA-256 as metadata (`source-sha256`); a file that changed between hashing and compressing it (e.g. a
   DB still being written) is refused before its object is created. An object already there for the same original file is kept,
   so **re-running after a failed upload resumes it**; one made from another file is an error. If the prefix
-  already has a manifest, the step succeeds without uploading when it lists the same files, and fails
-  otherwise (another run already settled that height);
+  already has a manifest, the step succeeds without uploading when it lists the same files and was archived
+  with the same parameters, and fails otherwise (another run already settled that height, or this run is
+  there with other parameters or with none, see [Parameters](#parameters--exit-certificate-parameterstoml));
+- writes the run's [parameters](#parameters--exit-certificate-parameterstoml), redacted, to
+  `outputDir/exit-certificate-parameters.toml` and uploads those bytes after the files and right before the
+  manifest. A run is never archived without them: the step fails if the config was not loaded from a
+  parameters file;
 - writes a local copy of the manifest (`archive-manifest.json`) in `outputDir`.
 
 Upload is the last step of a run: the archive cannot be changed, so files written afterwards (e.g. a late
@@ -842,11 +884,87 @@ Upload is the last step of a run: the archive cannot be changed, so files writte
 To see what the step would archive before doing it, run it with [`--dry-run`](#dry-run----dry-run): same
 checks, the archive is only read, and neither the bucket nor `outputDir` is written.
 
+### Parameters — `exit-certificate-parameters.toml`
+
+`--step upload` archives the parameters the run was made with, so the run can be audited or reproduced from
+the archive alone: which network and contracts it targeted, the target block, the options that shape the
+certificate, how the agglayer was reached.
+
+- **Effective parameters, always TOML.** The object holds the config as the tool used it, with the defaults
+  applied, written as TOML whatever the format of the file given to `--config`: a TOML and a JSON file with the
+  same content are archived as the same bytes. It is a valid parameters file (the tool reads it back), with
+  placeholders where values were redacted.
+- **Stored uncompressed** as `<prefix>/exit-certificate-parameters.toml`, like the manifest.
+- **Local copy.** The same bytes are written to `outputDir/exit-certificate-parameters.toml`, by the real
+  upload and by `--dry-run` (the only file a dry run writes), so they can be read before and after archiving.
+  Every run of the step rewrites it with the parameters of that attempt. After a successful upload it is the
+  archived object, byte for byte; when the step fails, also in a dry run, it holds the parameters that were
+  refused. Like the local `archive-manifest.json`
+  it is not a file of the run: it is never uploaded as `<path>.zst`, never listed in `files`, and its presence
+  does not change a re-upload.
+- **Always archived.** Every manifest of version 2 has the `parameters` entry; an upload without parameters
+  is an error.
+- **Its own manifest entry**, `parameters` (it is not one of `files`): `path`, and the `size`, `sha256` and
+  `crc32c` of the object as stored (there is no separate compressed object), plus where it came from:
+  `sourceFormat` (`toml` or `json`, the format of the file given to `--config`) and `sourceSha256` (the SHA-256
+  of that file exactly as it was read). The archived copy is redacted, so `sourceSha256` is what ties a local
+  parameters file to the run: `sha256sum parameters.toml` must print it.
+- **CLI-only flags are not parameters.** `--permissive` is recorded in the manifest `info`
+  (`"permissive": "true"`); `--dry-run` never uploads.
+- **Read on request only.** The delta mode and the claimer never download it; a tool that wants it reads the
+  object and checks its size, SHA-256 and CRC32C against the manifest entry (`runarchive.ReadParameters`).
+
+**Redaction.** The archive is write-once: a secret that reached it could never be deleted. So the redaction is
+deny-by-default for text: only the fields listed below are archived as written, and a text field that is not
+listed — including one added to the config later — becomes `"<redacted>"`, also inside a list or a nested
+table. Secrets are text, so a value that is not text (a boolean, a number, an address, a duration) is archived
+as it is even without a rule. A value that is set and cannot be written to the file at all (an integer above
+the 64-bit signed range of TOML, such as a huge `ConfigurationCache.Capacity`) is an **error**: the step fails
+naming the field, before anything is written or uploaded, rather than archive parameters with a value missing.
+
+| Fields | Archived as |
+| ------ | ----------- |
+| `options.agglayerAdminToken`; every key of `signerConfig` except `Method` (keystore path and password, key name or id of a remote signer) | `"<redacted>"` |
+| URLs: `l1RpcUrl`, `l2RpcUrl`, `options.agglayerAdminURL`, `options.bridgeServiceURL` | a URL with nothing but scheme, host and port (`http://127.0.0.1:8545`) is archived as it is. When it has userinfo, a path, a query or a fragment (presumably an API key: many providers put it in the path), all of them are dropped: `https://l1-rpc.example.com/<redacted>`. A value that is not a URL with a scheme and a clean `host[:port]` (a host name or IP literal, a numeric port) is redacted whole, and so is one where the host cannot be told apart from a credential with certainty: a `/`, `?` or `#` before the last `@` (`https://key:pa/ss@host`, or an `@` inside a path) |
+| `options.agglayerClient.GRPC.URL` | `host:port` only: `agglayer.example.com:443`, under the same rules: userinfo is dropped up to the last `@`, and a value that does not hold a clean `host[:port]` is redacted whole |
+| Local paths: `options.outputDir`, `options.archiveCacheDir`, `options.recoveriesPath`, `options.deltaExitsFile`, `options.archiveMetaFiles`, and `options.previousRun` when it is a local directory | the path relative to the directory of the parameters file when it is inside it, else the file name only (an absolute path would expose the operator's machine and user name) |
+| Network and contracts: `l2NetworkId`, `destinationNetwork`, `l1BridgeAddress`, `l2BridgeAddress`, `sovereignRollupAddr`, `l1GlobalExitRootAddress`, `rollupManagerAddress`, `exitAddress` | in clear |
+| Run range: `targetBlock`, `options.l1StartBlock`, `options.l1EndBlock`, `options.l2StartBlock` | in clear |
+| Options that shape the certificate: `skipSCLockedValue`, `nativeSCLockedFromContracts`, `capMode`, `genesisPrefundETHWei`, `extraErc20Contracts`, `ignoreGenesisBalance`, `ignoreBalanceMismatch`, `ignoreUnclaimed`, `ignoreUnsupportedL2Events`, `ignoreLERMismatch`, `pendingClaimMessages`, `verifyNewLocalExitRootUsingShadowFork`, `useAgglayerAdminToStepFCheck`, `deltaMode`, `allowDeltaExitsWithoutLedger` | in clear |
+| Tuning: `blockRange`, `concurrencyLimit`, `rpcBatchSize`, `rpcDelayMs` | in clear |
+| `bridgeServiceType`, `archiveURI`, `previousRun` when it is a `gs://` archive (also when the run was downloaded from one) | in clear |
+| Agglayer client (`options.agglayerClient`), every setting it has today but the URL: `GRPC.UseTLS`, `GRPC.MinConnectTimeout`, `GRPC.RequestTimeout`, `GRPC.MaxDecodingMessageSize`, `GRPC.Retry` (`InitialBackoff`, `MaxBackoff`, `BackoffMultiplier`, `MaxAttempts`, `Excluded[].ServiceName`/`MethodName`), `Cached`, `ConfigurationCache` (`TTL`, `Capacity`, the per-method policies), `APIRateLimits[]` (`MethodName`, `RateLimit.NumRequests`/`Interval`); `signerConfig.Method`. The table is left out when the config has no agglayer client | in clear |
+| Anything else (future fields) | text: `"<redacted>"`; booleans, numbers, addresses, durations: in clear |
+
+The hosts of the URLs stay visible: which RPC provider was used, and the agglayer and bridge-service hosts.
+The allow-list is `archivedParameterRules` in `archive_parameters.go`, one rule per field, nested structs and
+the elements of lists included; a unit test fails when a field of the config, or of a struct it embeds (the
+agglayer client's), has no rule there, so adding a field forces the decision.
+
+**Runs already archived.** Nothing is ever overwritten, and a run is never left in the archive with parameters
+that are not the ones of the upload that completed it. Each of these is an error of `--step upload`, reported
+by `--dry-run` too, and none of them changes the archive:
+
+| What the archive already holds | Result |
+| ------------------------------ | ------ |
+| This run, complete, with the same files and the same parameters | No-op: the step succeeds without uploading (the idempotent re-run) |
+| This run, complete, archived by an older tool (manifest version 1, no parameters) | **Error**: the run is already archived without parameters, and they cannot be added |
+| This run, complete, archived with other parameters (the config or the tool changed since) | **Error**, naming the SHA-256 of the archived parameters and of the ones of this attempt |
+| A partial upload whose parameters object holds the same content | Resumes: the object is reused |
+| A partial upload whose parameters object holds other content | **Error**, naming both SHA-256. Complete the upload with the parameters of the first attempt (the same parameters file and the same version of the tool); the error gives the `sourceSha256` of that file |
+| A run with other files | **Error**: another run already settled that height (as before) |
+
+"The same parameters" means the same archived bytes: the redacted, effective TOML. A change that does not reach
+it (a rotated API key in a URL path, a comment in the file) is not a difference.
+
+Run [`--dry-run --step upload`](#dry-run----dry-run) first to read the redacted parameters before they are
+archived.
+
 ### Meta files — `options.archiveMetaFiles`
 
 Files that are not produced by the tool but document the run — operator notes, the delta exits file, the
-recoveries kit, a sanitized copy of the config — can be kept with it by listing them in
-`options.archiveMetaFiles`:
+recoveries kit — can be kept with it by listing them in `options.archiveMetaFiles` (the config itself needs no
+copy there: it is archived, redacted, as the run's [parameters](#parameters--exit-certificate-parameterstoml)):
 
 ```toml
 [options]
@@ -874,7 +992,7 @@ The manifest carries two independent versions:
 
 | Field | What it versions | Today |
 | ----- | ---------------- | ----- |
-| `version` | The manifest itself (its fields, how objects are named and compressed). | `1` |
+| `version` | The manifest itself (its fields, how objects are named and compressed). | `2` (readers accept `1` and `2`) |
 | `dataVersion` | The format of the archived files as their readers see it: the certificate JSON, the lite syncer DB schema (`step-g-l2bridgesyncerlite.sqlite`), `step-wait-result.json`, `step-pending-l2-bridges.json` and the `recoveries/` state. | `1` |
 
 - `--step upload` records the `dataVersion` of the tool that produced the run (`ArchiveDataVersion` in
@@ -882,6 +1000,13 @@ The manifest carries two independent versions:
   the range each reader supports (`supportedArchiveDataVersions` for a delta, `SupportedDataVersions` in the
   claimer) once it can read the new format.
 - A manifest without `dataVersion` (the first archived runs) is read as `dataVersion` 1.
+- Manifest `version` 2 added the `parameters` entry and the uncompressed `exit-certificate-parameters.toml`
+  object; the files and `dataVersion` did not change. Readers accept versions 1 and 2 (a version 1 manifest has
+  no parameters) and refuse 3 and later.
+- **Upgrade the readers first.** A delta built with an exit_certificate, or a claimer, released before manifest
+  version 2 refuses a version 2 run as unsupported (the claimer in follow mode stays on its current run and
+  reports `follow.blocked_by_unsupported_version`). Deploy the readers that accept version 2 **before** the
+  first run is archived with it.
 - A reader that finds a `version` or `dataVersion` it does not support fails with a distinct error
   (`ErrUnsupportedVersion`: "use a newer version of the tool"), told apart from a corrupted manifest, and
   downloads nothing. A **delta** stops there: chaining on an older run is never valid. The **claimer** refuses

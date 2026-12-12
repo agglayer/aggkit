@@ -193,6 +193,17 @@ func LastSettledHeight(ctx context.Context, cfg *Config) (height uint64, ok bool
 	return lastSettledHeight(ctx, cfg, newAgglayerClient)
 }
 
+// SettledHeight is LastSettledHeight for an agglayer client config and a network given on their own, for a
+// reader that has no exit_certificate config (the claimer's native config). clientCfg is used as given: merge it
+// onto the gRPC defaults first (MergeAgglayerClient).
+func SettledHeight(
+	ctx context.Context, clientCfg agglayer.ClientConfig, networkID uint32,
+) (height uint64, ok bool, err error) {
+	cfg := &Config{L2NetworkID: networkID}
+	cfg.Options.AgglayerClient = clientCfg
+	return LastSettledHeight(ctx, cfg)
+}
+
 // lastSettledHeight is LastSettledHeight with the function that opens the agglayer client (tests pass a mock).
 func lastSettledHeight(
 	ctx context.Context, cfg *Config, openAgglayer agglayerClientOpener,
@@ -263,14 +274,15 @@ func previousRunRequiredFiles(m *runarchive.Manifest) []string {
 
 // runUpload is the `--step upload` entry point: it archives options.outputDir under
 // <options.archiveURI>/<networkID>/<height>, the run of the certificate's height (zero-padded, see
-// runarchive.Location.Run), every file compressed with zstd.
+// runarchive.Location.Run), every file compressed with zstd, plus the parameters of the run (archiveParameters:
+// the effective config, redacted, as an uncompressed TOML object with its own entry in the manifest).
 // Only a settled run is archived (it is what a later delta or the claimer needs), and the claimer's own L1
 // Info Tree databases are left out. Run every other step on this output dir (pending_claims included)
 // before: the archive is write-once and the prefix is fixed by the certificate height, so files added
 // afterwards are never archived.
 //
-// With options.DryRun (--dry-run) it runs the same checks and then dryRunUpload: nothing is written, neither
-// to the archive nor to the output dir.
+// With options.DryRun (--dry-run) it runs the same checks and then dryRunUpload: nothing is written to the
+// archive, and nothing to the output dir but the redacted parameters (writeLocalParameters), there to be read.
 func runUpload(ctx context.Context, cfg *Config, open archiveOpener) error {
 	log.Info("═══════════════════════════════════════════")
 	log.Info(" STEP UPLOAD — Archive the settled run")
@@ -309,8 +321,20 @@ func runUpload(ctx context.Context, cfg *Config, open archiveOpener) error {
 		return err
 	}
 	loc := base.Run(header.NetworkID, header.Height)
+	// Built before anything is written: a config that cannot be archived fails here.
+	params, err := archiveParameters(cfg)
+	if err != nil {
+		return fmt.Errorf("step %s: build the parameters to archive: %w", stepUpload, err)
+	}
+	// The local copy is what the operator reads before (dry run) and after the upload: the parameters of
+	// this run. It is rewritten on every run and it is never one of the run's files. A successful upload
+	// leaves these very bytes in the archive: when the archive already holds this run with other parameters,
+	// or with none, the upload fails (runarchive.ErrParametersConflict, ErrRunWithoutParameters).
+	if err := writeLocalParameters(dir, params.Data); err != nil {
+		return err
+	}
 	if cfg.Options.DryRun {
-		return dryRunUpload(ctx, cfg, open, loc, mode, &wait, header)
+		return dryRunUpload(ctx, cfg, open, loc, mode, &wait, header, params)
 	}
 
 	// The meta files join the run here, right before it is archived. Once uploaded (local manifest copy
@@ -351,10 +375,11 @@ func runUpload(ctx context.Context, cfg *Config, open archiveOpener) error {
 	}
 	defer cleanupTmp()
 	log.Infof("Archiving %s (%d files, certificate height %d) into %s", dir, len(files), header.Height, loc)
-	res, err := runarchive.Upload(ctx, store, loc, dir, files, ArchiveDataVersion, info, tmpDir)
+	res, err := runarchive.Upload(ctx, store, loc, dir, files, ArchiveDataVersion, info, tmpDir, params)
 	if err != nil {
 		return fmt.Errorf("step %s: %w", stepUpload, err)
 	}
+	logArchivedParameters(loc, res)
 	// Local copy of what was archived (never archived itself): it marks the output dir as uploaded.
 	if err := saveJSON(dir, runarchive.ManifestFile, res.Manifest); err != nil {
 		return err
@@ -363,6 +388,51 @@ func runUpload(ctx context.Context, cfg *Config, open archiveOpener) error {
 		loc, res.ManifestSHA256)
 	log.Info("STEP UPLOAD complete")
 	return nil
+}
+
+// writeLocalParameters writes data, the redacted parameters --step upload archives, to
+// <outputDir>/exit-certificate-parameters.toml (runarchive.ParametersFile), replacing an earlier copy. It is
+// the one file a dry run writes, so the operator can read what would be archived. Like the local copy of the
+// manifest it is not a file of the run: runarchive.CollectFiles leaves it out, so it is never uploaded as
+// <path>.zst and its presence does not change a re-upload.
+//
+// The content goes to a new temp file of the same directory (os.CreateTemp: a fresh name opened with O_EXCL,
+// so nothing that is already there, a symlink least of all, is followed or truncated), which then takes the
+// place of the destination: a symlink left at that name is replaced, not written through.
+func writeLocalParameters(dir string, data []byte) error {
+	p := filepath.Join(dir, runarchive.ParametersFile)
+	tmp, err := os.CreateTemp(dir, runarchive.ParametersFile+".*.partial")
+	if err != nil {
+		return fmt.Errorf("write %s: %w", p, err)
+	}
+	fail := func(err error) error {
+		_ = tmp.Close()
+		_ = os.Remove(tmp.Name())
+		return fmt.Errorf("write %s: %w", p, err)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		return fail(err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fail(err)
+	}
+	if err := os.Rename(tmp.Name(), p); err != nil {
+		return fail(err)
+	}
+	log.Infof("Parameters: redacted copy written to %s", p)
+	return nil
+}
+
+// logArchivedParameters reports what the upload did with the parameters of the run: archived now, or
+// already there with the same content (the local copy is that object either way).
+func logArchivedParameters(loc runarchive.Location, res *runarchive.UploadResult) {
+	entry := res.Manifest.Parameters
+	action := string(res.Parameters)
+	if res.AlreadyComplete {
+		action = "already archived with the run, not uploaded again"
+	}
+	log.Infof("Parameters: %s (redacted, %d bytes, sha256 %s; from a %s file with sha256 %s): %s",
+		loc.ObjectName(entry.Path), entry.Size, entry.SHA256, entry.SourceFormat, entry.SourceSHA256, action)
 }
 
 // uploadManifestInfo builds the info of the archive manifest of the run in options.outputDir.
@@ -379,6 +449,11 @@ func uploadManifestInfo(
 		"prevLocalExitRoot":          header.PrevLocalExitRoot.Hex(),
 		manifestInfoNewLocalExitRoot: header.NewLocalExitRoot.Hex(),
 		"createdAt":                  time.Now().UTC().Format(time.RFC3339),
+	}
+	// CLI-only flags are not in the archived parameters. --dry-run never uploads, so only --permissive is
+	// recorded.
+	if cfg.Options.Permissive {
+		info[manifestInfoPermissive] = "true"
 	}
 	if cfg.Options.DeltaMode {
 		var manifest DeltaManifest

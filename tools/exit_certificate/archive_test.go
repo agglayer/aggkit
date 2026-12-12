@@ -110,9 +110,9 @@ func TestArchiveRoundTrip(t *testing.T) {
 
 	objs := &archivetest.Objects{}
 	open := archivetest.Opener(t, objs)
-	upCfg := &Config{L2NetworkID: deltaTestNetworkID, Options: Options{
+	upCfg := uploadTestConfig(Options{
 		OutputDir: dir, ArchiveURI: testArchiveURI, ArchiveCacheDir: t.TempDir(),
-	}}
+	})
 	require.NoError(t, runUpload(context.Background(), upCfg, open))
 
 	// The run goes to <base>/<network>/<height>: the certificate's network 7 and height 3.
@@ -172,7 +172,7 @@ func TestRunUploadRequiresSettledRun(t *testing.T) {
 	require.ErrorContains(t, err, "requires options.archiveURI")
 
 	dir := t.TempDir()
-	cfg := &Config{L2NetworkID: deltaTestNetworkID, Options: Options{OutputDir: dir, ArchiveURI: testArchiveURI}}
+	cfg := uploadTestConfig(Options{OutputDir: dir, ArchiveURI: testArchiveURI})
 	err = runUpload(context.Background(), cfg, open)
 	require.ErrorContains(t, err, "archives a settled run only")
 
@@ -195,15 +195,15 @@ func TestRunUploadRefusesAnotherRunAtTheSameHeight(t *testing.T) {
 	open := archivetest.Opener(t, objs)
 	first, _ := writePreviousRun(t, fileSignedCertificate, 2, nil)
 	require.NoError(t, runUpload(context.Background(),
-		&Config{L2NetworkID: deltaTestNetworkID, Options: Options{
+		uploadTestConfig(Options{
 			OutputDir: first, ArchiveURI: testArchiveURI, ArchiveCacheDir: t.TempDir(),
-		}}, open))
+		}), open))
 
 	second, _ := writePreviousRun(t, fileSignedCertificate, 5, nil)
 	// Same network and height (3): the write-once bucket holds one run per certificate height.
-	err := runUpload(context.Background(), &Config{L2NetworkID: deltaTestNetworkID, Options: Options{
+	err := runUpload(context.Background(), uploadTestConfig(Options{
 		OutputDir: second, ArchiveURI: testArchiveURI, ArchiveCacheDir: t.TempDir(),
-	}}, open)
+	}), open)
 	require.ErrorIs(t, err, runarchive.ErrRunExists)
 }
 
@@ -322,4 +322,19 @@ func TestPrepareUploadTmpDir(t *testing.T) {
 	cleanup()
 	require.NoDirExists(t, dir, "the per-upload dir is removed when the upload returns")
 	require.DirExists(t, running)
+}
+
+// Source of the config uploadTestConfig returns: the path and hash LoadConfig would have recorded.
+const (
+	testParametersPath   = "parameters.toml"
+	testParametersSHA256 = "5e1f000000000000000000000000000000000000000000000000000000000001"
+)
+
+// uploadTestConfig returns the config of a run of the test network with the given options, as if LoadConfig
+// had read it from a parameters file: --step upload archives the parameters with the format and hash of it.
+func uploadTestConfig(opts Options) *Config {
+	return &Config{
+		L2NetworkID: deltaTestNetworkID, Options: opts,
+		ConfigPath: testParametersPath, ConfigSHA256: testParametersSHA256,
+	}
 }

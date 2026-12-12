@@ -260,7 +260,8 @@ the next check. No error text is exposed here (it could carry internal URLs): th
 
 **Version policy of the archived data.** The manifest of an archived run carries `version` (manifest format)
 and `dataVersion` (format of the run files: certificate JSON, exit-tree DB schema, `step-wait-result.json`,
-`step-pending-l2-bridges.json`; absent = 1). A claimer supports a fixed range of each (today: 1 and 1). A run
+`step-pending-l2-bridges.json`; absent = 1). A claimer supports a fixed range of each (today: manifest versions 1 and 2, data version 1; manifest version 2
+only adds the run's parameters, which the claimer does not read). A run
 outside it is refused at startup (the process exits with an error) and never switched to in follow mode
 (`blocked_by_unsupported_version`). The exit_certificate tool bumps `dataVersion` whenever a change would
 break an older claimer, so an old claimer never serves data it does not understand.
@@ -463,7 +464,8 @@ with an empty `bridges` / `claims` array.
 - UI: how to know whether a bridge exit has already been claimed on L1.
 - Follow mode — gap detection: if the run of height `h+1` is never archived, the claimer stays at `h` (runs
   are applied in order) and `/health` keeps saying `no_new_run`. It does not yet warn when L1 or the agglayer
-  show a higher settled height than the one served. The claimer has no agglayer client; a possible check with
-  what it has is to compare the network's last local exit root in the L1 RollupManager with the served
-  certificate's `new_local_exit_root`.
+  show a higher settled height than the one served. The agglayer is only asked once, at startup (and only when
+  `agglayerClient` is configured or the config is derived); a possible check is to ask it again periodically,
+  or to compare the network's last local exit root in the L1 RollupManager with the served certificate's
+  `new_local_exit_root`.
 

@@ -30,9 +30,9 @@ func archivePreviousRun(t *testing.T, objs *archivetest.Objects, height uint64) 
 	require.NoError(t, saveJSON(dir, fileStepWaitResult, &StepWaitResult{
 		CertificateHash: cert.CertificateID(), FinalStatus: agglayertypes.Settled,
 	}))
-	cfg := &Config{L2NetworkID: deltaTestNetworkID, Options: Options{
+	cfg := uploadTestConfig(Options{
 		OutputDir: dir, ArchiveURI: testArchiveURI, ArchiveCacheDir: t.TempDir(),
-	}}
+	})
 	require.NoError(t, runUpload(context.Background(), cfg, archivetest.Opener(t, objs)))
 	base, err := runarchive.ParseURI(testArchiveURI)
 	require.NoError(t, err)
@@ -63,9 +63,9 @@ func noAgglayer(t *testing.T) agglayerClientOpener {
 
 func deltaConfig(t *testing.T, previousRun string) *Config {
 	t.Helper()
-	return &Config{L2NetworkID: deltaTestNetworkID, Options: Options{
+	return uploadTestConfig(Options{
 		DeltaMode: true, PreviousRun: previousRun, OutputDir: t.TempDir(), ArchiveCacheDir: t.TempDir(),
-	}}
+	})
 }
 
 // editManifest rewrites the archived manifest of loc.
@@ -190,7 +190,7 @@ func TestResolvePreviousRunVersions(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	newerData := func(m string) string { return strings.Replace(m, `"dataVersion": 1`, `"dataVersion": 2`, 1) }
-	newerManifest := func(m string) string { return strings.Replace(m, `"version": 1`, `"version": 2`, 1) }
+	newerManifest := func(m string) string { return strings.Replace(m, `"version": 2`, `"version": 3`, 1) }
 	legacy := func(m string) string { return strings.Replace(m, `  "dataVersion": 1,`+"\n", "", 1) }
 
 	for name, edit := range map[string]func(string) string{"data version": newerData, "manifest version": newerManifest} {
@@ -282,6 +282,14 @@ func TestLastSettledHeight(t *testing.T) {
 	require.ErrorContains(t, err, "unavailable")
 }
 
+// TestSettledHeightNeedsAgglayerURL: SettledHeight (the claimer's native config) opens the client of the given
+// config, so a config without URL fails before any call.
+func TestSettledHeightNeedsAgglayerURL(t *testing.T) {
+	t.Parallel()
+	_, _, err := SettledHeight(context.Background(), agglayer.ClientConfig{}, deltaTestNetworkID)
+	require.ErrorContains(t, err, "agglayerClient.grpc.url is required")
+}
+
 // TestRunUploadChecksTheWaitResult: --step upload archives the run only when the submitted certificate is the
 // one step WAIT saw settle (its CertificateID is step-wait-result.json's certificate hash, and
 // step-submit-result.json's when present) and, in delta mode, the archived full certificate is the same run.
@@ -297,9 +305,9 @@ func TestRunUploadChecksTheWaitResult(t *testing.T) {
 		dir, _ := writePreviousRun(t, certFile, 3, nil)
 		var cert agglayertypes.Certificate
 		require.NoError(t, loadJSON(dir, fileSignedCertificate, &cert))
-		return &Config{L2NetworkID: deltaTestNetworkID, Options: Options{
+		return uploadTestConfig(Options{
 			OutputDir: dir, ArchiveURI: testArchiveURI, ArchiveCacheDir: t.TempDir(), DeltaMode: delta,
-		}}, &cert
+		}), &cert
 	}
 	upload := func(t *testing.T, cfg *Config) (*archivetest.Objects, error) {
 		t.Helper()

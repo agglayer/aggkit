@@ -115,3 +115,13 @@ func Opener(t *testing.T, objs *Objects) func(context.Context, string) (runarchi
 func CRC32C(d []byte) uint32 {
 	return crc32.Checksum(d, crc32.MakeTable(crc32.Castagnoli))
 }
+
+// Parameters returns valid parameters of a run for a test that archives one and does not care about them:
+// runarchive.Upload refuses to archive a run without its parameters.
+func Parameters() *runarchive.Parameters {
+	return &runarchive.Parameters{
+		Data:         []byte("# parameters of a test run\nl2NetworkId = 1\n"),
+		SourceFormat: runarchive.ParametersSourceTOML,
+		SourceSHA256: "7e57000000000000000000000000000000000000000000000000000000000001",
+	}
+}

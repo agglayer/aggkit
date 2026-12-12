@@ -111,11 +111,14 @@ func (s *GCSStore) CanCreateObjects(ctx context.Context) (bool, error) {
 	return slices.Contains(granted, gcsPermissionCreateObject), nil
 }
 
-// contentTypeFor is the Content-Type of an archived object: zstd for the compressed data, JSON for the
-// manifest.
+// contentTypeFor is the Content-Type of an archived object: zstd for the compressed data, plain text for
+// the parameters (a TOML file people read in place) and JSON for the manifest.
 func contentTypeFor(name string) string {
-	if strings.HasSuffix(name, objectSuffix) {
+	switch {
+	case strings.HasSuffix(name, objectSuffix):
 		return "application/zstd"
+	case name == ParametersFile || strings.HasSuffix(name, "/"+ParametersFile):
+		return "text/plain; charset=utf-8"
 	}
 	return "application/json"
 }

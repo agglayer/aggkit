@@ -165,7 +165,7 @@ func (e *followEnv) archiveAt(prefixHeight, certHeight uint64) runarchive.Locati
 	files, err := runarchive.CollectFiles(dir, func(rel string, _ bool) bool { return strings.Contains(rel, "sqlite-") })
 	require.NoError(t, err)
 	_, err = runarchive.Upload(context.Background(), archivetest.NewStore(t, e.objs), loc, dir, files,
-		exitcertificate.ArchiveDataVersion, map[string]string{"height": fmt.Sprint(certHeight)}, t.TempDir())
+		exitcertificate.ArchiveDataVersion, map[string]string{"height": fmt.Sprint(certHeight)}, t.TempDir(), archivetest.Parameters())
 	require.NoError(t, err)
 	return loc
 }
@@ -495,7 +495,7 @@ func TestFollowUnsupportedVersion(t *testing.T) {
 		"data version": func(m string) string {
 			return strings.Replace(m, `"dataVersion": 1`, `"dataVersion": 2`, 1)
 		},
-		"manifest version": func(m string) string { return strings.Replace(m, `"version": 1`, `"version": 2`, 1) },
+		"manifest version": func(m string) string { return strings.Replace(m, `"version": 2`, `"version": 3`, 1) },
 	}
 	for name, edit := range edits {
 		t.Run(name, func(t *testing.T) {
@@ -685,7 +685,7 @@ func TestStartupUnsupportedRunFailsFast(t *testing.T) {
 		"data version": func(m string) string {
 			return strings.Replace(m, `"dataVersion": 1`, `"dataVersion": 2`, 1)
 		},
-		"manifest version": func(m string) string { return strings.Replace(m, `"version": 1`, `"version": 2`, 1) },
+		"manifest version": func(m string) string { return strings.Replace(m, `"version": 2`, `"version": 3`, 1) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

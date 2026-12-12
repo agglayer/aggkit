@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/agglayer/aggkit/agglayer"
+	aggkitgrpc "github.com/agglayer/aggkit/grpc"
 	"github.com/agglayer/aggkit/log"
 	exitcertificate "github.com/agglayer/aggkit/tools/exit_certificate"
 	"github.com/ethereum/go-ethereum/common"
@@ -205,4 +207,71 @@ func TestLoadOrDeriveConfigMessageRoutesFlag(t *testing.T) {
 	_, err = loadOrDeriveConfig(ctx, c, log.GetDefaultLogger())
 	require.ErrorContains(t, err, "--message-routes")
 	require.ErrorContains(t, err, "messageRoutes[0]")
+}
+
+func TestResolveRunSourceHeight(t *testing.T) {
+	t.Parallel()
+
+	newCfg := func() *Config {
+		return &Config{
+			RunSource:        "gs://bucket/runs",
+			RunDataDir:       "/cache",
+			L1InfoTreeDBPath: "/l1.sqlite",
+			NetworkID:        1,
+			AgglayerClient:   &agglayer.ClientConfig{GRPC: &aggkitgrpc.ClientConfig{URL: "agglayer.example:443"}},
+		}
+	}
+	stub := func(height uint64, ok bool, err error) (agglayerSettledHeightFunc, *int) {
+		calls := 0
+		return func(_ context.Context, clientCfg agglayer.ClientConfig, networkID uint32) (uint64, bool, error) {
+			calls++
+			require.Equal(t, "agglayer.example:443", clientCfg.GRPC.URL)
+			require.Equal(t, uint32(1), networkID)
+			return height, ok, err
+		}, &calls
+	}
+
+	t.Run("serves the run of the last settled certificate", func(t *testing.T) {
+		t.Parallel()
+		cfg := newCfg()
+		settled, calls := stub(1261, true, nil)
+		require.NoError(t, resolveRunSourceHeight(context.Background(), cfg, settled, log.GetDefaultLogger()))
+		require.Equal(t, 1, *calls)
+		require.Equal(t, uint64(1261), *cfg.RunSourceHeight)
+		ref, err := cfg.runRef()
+		require.NoError(t, err)
+		require.Equal(t, "gs://bucket/runs/1/0000001261", ref.Location.String())
+	})
+
+	t.Run("no settled certificate", func(t *testing.T) {
+		t.Parallel()
+		settled, _ := stub(0, false, nil)
+		err := resolveRunSourceHeight(context.Background(), newCfg(), settled, log.GetDefaultLogger())
+		require.ErrorContains(t, err, "the agglayer has no settled certificate for network 1")
+	})
+
+	t.Run("agglayer error", func(t *testing.T) {
+		t.Parallel()
+		settled, _ := stub(0, false, fmt.Errorf("unavailable"))
+		err := resolveRunSourceHeight(context.Background(), newCfg(), settled, log.GetDefaultLogger())
+		require.ErrorContains(t, err, "ask the agglayer (agglayerClient)")
+		require.ErrorContains(t, err, "unavailable")
+	})
+
+	t.Run("not asked with an explicit height, a run, or no agglayerClient", func(t *testing.T) {
+		t.Parallel()
+		height := uint64(3)
+		withHeight := newCfg()
+		withHeight.RunSourceHeight = &height
+		run := newCfg()
+		run.RunSource = "gs://bucket/runs/1/0000000005"
+		noClient := newCfg()
+		noClient.AgglayerClient = nil
+		for _, cfg := range []*Config{withHeight, run, noClient, {}} {
+			settled, calls := stub(9, true, nil)
+			require.NoError(t, resolveRunSourceHeight(context.Background(), cfg, settled, log.GetDefaultLogger()))
+			require.Zero(t, *calls)
+		}
+		require.Equal(t, uint64(3), *withHeight.RunSourceHeight)
+	})
 }

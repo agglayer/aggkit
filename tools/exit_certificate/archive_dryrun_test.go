@@ -22,7 +22,9 @@ import (
 )
 
 // snapshotDir records every entry under dir: its mode, size, modification time and content hash. Two equal
-// snapshots mean the directory was left byte-for-byte unchanged.
+// snapshots mean the directory was left byte-for-byte unchanged, but for the local copy of the redacted
+// parameters (runarchive.ParametersFile), which is not recorded: it is the one file --step upload writes in
+// the output dir even in a dry run (TestDryRunUploadShowsRedactedParameters checks it).
 func snapshotDir(t *testing.T, dir string) map[string]string {
 	t.Helper()
 	snap := map[string]string{}
@@ -33,6 +35,9 @@ func snapshotDir(t *testing.T, dir string) map[string]string {
 		rel, err := filepath.Rel(dir, p)
 		if err != nil {
 			return err
+		}
+		if !d.IsDir() && d.Name() == runarchive.ParametersFile {
+			return nil
 		}
 		info, err := d.Info()
 		if err != nil {
@@ -73,9 +78,9 @@ func dryRunTestRun(t *testing.T) (string, *Config) {
 	require.NoError(t, os.MkdirAll(metaDir, 0o755))
 	notes := filepath.Join(metaDir, "notes.md")
 	require.NoError(t, os.WriteFile(notes, []byte("# run notes"), 0o600))
-	return parent, &Config{L2NetworkID: deltaTestNetworkID, Options: Options{
+	return parent, uploadTestConfig(Options{
 		OutputDir: dir, ArchiveURI: testArchiveURI, ArchiveMetaFiles: []string{notes}, DryRun: true,
-	}}
+	})
 }
 
 // TestDryRunUploadWritesNothing: a dry-run upload of a run the real upload would accept succeeds, never
@@ -105,13 +110,16 @@ func TestDryRunUploadWritesNothing(t *testing.T) {
 	require.NoError(t, runUpload(context.Background(), cfg, open))
 
 	require.Equal(t, before, snapshotDir(t, parent), "the output dir and its surroundings are untouched")
+	require.FileExists(t, filepath.Join(cfg.Options.OutputDir, runarchive.ParametersFile), "the one file it writes")
 	require.NoFileExists(t, filepath.Join(cfg.Options.OutputDir, runarchive.ManifestFile))
 	require.NoDirExists(t, filepath.Join(cfg.Options.OutputDir, dirMetaFiles))
 	require.NoDirExists(t, ArchiveCacheDir(cfg.Options))
-	// Every file of the run was looked up in the archive, the meta file under the path it would be copied to.
+	// Every file of the run was looked up in the archive, the meta file under the path it would be copied to,
+	// and so was the (uncompressed) parameters object.
 	require.ElementsMatch(t, []string{
 		loc.ObjectName(fileSignedCertificate + ".zst"), loc.ObjectName(fileStepWaitResult + ".zst"),
 		loc.ObjectName(fileStepGLiteDB + ".zst"), loc.ObjectName(dirMetaFiles + "/notes.md.zst"),
+		loc.ObjectName(runarchive.ParametersFile),
 	}, checked)
 }
 
@@ -166,9 +174,9 @@ func TestDryRunUploadFailsWhereUploadWould(t *testing.T) {
 		t.Parallel()
 		objs := &archivetest.Objects{}
 		first, _ := writePreviousRun(t, fileSignedCertificate, 2, nil)
-		require.NoError(t, runUpload(ctx, &Config{L2NetworkID: deltaTestNetworkID, Options: Options{
+		require.NoError(t, runUpload(ctx, uploadTestConfig(Options{
 			OutputDir: first, ArchiveURI: testArchiveURI, ArchiveCacheDir: t.TempDir(),
-		}}, archivetest.Opener(t, objs)))
+		}), archivetest.Opener(t, objs)))
 
 		parent, cfg := dryRunTestRun(t)
 		require.ErrorIs(t, check(t, cfg, parent, objs), runarchive.ErrRunExists)
@@ -569,9 +577,9 @@ func TestDryRunDoesNotCreateOutputDir(t *testing.T) {
 	ctx := context.Background()
 	newCfg := func(dryRun, delta bool) (string, *Config) {
 		parent := t.TempDir()
-		return parent, &Config{L2NetworkID: deltaTestNetworkID, Options: Options{
+		return parent, uploadTestConfig(Options{
 			OutputDir: filepath.Join(parent, "output"), ArchiveURI: testArchiveURI, DryRun: dryRun, DeltaMode: delta,
-		}}
+		})
 	}
 
 	for _, raw := range []string{"upload", "upload-", "submit", "submit,wait", "submit-", "upload,submit,wait"} {

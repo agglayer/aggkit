@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive"
+	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive/archivetest"
 	"github.com/stretchr/testify/require"
 )
 
@@ -62,7 +63,7 @@ func TestUploadRecordsDataVersion(t *testing.T) {
 	dir := runDir(t)
 	files, err := runarchive.CollectFiles(dir, nil)
 	require.NoError(t, err)
-	res, err := runarchive.Upload(context.Background(), newStore(t, objs), testLoc, dir, files, 3, nil, t.TempDir())
+	res, err := runarchive.Upload(context.Background(), newStore(t, objs), testLoc, dir, files, 3, nil, t.TempDir(), archivetest.Parameters())
 	require.NoError(t, err)
 	require.Equal(t, 3, res.Manifest.DataVersion)
 
@@ -71,7 +72,7 @@ func TestUploadRecordsDataVersion(t *testing.T) {
 	var stored map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(raw, &stored))
 	require.JSONEq(t, "3", string(stored["dataVersion"]))
-	require.JSONEq(t, "1", string(stored["version"]), "the manifest version is a separate field")
+	require.JSONEq(t, "2", string(stored["version"]), "the manifest version is a separate field")
 
 	m, err := runarchive.ReadManifest(context.Background(), newStore(t, objs), testLoc)
 	require.NoError(t, err)
@@ -81,7 +82,7 @@ func TestUploadRecordsDataVersion(t *testing.T) {
 	require.ErrorIs(t, err, runarchive.ErrUnsupportedVersion)
 	require.ErrorContains(t, err, "data version 3")
 
-	_, err = runarchive.Upload(context.Background(), newStore(t, &objects{}), testLoc, dir, files, 0, nil, t.TempDir())
+	_, err = runarchive.Upload(context.Background(), newStore(t, &objects{}), testLoc, dir, files, 0, nil, t.TempDir(), archivetest.Parameters())
 	require.ErrorContains(t, err, "invalid data version")
 }
 
@@ -124,8 +125,8 @@ func TestReadManifest(t *testing.T) {
 		manifest    string
 		unsupported bool
 	}{
-		"newer version":                 {`{"version":2,"compression":"zstd","files":[]}`, true},
-		"newer version, unknown fields": {`{"version":2,"layout":"new","files":{}}`, true},
+		"newer version":                 {`{"version":3,"compression":"zstd","files":[]}`, true},
+		"newer version, unknown fields": {`{"version":3,"layout":"new","files":{}}`, true},
 		"corrupted":                     {`{"version":1,"compre`, false},
 		"no version":                    {`{"compression":"zstd","files":[]}`, false},
 		"unknown field in this version": {`{"version":1,"compression":"zstd","files":[],"extra":1}`, false},
