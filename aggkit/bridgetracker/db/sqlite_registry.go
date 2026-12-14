@@ -17,11 +17,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/agglayer/aggkit/bridgetracker/db/migrations"
-	"github.com/agglayer/aggkit/bridgetracker/domain"
-	"github.com/agglayer/aggkit/bridgetracker/types"
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	aggkitdb "github.com/agglayer/aggkit/db"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/db/migrations"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/domain"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	aggkitdb "github.com/agglayer/aggkit/aggkit/db"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/russross/meddler"
 )

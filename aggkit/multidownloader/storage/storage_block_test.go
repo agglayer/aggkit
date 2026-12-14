@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	mdtypes "github.com/agglayer/aggkit/multidownloader/types"
-	aggkittypes "github.com/agglayer/aggkit/types"
+	mdtypes "github.com/agglayer/aggkit/aggkit/multidownloader/types"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 	"github.com/stretchr/testify/require"
 )
 

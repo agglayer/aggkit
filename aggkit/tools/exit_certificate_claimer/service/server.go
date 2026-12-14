@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	aggkit "github.com/agglayer/aggkit"
-	"github.com/agglayer/aggkit/log"
+	aggkit "github.com/agglayer/aggkit/aggkit"
+	"github.com/agglayer/aggkit/aggkit/log"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/gin-gonic/gin"
 )

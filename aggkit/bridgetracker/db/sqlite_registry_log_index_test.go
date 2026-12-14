@@ -5,11 +5,11 @@ import (
 	"path"
 	"testing"
 
-	"github.com/agglayer/aggkit/bridgetracker/db/migrations"
-	"github.com/agglayer/aggkit/bridgetracker/domain"
-	"github.com/agglayer/aggkit/bridgetracker/types"
-	aggkitdb "github.com/agglayer/aggkit/db"
-	"github.com/agglayer/aggkit/log"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/db/migrations"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/domain"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/types"
+	aggkitdb "github.com/agglayer/aggkit/aggkit/db"
+	"github.com/agglayer/aggkit/aggkit/log"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 )

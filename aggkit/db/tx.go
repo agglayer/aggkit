@@ -3,7 +3,7 @@ package db
 import (
 	"context"
 
-	"github.com/agglayer/aggkit/db/types"
+	"github.com/agglayer/aggkit/aggkit/db/types"
 )
 
 type Tx struct {

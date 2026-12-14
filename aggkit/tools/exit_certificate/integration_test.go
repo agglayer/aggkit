@@ -5,7 +5,7 @@ import (
 	"os"
 	"testing"
 
-	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
+	agglayertypes "github.com/agglayer/aggkit/aggkit/agglayer/types"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 )
@@ -15,7 +15,7 @@ import (
 func TestLoadParametersJSON(t *testing.T) {
 	t.Parallel()
 
-	configPath := "../../../exit-certificate-tool/parameters.json"
+	configPath := "../../../../exit-certificate-tool/parameters.json"
 	if _, err := os.Stat(configPath); os.IsNotExist(err) {
 		t.Skip("parameters.json not found at expected path — skipping integration test")
 	}

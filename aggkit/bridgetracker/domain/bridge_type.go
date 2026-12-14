@@ -3,7 +3,7 @@
 package domain
 
 import (
-	"github.com/agglayer/aggkit/bridgetracker/types"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/types"
 )
 
 // BridgeTypeFor derives the direction of a bridge from its origin and destination

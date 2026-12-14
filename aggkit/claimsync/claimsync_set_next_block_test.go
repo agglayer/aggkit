@@ -4,9 +4,9 @@ import (
 	"context"
 	"testing"
 
-	logger "github.com/agglayer/aggkit/log"
-	"github.com/agglayer/aggkit/sync"
-	aggkittypes "github.com/agglayer/aggkit/types"
+	logger "github.com/agglayer/aggkit/aggkit/log"
+	"github.com/agglayer/aggkit/aggkit/sync"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 )

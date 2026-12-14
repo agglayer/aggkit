@@ -9,11 +9,11 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/agglayer/aggkit/bridgesync"
-	bridgetypes "github.com/agglayer/aggkit/bridgesync/types"
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	"github.com/agglayer/aggkit/tree"
-	"github.com/agglayer/aggkit/tree/types"
+	"github.com/agglayer/aggkit/aggkit/bridgesync"
+	bridgetypes "github.com/agglayer/aggkit/aggkit/bridgesync/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/tree"
+	"github.com/agglayer/aggkit/aggkit/tree/types"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
 )

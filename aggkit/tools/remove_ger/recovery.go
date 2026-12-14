@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"github.com/0xPolygon/cdk-contracts-tooling/contracts/aggchain-multisig/agglayerbridgel2"
-	"github.com/agglayer/aggkit/bridgeservice/client"
-	"github.com/agglayer/aggkit/bridgesync"
+	"github.com/agglayer/aggkit/aggkit/bridgeservice/client"
+	"github.com/agglayer/aggkit/aggkit/bridgesync"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 )

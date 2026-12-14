@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"strings"
 
-	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
-	"github.com/agglayer/aggkit/aggsender/converters"
-	"github.com/agglayer/aggkit/aggsender/types"
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	treetypes "github.com/agglayer/aggkit/tree/types"
+	agglayertypes "github.com/agglayer/aggkit/aggkit/agglayer/types"
+	"github.com/agglayer/aggkit/aggkit/aggsender/converters"
+	"github.com/agglayer/aggkit/aggkit/aggsender/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	treetypes "github.com/agglayer/aggkit/aggkit/tree/types"
 	"github.com/ethereum/go-ethereum/common"
 )
 

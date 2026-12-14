@@ -9,9 +9,9 @@ import (
 	"regexp"
 	"strings"
 
-	claimsynctypes "github.com/agglayer/aggkit/claimsync/types"
-	"github.com/agglayer/aggkit/db"
-	dbtypes "github.com/agglayer/aggkit/db/types"
+	claimsynctypes "github.com/agglayer/aggkit/aggkit/claimsync/types"
+	"github.com/agglayer/aggkit/aggkit/db"
+	dbtypes "github.com/agglayer/aggkit/aggkit/db/types"
 	"github.com/russross/meddler"
 )
 

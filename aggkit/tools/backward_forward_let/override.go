@@ -6,7 +6,7 @@ import (
 	"os"
 	"strconv"
 
-	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
+	agglayertypes "github.com/agglayer/aggkit/aggkit/agglayer/types"
 )
 
 // BridgeExitsOverride holds pre-extracted certificate bridge exits keyed by height.

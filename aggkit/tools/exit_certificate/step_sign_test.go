@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
+	agglayertypes "github.com/agglayer/aggkit/aggkit/agglayer/types"
 	signertypes "github.com/agglayer/go_signer/signer/types"
 	"github.com/ethereum/go-ethereum/accounts/keystore"
 	"github.com/stretchr/testify/require"

@@ -3,9 +3,9 @@ package migrations
 import (
 	_ "embed"
 
-	"github.com/agglayer/aggkit/db"
-	"github.com/agglayer/aggkit/db/types"
-	treeMigrations "github.com/agglayer/aggkit/tree/migrations"
+	"github.com/agglayer/aggkit/aggkit/db"
+	"github.com/agglayer/aggkit/aggkit/db/types"
+	treeMigrations "github.com/agglayer/aggkit/aggkit/tree/migrations"
 )
 
 const (

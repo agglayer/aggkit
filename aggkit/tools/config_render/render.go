@@ -8,7 +8,7 @@ import (
 	"os"
 	"sort"
 
-	"github.com/agglayer/aggkit/config"
+	"github.com/agglayer/aggkit/aggkit/config"
 	kotoml "github.com/knadh/koanf/parsers/toml"
 	"github.com/knadh/koanf/providers/rawbytes"
 	"github.com/knadh/koanf/v2"

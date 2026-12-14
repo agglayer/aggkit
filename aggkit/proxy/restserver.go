@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	aggkitcommon "github.com/agglayer/aggkit/common"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
 )
 
 // RESTServer owns the shared REST/WS HTTP server of the proxy binary: every component

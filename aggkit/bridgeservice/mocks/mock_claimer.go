@@ -7,7 +7,7 @@ import (
 
 	context "context"
 
-	types "github.com/agglayer/aggkit/claimsync/types"
+	types "github.com/agglayer/aggkit/aggkit/claimsync/types"
 	common "github.com/ethereum/go-ethereum/common"
 	mock "github.com/stretchr/testify/mock"
 )

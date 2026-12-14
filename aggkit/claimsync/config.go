@@ -3,8 +3,8 @@ package claimsync
 import (
 	"fmt"
 
-	"github.com/agglayer/aggkit/config/types"
-	aggkittypes "github.com/agglayer/aggkit/types"
+	"github.com/agglayer/aggkit/aggkit/config/types"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 	"github.com/ethereum/go-ethereum/common"
 )
 

@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	"github.com/agglayer/aggkit/config/types"
-	"github.com/agglayer/aggkit/log"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/config/types"
+	"github.com/agglayer/aggkit/aggkit/log"
 	"github.com/stretchr/testify/require"
 )
 

@@ -13,12 +13,12 @@ import (
 	"strings"
 	"time"
 
-	aggkit "github.com/agglayer/aggkit"
-	"github.com/agglayer/aggkit/agglayer"
-	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
-	"github.com/agglayer/aggkit/db"
-	"github.com/agglayer/aggkit/log"
-	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive"
+	aggkit "github.com/agglayer/aggkit/aggkit"
+	"github.com/agglayer/aggkit/aggkit/agglayer"
+	agglayertypes "github.com/agglayer/aggkit/aggkit/agglayer/types"
+	"github.com/agglayer/aggkit/aggkit/db"
+	"github.com/agglayer/aggkit/aggkit/log"
+	"github.com/agglayer/aggkit/aggkit/tools/exit_certificate/runarchive"
 	"github.com/ethereum/go-ethereum/common"
 )
 

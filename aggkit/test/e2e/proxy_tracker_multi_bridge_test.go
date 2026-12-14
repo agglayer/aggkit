@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agglayer/aggkit/test/contracts/multibridgerouter"
+	"github.com/agglayer/aggkit/aggkit/test/contracts/multibridgerouter"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	ethtypes "github.com/ethereum/go-ethereum/core/types"

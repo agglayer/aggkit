@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
-	"github.com/agglayer/aggkit/config/types"
+	agglayertypes "github.com/agglayer/aggkit/aggkit/agglayer/types"
+	"github.com/agglayer/aggkit/aggkit/config/types"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/jellydator/ttlcache/v3"
 )

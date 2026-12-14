@@ -6,9 +6,9 @@ import (
 	"path"
 	"testing"
 
-	bridgeservicetypes "github.com/agglayer/aggkit/bridgeservice/types"
-	"github.com/agglayer/aggkit/bridgetracker/domain"
-	"github.com/agglayer/aggkit/db"
+	bridgeservicetypes "github.com/agglayer/aggkit/aggkit/bridgeservice/types"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/domain"
+	"github.com/agglayer/aggkit/aggkit/db"
 	"github.com/stretchr/testify/require"
 )
 

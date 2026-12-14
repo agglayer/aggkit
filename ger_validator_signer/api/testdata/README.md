@@ -1,7 +1,7 @@
 # Golden fixtures of the GER validator REST API
 
 These files define the wire contract between the AggOracle (client, `aggoracle/gervalidator`) and the
-GER validator (`tools/ger_validator_signer`, server). Both live in different Go modules that don't import each
+GER validator (`ger_validator_signer`, server). Both live in different Go modules that don't import each
 other, so the fixtures are what keeps them compatible: the tests of each side read these same files.
 
 - `sign_request.json`: body of `POST /v1/ger/sign`.

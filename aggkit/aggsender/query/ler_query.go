@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"math/big"
 
-	"github.com/agglayer/aggkit/aggsender/types"
-	bridgesynctypes "github.com/agglayer/aggkit/bridgesync/types"
-	aggkitcommon "github.com/agglayer/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/aggsender/types"
+	bridgesynctypes "github.com/agglayer/aggkit/aggkit/bridgesync/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
 	"github.com/ethereum/go-ethereum/common"
 )
 

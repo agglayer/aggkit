@@ -5,10 +5,10 @@ import (
 	"testing"
 
 	v1types "buf.build/gen/go/agglayer/interop/protocolbuffers/go/agglayer/interop/types/v1"
-	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
-	bridgetypes "github.com/agglayer/aggkit/bridgesync/types"
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	"github.com/agglayer/aggkit/tree"
+	agglayertypes "github.com/agglayer/aggkit/aggkit/agglayer/types"
+	bridgetypes "github.com/agglayer/aggkit/aggkit/bridgesync/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/tree"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 )

@@ -16,14 +16,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/agglayer/aggkit/bridgeservice/client"
-	"github.com/agglayer/aggkit/bridgeservicefinder"
-	"github.com/agglayer/aggkit/bridgetracker"
-	"github.com/agglayer/aggkit/bridgetracker/types"
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	"github.com/agglayer/aggkit/etherman"
-	ethermanconfig "github.com/agglayer/aggkit/etherman/config"
-	aggkittypes "github.com/agglayer/aggkit/types"
+	"github.com/agglayer/aggkit/aggkit/bridgeservice/client"
+	"github.com/agglayer/aggkit/aggkit/bridgeservicefinder"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/etherman"
+	ethermanconfig "github.com/agglayer/aggkit/aggkit/etherman/config"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 	"github.com/ethereum/go-ethereum/common"
 )
 

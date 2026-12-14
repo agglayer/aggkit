@@ -1,7 +1,7 @@
 package claimsync
 
 import (
-	claimsynctypes "github.com/agglayer/aggkit/claimsync/types"
+	claimsynctypes "github.com/agglayer/aggkit/aggkit/claimsync/types"
 )
 
 // ClaimType is an alias for claimsynctypes.ClaimType

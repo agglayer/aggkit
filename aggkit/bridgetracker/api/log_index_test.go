@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agglayer/aggkit/bridgetracker/domain"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/domain"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"

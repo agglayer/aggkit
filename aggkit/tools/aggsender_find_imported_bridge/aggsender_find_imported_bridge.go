@@ -7,10 +7,10 @@ import (
 	"math/big"
 	"os"
 
-	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
-	"github.com/agglayer/aggkit/aggsender/apiclient"
-	"github.com/agglayer/aggkit/bridgesync"
-	"github.com/agglayer/aggkit/log"
+	agglayertypes "github.com/agglayer/aggkit/aggkit/agglayer/types"
+	"github.com/agglayer/aggkit/aggkit/aggsender/apiclient"
+	"github.com/agglayer/aggkit/aggkit/bridgesync"
+	"github.com/agglayer/aggkit/aggkit/log"
 )
 
 const (

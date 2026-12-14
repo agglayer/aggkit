@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agglayer/aggkit/aggsender/mocks"
-	"github.com/agglayer/aggkit/aggsender/types"
+	"github.com/agglayer/aggkit/aggkit/aggsender/mocks"
+	"github.com/agglayer/aggkit/aggkit/aggsender/types"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"

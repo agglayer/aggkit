@@ -3,7 +3,7 @@ package sync
 import (
 	"errors"
 
-	aggkitcommon "github.com/agglayer/aggkit/common"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
 )
 
 // ErrAppendNotReadyYet can be wrapped by a LogAppender error when the failure is an expected, transient

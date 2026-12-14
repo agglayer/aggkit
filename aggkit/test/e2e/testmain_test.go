@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agglayer/aggkit/log"
-	"github.com/agglayer/aggkit/test/e2e/envs"
+	"github.com/agglayer/aggkit/aggkit/log"
+	"github.com/agglayer/aggkit/aggkit/test/e2e/envs"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 )
 

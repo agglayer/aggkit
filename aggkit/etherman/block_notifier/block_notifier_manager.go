@@ -4,9 +4,9 @@ import (
 	"context"
 	"sync"
 
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	ethermantypes "github.com/agglayer/aggkit/etherman/types"
-	aggkittypes "github.com/agglayer/aggkit/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	ethermantypes "github.com/agglayer/aggkit/aggkit/etherman/types"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 )
 
 // BlockNotifierManager manages multiple BlockNotifiers for different finality types.

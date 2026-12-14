@@ -6,9 +6,9 @@ import (
 	"os"
 	"testing"
 
-	"github.com/agglayer/aggkit/log"
-	aggkittypes "github.com/agglayer/aggkit/types"
-	mockaggkittypes "github.com/agglayer/aggkit/types/mocks"
+	"github.com/agglayer/aggkit/aggkit/log"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
+	mockaggkittypes "github.com/agglayer/aggkit/aggkit/types/mocks"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/rpc"

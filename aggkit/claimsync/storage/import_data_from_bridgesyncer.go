@@ -8,10 +8,10 @@ import (
 	"os"
 	"strings"
 
-	"github.com/agglayer/aggkit/claimsync/storage/migrations"
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	"github.com/agglayer/aggkit/db"
-	"github.com/agglayer/aggkit/log"
+	"github.com/agglayer/aggkit/aggkit/claimsync/storage/migrations"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/db"
+	"github.com/agglayer/aggkit/aggkit/log"
 )
 
 // requiredBridgeTables are the bridgesync tables that must all exist for the import to proceed.

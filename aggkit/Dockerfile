@@ -15,8 +15,15 @@ RUN go mod download
 # Copy source and build
 COPY . .
 
+# The build context has no .git: the version information comes as build arguments (make build-docker passes them)
+ARG VERSION=v0.0.0-dev
+ARG GIT_REV=unknown
+ARG GIT_BRANCH=unknown
+ARG BUILD_DATE=unknown
+
 # Compile binary
-RUN make build-aggkit build-aggkit-proxy build-tools
+RUN make build-aggkit build-aggkit-proxy build-tools \
+    VERSION="${VERSION}" GITREV="${GIT_REV}" GITBRANCH="${GIT_BRANCH}" DATE="${BUILD_DATE}"
 
 # ================================
 # STAGE 2: Final runtime image

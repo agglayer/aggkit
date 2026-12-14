@@ -9,9 +9,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/agglayer/aggkit/log"
-	exitcertificate "github.com/agglayer/aggkit/tools/exit_certificate"
-	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive"
+	"github.com/agglayer/aggkit/aggkit/log"
+	exitcertificate "github.com/agglayer/aggkit/aggkit/tools/exit_certificate"
+	"github.com/agglayer/aggkit/aggkit/tools/exit_certificate/runarchive"
 )
 
 // servedRun is a loaded exit_certificate run: the claimer that serves it and what /health says about it.

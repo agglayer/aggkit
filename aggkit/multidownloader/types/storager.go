@@ -3,8 +3,8 @@ package types
 import (
 	"context"
 
-	dbtypes "github.com/agglayer/aggkit/db/types"
-	aggkittypes "github.com/agglayer/aggkit/types"
+	dbtypes "github.com/agglayer/aggkit/aggkit/db/types"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 )

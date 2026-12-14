@@ -3,8 +3,8 @@ package domain
 import (
 	"context"
 
-	"github.com/agglayer/aggkit/bridgetracker/types"
-	aggkitcommon "github.com/agglayer/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
 )
 
 // isBackfillable reports whether a step skipped by the claimed-bridge fallback (see

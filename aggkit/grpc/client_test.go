@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agglayer/aggkit"
-	"github.com/agglayer/aggkit/config/types"
+	"github.com/agglayer/aggkit/aggkit"
+	"github.com/agglayer/aggkit/aggkit/config/types"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"

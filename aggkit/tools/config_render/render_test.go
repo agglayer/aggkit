@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/agglayer/aggkit/config"
+	"github.com/agglayer/aggkit/aggkit/config"
 	"github.com/stretchr/testify/require"
 )
 

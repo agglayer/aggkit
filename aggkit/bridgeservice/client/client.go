@@ -14,10 +14,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/agglayer/aggkit/bridgeservice/feeestimate"
-	"github.com/agglayer/aggkit/bridgeservice/types"
-	"github.com/agglayer/aggkit/bridgesync"
-	aggkitcommon "github.com/agglayer/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/bridgeservice/feeestimate"
+	"github.com/agglayer/aggkit/aggkit/bridgeservice/types"
+	"github.com/agglayer/aggkit/aggkit/bridgesync"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
 	"github.com/ethereum/go-ethereum/common"
 )
 

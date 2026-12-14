@@ -5,8 +5,8 @@ package mocks
 import (
 	context "context"
 
-	l1infotreesync "github.com/agglayer/aggkit/l1infotreesync"
-	types "github.com/agglayer/aggkit/tree/types"
+	l1infotreesync "github.com/agglayer/aggkit/aggkit/l1infotreesync"
+	types "github.com/agglayer/aggkit/aggkit/tree/types"
 	common "github.com/ethereum/go-ethereum/common"
 	mock "github.com/stretchr/testify/mock"
 )

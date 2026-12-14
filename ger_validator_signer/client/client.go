@@ -20,8 +20,8 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/agglayer/aggkit/tools/ger_validator_signer/api"
-	"github.com/agglayer/aggkit/tools/ger_validator_signer/signer"
+	"github.com/agglayer/aggkit/ger_validator_signer/api"
+	"github.com/agglayer/aggkit/ger_validator_signer/signer"
 	"github.com/ethereum/go-ethereum/common"
 )
 

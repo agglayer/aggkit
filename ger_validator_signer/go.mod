@@ -1,4 +1,4 @@
-module github.com/agglayer/aggkit/tools/ger_validator_signer
+module github.com/agglayer/aggkit/ger_validator_signer
 
 go 1.27.0
 

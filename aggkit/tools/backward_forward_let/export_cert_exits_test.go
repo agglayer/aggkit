@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
-	bridgetypes "github.com/agglayer/aggkit/bridgesync/types"
+	agglayertypes "github.com/agglayer/aggkit/aggkit/agglayer/types"
+	bridgetypes "github.com/agglayer/aggkit/aggkit/bridgesync/types"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 	"github.com/urfave/cli/v2"

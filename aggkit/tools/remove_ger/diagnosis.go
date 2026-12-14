@@ -8,12 +8,12 @@ import (
 	"math/big"
 	"strings"
 
-	"github.com/agglayer/aggkit/bridgeservice/client"
-	bridgetypes "github.com/agglayer/aggkit/bridgeservice/types"
-	"github.com/agglayer/aggkit/bridgesync"
-	claimsynctypes "github.com/agglayer/aggkit/claimsync/types"
-	"github.com/agglayer/aggkit/l1infotreesync"
-	"github.com/agglayer/aggkit/log"
+	"github.com/agglayer/aggkit/aggkit/bridgeservice/client"
+	bridgetypes "github.com/agglayer/aggkit/aggkit/bridgeservice/types"
+	"github.com/agglayer/aggkit/aggkit/bridgesync"
+	claimsynctypes "github.com/agglayer/aggkit/aggkit/claimsync/types"
+	"github.com/agglayer/aggkit/aggkit/l1infotreesync"
+	"github.com/agglayer/aggkit/aggkit/log"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 )

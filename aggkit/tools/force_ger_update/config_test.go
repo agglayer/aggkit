@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	configtypes "github.com/agglayer/aggkit/config/types"
+	configtypes "github.com/agglayer/aggkit/aggkit/config/types"
 	signertypes "github.com/agglayer/go_signer/signer/types"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"

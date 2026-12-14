@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"time"
 
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	mdrsynctypes "github.com/agglayer/aggkit/multidownloader/sync/types"
-	mdrtypes "github.com/agglayer/aggkit/multidownloader/types"
-	"github.com/agglayer/aggkit/sync"
-	aggkittypes "github.com/agglayer/aggkit/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	mdrsynctypes "github.com/agglayer/aggkit/aggkit/multidownloader/sync/types"
+	mdrtypes "github.com/agglayer/aggkit/aggkit/multidownloader/types"
+	"github.com/agglayer/aggkit/aggkit/sync"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 	"github.com/ethereum/go-ethereum/core/types"
 )
 

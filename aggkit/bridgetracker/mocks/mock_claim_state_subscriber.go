@@ -3,7 +3,7 @@
 package mocks
 
 import (
-	bridgetracker "github.com/agglayer/aggkit/bridgetracker"
+	bridgetracker "github.com/agglayer/aggkit/aggkit/bridgetracker"
 	mock "github.com/stretchr/testify/mock"
 )
 

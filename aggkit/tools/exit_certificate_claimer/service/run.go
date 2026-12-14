@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"syscall"
 
-	"github.com/agglayer/aggkit/log"
-	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive"
+	"github.com/agglayer/aggkit/aggkit/log"
+	"github.com/agglayer/aggkit/aggkit/tools/exit_certificate/runarchive"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/urfave/cli/v2"
 )

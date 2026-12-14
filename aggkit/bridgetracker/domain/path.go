@@ -1,7 +1,7 @@
 package domain
 
 import (
-	"github.com/agglayer/aggkit/bridgetracker/types"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/types"
 )
 
 // ExpectedPath returns the fixed sequence of steps a bridge of the given type goes through

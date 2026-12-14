@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	configtypes "github.com/agglayer/aggkit/config/types"
+	configtypes "github.com/agglayer/aggkit/aggkit/config/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )

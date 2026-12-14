@@ -3,8 +3,8 @@ package multidownloader
 import (
 	"fmt"
 
-	dbtypes "github.com/agglayer/aggkit/db/types"
-	mdrtypes "github.com/agglayer/aggkit/multidownloader/types"
+	dbtypes "github.com/agglayer/aggkit/aggkit/db/types"
+	mdrtypes "github.com/agglayer/aggkit/aggkit/multidownloader/types"
 	"github.com/ethereum/go-ethereum/common"
 )
 

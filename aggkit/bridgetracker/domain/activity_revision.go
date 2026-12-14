@@ -7,7 +7,7 @@ import (
 	"hash"
 	"strings"
 
-	"github.com/agglayer/aggkit/bridgetracker/types"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/types"
 )
 
 // ActivityRevisionPrefix is the scheme version every revision string starts with. The scheme is

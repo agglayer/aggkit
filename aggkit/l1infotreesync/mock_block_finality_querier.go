@@ -5,8 +5,8 @@ package l1infotreesync
 import (
 	context "context"
 
-	multidownloadertypes "github.com/agglayer/aggkit/multidownloader/types"
-	types "github.com/agglayer/aggkit/types"
+	multidownloadertypes "github.com/agglayer/aggkit/aggkit/multidownloader/types"
+	types "github.com/agglayer/aggkit/aggkit/types"
 	mock "github.com/stretchr/testify/mock"
 )
 

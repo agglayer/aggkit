@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agglayer/aggkit/bridgeservice/feeestimate"
-	"github.com/agglayer/aggkit/bridgeservice/types"
-	"github.com/agglayer/aggkit/bridgesync"
+	"github.com/agglayer/aggkit/aggkit/bridgeservice/feeestimate"
+	"github.com/agglayer/aggkit/aggkit/bridgeservice/types"
+	"github.com/agglayer/aggkit/aggkit/bridgesync"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 )

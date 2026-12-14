@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	cfgtypes "github.com/agglayer/aggkit/config/types"
-	aggkittypes "github.com/agglayer/aggkit/types"
+	cfgtypes "github.com/agglayer/aggkit/aggkit/config/types"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 	common "github.com/ethereum/go-ethereum/common"
 	"github.com/russross/meddler"
 	"github.com/stretchr/testify/require"

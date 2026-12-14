@@ -7,7 +7,7 @@ import (
 
 	common "github.com/ethereum/go-ethereum/common"
 
-	feeestimate "github.com/agglayer/aggkit/bridgeservice/feeestimate"
+	feeestimate "github.com/agglayer/aggkit/aggkit/bridgeservice/feeestimate"
 
 	mock "github.com/stretchr/testify/mock"
 )

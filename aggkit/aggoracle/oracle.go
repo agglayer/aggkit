@@ -6,10 +6,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/agglayer/aggkit/aggoracle/metrics"
-	"github.com/agglayer/aggkit/l1infotreesync"
-	"github.com/agglayer/aggkit/log"
-	"github.com/agglayer/aggkit/types"
+	"github.com/agglayer/aggkit/aggkit/aggoracle/metrics"
+	"github.com/agglayer/aggkit/aggkit/l1infotreesync"
+	"github.com/agglayer/aggkit/aggkit/log"
+	"github.com/agglayer/aggkit/aggkit/types"
 	"github.com/ethereum/go-ethereum/common"
 )
 

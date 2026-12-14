@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	bridgeservicetypes "github.com/agglayer/aggkit/bridgeservice/types"
-	"github.com/agglayer/aggkit/bridgetracker/types"
+	bridgeservicetypes "github.com/agglayer/aggkit/aggkit/bridgeservice/types"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/types"
 	"github.com/ethereum/go-ethereum/common"
 )
 

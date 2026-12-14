@@ -7,8 +7,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/agglayer/aggkit/aggsender/types"
-	aggkittypes "github.com/agglayer/aggkit/types"
+	"github.com/agglayer/aggkit/aggkit/aggsender/types"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 	"github.com/ethereum/go-ethereum/common"
 	"golang.org/x/sync/singleflight"
 )

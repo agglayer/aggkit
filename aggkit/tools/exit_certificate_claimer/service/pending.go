@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	exitcertificate "github.com/agglayer/aggkit/tools/exit_certificate"
+	exitcertificate "github.com/agglayer/aggkit/aggkit/tools/exit_certificate"
 )
 
 // LoadPendingBridges reads the exit_certificate PENDING_CLAIMS step output (step-pending-l2-bridges.json).

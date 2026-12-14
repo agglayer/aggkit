@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	exitcertificate "github.com/agglayer/aggkit/tools/exit_certificate"
+	exitcertificate "github.com/agglayer/aggkit/aggkit/tools/exit_certificate"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 )

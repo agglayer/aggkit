@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agglayer/aggkit/test/contracts/bridgeeventimpostor"
-	"github.com/agglayer/aggkit/test/e2e/envs"
+	"github.com/agglayer/aggkit/aggkit/test/contracts/bridgeeventimpostor"
+	"github.com/agglayer/aggkit/aggkit/test/e2e/envs"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	ethtypes "github.com/ethereum/go-ethereum/core/types"

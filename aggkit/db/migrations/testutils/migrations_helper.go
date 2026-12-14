@@ -6,9 +6,9 @@ import (
 	"os"
 	"testing"
 
-	"github.com/agglayer/aggkit/db"
-	"github.com/agglayer/aggkit/db/types"
-	"github.com/agglayer/aggkit/log"
+	"github.com/agglayer/aggkit/aggkit/db"
+	"github.com/agglayer/aggkit/aggkit/db/types"
+	"github.com/agglayer/aggkit/aggkit/log"
 	migrate "github.com/rubenv/sql-migrate"
 	"github.com/stretchr/testify/require"
 )

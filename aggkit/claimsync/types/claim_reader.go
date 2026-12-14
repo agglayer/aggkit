@@ -4,7 +4,7 @@ import (
 	"context"
 	"math/big"
 
-	dbtypes "github.com/agglayer/aggkit/db/types"
+	dbtypes "github.com/agglayer/aggkit/aggkit/db/types"
 	"github.com/ethereum/go-ethereum/common"
 )
 

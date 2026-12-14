@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
-	"github.com/agglayer/aggkit/db"
-	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive"
-	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive/archivetest"
+	agglayertypes "github.com/agglayer/aggkit/aggkit/agglayer/types"
+	"github.com/agglayer/aggkit/aggkit/db"
+	"github.com/agglayer/aggkit/aggkit/tools/exit_certificate/runarchive"
+	"github.com/agglayer/aggkit/aggkit/tools/exit_certificate/runarchive/archivetest"
 	"github.com/stretchr/testify/require"
 )
 

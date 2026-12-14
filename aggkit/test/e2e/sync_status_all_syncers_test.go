@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agglayer/aggkit/bridgeservice/client"
-	"github.com/agglayer/aggkit/bridgeservice/types"
-	"github.com/agglayer/aggkit/test/e2e/envs"
+	"github.com/agglayer/aggkit/aggkit/bridgeservice/client"
+	"github.com/agglayer/aggkit/aggkit/bridgeservice/types"
+	"github.com/agglayer/aggkit/aggkit/test/e2e/envs"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/stretchr/testify/require"
 )

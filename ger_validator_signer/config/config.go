@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/agglayer/aggkit/tools/ger_validator_signer/finality"
+	"github.com/agglayer/aggkit/ger_validator_signer/finality"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/pelletier/go-toml/v2"
 )

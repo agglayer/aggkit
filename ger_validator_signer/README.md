@@ -8,7 +8,7 @@ The documentation is in [`docs/gervalidator.md`](../../docs/gervalidator.md).
 
 ## It is its own Go module
 
-`tools/ger_validator_signer` has its own `go.mod`, its own `Dockerfile` and its own image. It **doesn't import aggkit**,
+`ger_validator_signer` has its own `go.mod`, its own `Dockerfile` and its own image. It **doesn't import aggkit**,
 and aggkit doesn't import it, to keep the dependencies small and the code easy to audit. Because of that:
 
 - `go build ./...` from the root of the repository doesn't see it. Use the `*-ger_validator_signer` targets of the
@@ -17,7 +17,7 @@ and aggkit doesn't import it, to keep the dependencies small and the code easy t
   [`api/testdata`](api/testdata/README.md) are what keeps both sides compatible: the tests of both read them.
 - Mocks are generated with mockery from this directory (`.mockery.yaml`).
 - To work on it with an IDE from the root of the repository, create a `go.work` (it is ignored by git):
-  `go work init . ./tools/ger_validator_signer`. Mind that, with a `go.work`, `go ./...` from the root includes both
+  `go work init . ./ger_validator_signer`. Mind that, with a `go.work`, `go ./...` from the root includes both
   modules and resolves their dependencies together, which is not what CI does: remove it (or use `GOWORK=off`) before
   running the root targets.
 

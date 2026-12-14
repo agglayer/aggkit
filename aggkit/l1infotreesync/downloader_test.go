@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/0xPolygon/cdk-contracts-tooling/contracts/aggchain-multisig/agglayerger"
-	aggkittypesmocks "github.com/agglayer/aggkit/types/mocks"
+	aggkittypesmocks "github.com/agglayer/aggkit/aggkit/types/mocks"
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/mock"

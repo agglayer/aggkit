@@ -4,9 +4,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agglayer/aggkit/bridgetracker"
-	"github.com/agglayer/aggkit/bridgetracker/domain"
-	aggkittypes "github.com/agglayer/aggkit/types"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/domain"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"

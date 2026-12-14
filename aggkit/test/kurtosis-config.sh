@@ -25,7 +25,7 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 LOCAL_CONFIG_DIR="$SCRIPT_DIR/config"
 LOCAL_CONFIG_FILE="$LOCAL_CONFIG_DIR/aggkit-config.toml"
 KURTOSIS_TEMPLATE_REL_PATH="templates/aggkit/aggkit-config.toml"
-WORKFLOW_FILE="$PROJECT_ROOT/.github/workflows/test-e2e.yml"
+WORKFLOW_FILE="$PROJECT_ROOT/../.github/workflows/test-e2e.yml"
 KURTOSIS_CDK_REPO_URL="https://github.com/0xPolygon/kurtosis-cdk.git"
 TEMP_CLONE_DIR=""
 

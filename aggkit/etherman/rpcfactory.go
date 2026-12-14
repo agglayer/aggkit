@@ -4,10 +4,10 @@ import (
 	"context"
 	"fmt"
 
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	ethermanconfig "github.com/agglayer/aggkit/etherman/config"
-	"github.com/agglayer/aggkit/log"
-	aggkittypes "github.com/agglayer/aggkit/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	ethermanconfig "github.com/agglayer/aggkit/aggkit/etherman/config"
+	"github.com/agglayer/aggkit/aggkit/log"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 )
 
 // NewRPCClient creates a new RPC client based on the provided configuration.

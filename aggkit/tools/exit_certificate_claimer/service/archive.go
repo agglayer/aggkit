@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"path/filepath"
 
-	"github.com/agglayer/aggkit/log"
-	exitcertificate "github.com/agglayer/aggkit/tools/exit_certificate"
-	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive"
+	"github.com/agglayer/aggkit/aggkit/log"
+	exitcertificate "github.com/agglayer/aggkit/aggkit/tools/exit_certificate"
+	"github.com/agglayer/aggkit/aggkit/tools/exit_certificate/runarchive"
 )
 
 // Run data files the claimer reads from an archived run (the exit_certificate output directory names).

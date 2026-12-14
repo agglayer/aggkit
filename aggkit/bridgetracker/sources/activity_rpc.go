@@ -6,12 +6,12 @@ import (
 	"math/big"
 
 	"github.com/0xPolygon/cdk-contracts-tooling/contracts/aggchain-multisig/agglayerbridge"
-	"github.com/agglayer/aggkit/bridgeservice"
-	"github.com/agglayer/aggkit/bridgesync"
-	"github.com/agglayer/aggkit/bridgetracker/domain"
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	aggkitlog "github.com/agglayer/aggkit/log"
-	aggkittypes "github.com/agglayer/aggkit/types"
+	"github.com/agglayer/aggkit/aggkit/bridgeservice"
+	"github.com/agglayer/aggkit/aggkit/bridgesync"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/domain"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	aggkitlog "github.com/agglayer/aggkit/aggkit/log"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 )

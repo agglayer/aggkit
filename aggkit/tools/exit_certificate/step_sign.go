@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 
-	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
-	"github.com/agglayer/aggkit/aggsender/validator"
-	"github.com/agglayer/aggkit/log"
+	agglayertypes "github.com/agglayer/aggkit/aggkit/agglayer/types"
+	"github.com/agglayer/aggkit/aggkit/aggsender/validator"
+	"github.com/agglayer/aggkit/aggkit/log"
 	"github.com/agglayer/go_signer/signer"
 )
 

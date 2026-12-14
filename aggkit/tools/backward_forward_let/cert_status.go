@@ -7,9 +7,9 @@ import (
 	"os"
 	"time"
 
-	"github.com/agglayer/aggkit/agglayer"
-	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
-	"github.com/agglayer/aggkit/log"
+	"github.com/agglayer/aggkit/aggkit/agglayer"
+	agglayertypes "github.com/agglayer/aggkit/aggkit/agglayer/types"
+	"github.com/agglayer/aggkit/aggkit/log"
 	"github.com/urfave/cli/v2"
 )
 

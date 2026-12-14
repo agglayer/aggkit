@@ -8,8 +8,8 @@ import (
 
 	// Both packages are referenced by the swagger annotations below only; swag resolves
 	// annotation types through blank imports too (packages.findPackagePathFromImports).
-	_ "github.com/agglayer/aggkit/bridgeservice/feeestimate"
-	_ "github.com/agglayer/aggkit/bridgeservice/types"
+	_ "github.com/agglayer/aggkit/aggkit/bridgeservice/feeestimate"
+	_ "github.com/agglayer/aggkit/aggkit/bridgeservice/types"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/gin-gonic/gin"
 )

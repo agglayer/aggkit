@@ -5,7 +5,7 @@ import (
 	"net"
 	"strings"
 
-	"github.com/agglayer/aggkit/config/types"
+	"github.com/agglayer/aggkit/aggkit/config/types"
 )
 
 // DefaultMaxRequestBodyBytes is the request body size limit a REST server

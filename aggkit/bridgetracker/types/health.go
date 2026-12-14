@@ -3,7 +3,7 @@ package types
 import (
 	"time"
 
-	"github.com/agglayer/aggkit"
+	"github.com/agglayer/aggkit/aggkit"
 )
 
 // HealthStatusOK is the value of HealthResponse.Status: the endpoint always

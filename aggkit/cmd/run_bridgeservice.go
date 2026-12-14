@@ -3,17 +3,17 @@ package main
 import (
 	"fmt"
 
-	"github.com/agglayer/aggkit/bridgeservice"
-	"github.com/agglayer/aggkit/bridgeservice/feeestimate"
-	bridgetypes "github.com/agglayer/aggkit/bridgeservice/types"
-	"github.com/agglayer/aggkit/bridgesync"
-	"github.com/agglayer/aggkit/claimsync"
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	"github.com/agglayer/aggkit/config"
-	"github.com/agglayer/aggkit/l1infotreesync"
-	"github.com/agglayer/aggkit/l2gersync"
-	"github.com/agglayer/aggkit/log"
-	aggkittypes "github.com/agglayer/aggkit/types"
+	"github.com/agglayer/aggkit/aggkit/bridgeservice"
+	"github.com/agglayer/aggkit/aggkit/bridgeservice/feeestimate"
+	bridgetypes "github.com/agglayer/aggkit/aggkit/bridgeservice/types"
+	"github.com/agglayer/aggkit/aggkit/bridgesync"
+	"github.com/agglayer/aggkit/aggkit/claimsync"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/config"
+	"github.com/agglayer/aggkit/aggkit/l1infotreesync"
+	"github.com/agglayer/aggkit/aggkit/l2gersync"
+	"github.com/agglayer/aggkit/aggkit/log"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 	"github.com/ethereum/go-ethereum/common"
 )
 

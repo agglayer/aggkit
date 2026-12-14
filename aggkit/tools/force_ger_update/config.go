@@ -6,8 +6,8 @@ import (
 	"strings"
 
 	"github.com/0xPolygon/zkevm-ethtx-manager/ethtxmanager"
-	aggkitConfig "github.com/agglayer/aggkit/config"
-	configtypes "github.com/agglayer/aggkit/config/types"
+	aggkitConfig "github.com/agglayer/aggkit/aggkit/config"
+	configtypes "github.com/agglayer/aggkit/aggkit/config/types"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/mitchellh/mapstructure"
 	"github.com/spf13/viper"

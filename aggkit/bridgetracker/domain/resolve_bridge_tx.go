@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/agglayer/aggkit/bridgetracker/types"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/types"
 )
 
 // ErrBridgeTxNotFound is returned by BridgeEventSource.FindBridge when the transaction does

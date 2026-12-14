@@ -3,9 +3,9 @@ package main
 import (
 	"os"
 
-	"github.com/agglayer/aggkit"
-	"github.com/agglayer/aggkit/log"
-	proxyconfig "github.com/agglayer/aggkit/proxy/config"
+	"github.com/agglayer/aggkit/aggkit"
+	"github.com/agglayer/aggkit/aggkit/log"
+	proxyconfig "github.com/agglayer/aggkit/aggkit/proxy/config"
 	"github.com/urfave/cli/v2"
 )
 

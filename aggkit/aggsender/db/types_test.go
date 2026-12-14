@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/agglayer/aggkit/aggsender/types"
+	"github.com/agglayer/aggkit/aggkit/aggsender/types"
 	"github.com/stretchr/testify/require"
 )
 

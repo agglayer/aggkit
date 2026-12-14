@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"os"
 
-	aggkit "github.com/agglayer/aggkit"
-	"github.com/agglayer/aggkit/tools/force_ger_update"
+	aggkit "github.com/agglayer/aggkit/aggkit"
+	"github.com/agglayer/aggkit/aggkit/tools/force_ger_update"
 	"github.com/urfave/cli/v2"
 )
 

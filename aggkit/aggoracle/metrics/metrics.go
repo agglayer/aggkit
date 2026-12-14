@@ -3,7 +3,7 @@ package metrics
 import (
 	"time"
 
-	"github.com/agglayer/aggkit/prometheus"
+	"github.com/agglayer/aggkit/aggkit/prometheus"
 	prometheusclient "github.com/prometheus/client_golang/prometheus"
 )
 

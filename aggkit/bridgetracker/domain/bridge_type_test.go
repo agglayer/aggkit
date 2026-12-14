@@ -3,7 +3,7 @@ package domain
 import (
 	"testing"
 
-	"github.com/agglayer/aggkit/bridgetracker/types"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/types"
 	"github.com/stretchr/testify/require"
 )
 

@@ -3,7 +3,7 @@ package feeestimate
 import (
 	"math/big"
 
-	"github.com/agglayer/aggkit/bridgeservice/types"
+	"github.com/agglayer/aggkit/aggkit/bridgeservice/types"
 )
 
 // costOf returns what a transaction of gasUnits costs at gasPrice, in wei of the network's

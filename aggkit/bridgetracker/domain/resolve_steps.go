@@ -6,8 +6,8 @@ import (
 	"reflect"
 	"time"
 
-	"github.com/agglayer/aggkit/bridgetracker/types"
-	aggkitcommon "github.com/agglayer/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
 )
 
 // maxErrorDescriptions caps how many entries an ErrorStep.Description accumulates across

@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
-	bridgetypes "github.com/agglayer/aggkit/bridgesync/types"
-	"github.com/agglayer/aggkit/tools/exit_certificate/bridgesyncerlite"
+	agglayertypes "github.com/agglayer/aggkit/aggkit/agglayer/types"
+	bridgetypes "github.com/agglayer/aggkit/aggkit/bridgesync/types"
+	"github.com/agglayer/aggkit/aggkit/tools/exit_certificate/bridgesyncerlite"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 )

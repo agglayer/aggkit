@@ -3,7 +3,7 @@ package db
 import (
 	"sync"
 
-	"github.com/agglayer/aggkit/bridgetracker/domain"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/domain"
 )
 
 // activityRevisionCache keeps the revision GetActivityRevision last computed for each owner (see

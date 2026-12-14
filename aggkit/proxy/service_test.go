@@ -7,10 +7,10 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/agglayer/aggkit/bridgeservice"
-	"github.com/agglayer/aggkit/bridgeservicefinder"
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	"github.com/agglayer/aggkit/log"
+	"github.com/agglayer/aggkit/aggkit/bridgeservice"
+	"github.com/agglayer/aggkit/aggkit/bridgeservicefinder"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/log"
 	"github.com/stretchr/testify/require"
 )
 

@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/agglayer/aggkit/log"
+	"github.com/agglayer/aggkit/aggkit/log"
 	"golang.org/x/time/rate"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"

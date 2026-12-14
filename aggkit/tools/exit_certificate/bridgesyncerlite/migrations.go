@@ -1,9 +1,9 @@
 package bridgesyncerlite
 
 import (
-	"github.com/agglayer/aggkit/db"
-	dbtypes "github.com/agglayer/aggkit/db/types"
-	treemigrations "github.com/agglayer/aggkit/tree/migrations"
+	"github.com/agglayer/aggkit/aggkit/db"
+	dbtypes "github.com/agglayer/aggkit/aggkit/db/types"
+	treemigrations "github.com/agglayer/aggkit/aggkit/tree/migrations"
 )
 
 // bridgeTableMigration creates the single table this lite syncer persists: one row per BridgeEvent

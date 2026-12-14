@@ -6,9 +6,9 @@ import (
 	"testing"
 
 	"github.com/0xPolygon/cdk-contracts-tooling/contracts/aggchain-multisig/agglayerbridgel2"
-	"github.com/agglayer/aggkit/bridgesync"
-	claimsynctypes "github.com/agglayer/aggkit/claimsync/types"
-	"github.com/agglayer/aggkit/l1infotreesync"
+	"github.com/agglayer/aggkit/aggkit/bridgesync"
+	claimsynctypes "github.com/agglayer/aggkit/aggkit/claimsync/types"
+	"github.com/agglayer/aggkit/aggkit/l1infotreesync"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"

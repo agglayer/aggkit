@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/agglayer/aggkit/agglayer"
-	"github.com/agglayer/aggkit/log"
+	"github.com/agglayer/aggkit/aggkit/agglayer"
+	"github.com/agglayer/aggkit/aggkit/log"
 	"github.com/ethereum/go-ethereum/common"
 )
 

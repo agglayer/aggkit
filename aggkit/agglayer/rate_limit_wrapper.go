@@ -6,8 +6,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/agglayer/aggkit/agglayer/types"
-	aggkitcommon "github.com/agglayer/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/agglayer/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
 	ethCommon "github.com/ethereum/go-ethereum/common"
 )
 

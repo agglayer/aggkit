@@ -3,10 +3,10 @@ package blocknotifier
 import (
 	"testing"
 
-	ethermantypes "github.com/agglayer/aggkit/etherman/types"
-	ethermantypesmocks "github.com/agglayer/aggkit/etherman/types/mocks"
-	"github.com/agglayer/aggkit/log"
-	aggkittypes "github.com/agglayer/aggkit/types"
+	ethermantypes "github.com/agglayer/aggkit/aggkit/etherman/types"
+	ethermantypesmocks "github.com/agglayer/aggkit/aggkit/etherman/types/mocks"
+	"github.com/agglayer/aggkit/aggkit/log"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )

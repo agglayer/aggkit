@@ -1,8 +1,8 @@
 package metrics
 
 import (
-	"github.com/agglayer/aggkit/log"
-	"github.com/agglayer/aggkit/prometheus"
+	"github.com/agglayer/aggkit/aggkit/log"
+	"github.com/agglayer/aggkit/aggkit/prometheus"
 	prometheusClient "github.com/prometheus/client_golang/prometheus"
 )
 

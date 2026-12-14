@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agglayer/aggkit/bridgeservice/types"
+	"github.com/agglayer/aggkit/aggkit/bridgeservice/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
 )

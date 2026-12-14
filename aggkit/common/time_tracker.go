@@ -4,7 +4,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/agglayer/aggkit/log"
+	"github.com/agglayer/aggkit/aggkit/log"
 )
 
 type TimeTracker struct {

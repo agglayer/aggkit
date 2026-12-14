@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 	"sort"
 
-	"github.com/agglayer/aggkit/log"
-	"github.com/agglayer/aggkit/tools/exit_certificate/bridgesyncerlite"
+	"github.com/agglayer/aggkit/aggkit/log"
+	"github.com/agglayer/aggkit/aggkit/tools/exit_certificate/bridgesyncerlite"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 )

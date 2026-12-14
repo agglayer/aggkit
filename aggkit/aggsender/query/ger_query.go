@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"math"
 
-	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
-	"github.com/agglayer/aggkit/aggsender/types"
-	"github.com/agglayer/aggkit/l1infotreesync"
-	treetypes "github.com/agglayer/aggkit/tree/types"
+	agglayertypes "github.com/agglayer/aggkit/aggkit/agglayer/types"
+	"github.com/agglayer/aggkit/aggkit/aggsender/types"
+	"github.com/agglayer/aggkit/aggkit/l1infotreesync"
+	treetypes "github.com/agglayer/aggkit/aggkit/tree/types"
 	"github.com/ethereum/go-ethereum/common"
 )
 

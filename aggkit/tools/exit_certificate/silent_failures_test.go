@@ -14,8 +14,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
-	aggkittypes "github.com/agglayer/aggkit/types"
+	agglayertypes "github.com/agglayer/aggkit/aggkit/agglayer/types"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 )

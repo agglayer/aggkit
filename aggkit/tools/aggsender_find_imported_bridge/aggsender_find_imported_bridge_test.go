@@ -6,8 +6,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
-	"github.com/agglayer/aggkit/aggsender/apiclient"
+	agglayertypes "github.com/agglayer/aggkit/aggkit/agglayer/types"
+	"github.com/agglayer/aggkit/aggkit/aggsender/apiclient"
 	"github.com/stretchr/testify/require"
 )
 

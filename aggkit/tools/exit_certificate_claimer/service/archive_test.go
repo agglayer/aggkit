@@ -6,10 +6,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/agglayer/aggkit/log"
-	exitcertificate "github.com/agglayer/aggkit/tools/exit_certificate"
-	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive"
-	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive/archivetest"
+	"github.com/agglayer/aggkit/aggkit/log"
+	exitcertificate "github.com/agglayer/aggkit/aggkit/tools/exit_certificate"
+	"github.com/agglayer/aggkit/aggkit/tools/exit_certificate/runarchive"
+	"github.com/agglayer/aggkit/aggkit/tools/exit_certificate/runarchive/archivetest"
 	"github.com/stretchr/testify/require"
 )
 

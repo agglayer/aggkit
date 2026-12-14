@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agglayer/aggkit/sync"
-	aggkittypes "github.com/agglayer/aggkit/types"
+	"github.com/agglayer/aggkit/aggkit/sync"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 	"github.com/stretchr/testify/require"
 )
 

@@ -3,7 +3,7 @@ package e2e
 import (
 	"testing"
 
-	"github.com/agglayer/aggkit/bridgesync"
+	"github.com/agglayer/aggkit/aggkit/bridgesync"
 	"github.com/stretchr/testify/require"
 )
 

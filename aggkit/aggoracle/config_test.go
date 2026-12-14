@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agglayer/aggkit/aggoracle/chaingersender"
-	"github.com/agglayer/aggkit/config/types"
+	"github.com/agglayer/aggkit/aggkit/aggoracle/chaingersender"
+	"github.com/agglayer/aggkit/aggkit/config/types"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 )

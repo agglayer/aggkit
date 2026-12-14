@@ -5,8 +5,8 @@ import (
 	"errors"
 	"testing"
 
-	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
-	aggkitgrpc "github.com/agglayer/aggkit/grpc"
+	agglayertypes "github.com/agglayer/aggkit/aggkit/agglayer/types"
+	aggkitgrpc "github.com/agglayer/aggkit/aggkit/grpc"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 )

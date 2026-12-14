@@ -4,7 +4,7 @@ import (
 	"context"
 	"math/big"
 
-	aggkittypes "github.com/agglayer/aggkit/types"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 )
 
 type ClaimSyncer interface {

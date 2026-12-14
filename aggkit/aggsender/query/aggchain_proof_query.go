@@ -5,13 +5,13 @@ import (
 	"fmt"
 	"time"
 
-	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
-	"github.com/agglayer/aggkit/aggsender/converters"
-	"github.com/agglayer/aggkit/aggsender/metrics"
-	"github.com/agglayer/aggkit/aggsender/types"
-	"github.com/agglayer/aggkit/bridgesync"
-	claimsynctypes "github.com/agglayer/aggkit/claimsync/types"
-	"github.com/agglayer/aggkit/grpc"
+	agglayertypes "github.com/agglayer/aggkit/aggkit/agglayer/types"
+	"github.com/agglayer/aggkit/aggkit/aggsender/converters"
+	"github.com/agglayer/aggkit/aggkit/aggsender/metrics"
+	"github.com/agglayer/aggkit/aggkit/aggsender/types"
+	"github.com/agglayer/aggkit/aggkit/bridgesync"
+	claimsynctypes "github.com/agglayer/aggkit/aggkit/claimsync/types"
+	"github.com/agglayer/aggkit/aggkit/grpc"
 	"google.golang.org/grpc/codes"
 )
 

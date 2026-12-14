@@ -8,12 +8,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	"github.com/agglayer/aggkit/db/compatibility"
-	mdrsynctypes "github.com/agglayer/aggkit/multidownloader/sync/types"
-	mdrtypes "github.com/agglayer/aggkit/multidownloader/types"
-	aggkitsync "github.com/agglayer/aggkit/sync"
-	aggkittypes "github.com/agglayer/aggkit/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/db/compatibility"
+	mdrsynctypes "github.com/agglayer/aggkit/aggkit/multidownloader/sync/types"
+	mdrtypes "github.com/agglayer/aggkit/aggkit/multidownloader/types"
+	aggkitsync "github.com/agglayer/aggkit/aggkit/sync"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 )
 
 type EVMDriver struct {

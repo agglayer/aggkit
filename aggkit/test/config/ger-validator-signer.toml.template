@@ -1,4 +1,4 @@
-# Configuration of a GER validator (tools/ger_validator_signer) to run it locally against a kurtosis enclave.
+# Configuration of a GER validator (ger_validator_signer) to run it locally against a kurtosis enclave.
 # Rendered by scripts/local_config_helper.sh: see scripts/local_config.sh (aggoracle role). An unknown key is an error.
 
 # The L1 of the enclave, through the port that kurtosis publishes on the host

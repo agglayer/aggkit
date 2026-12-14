@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"os"
 
-	aggkit "github.com/agglayer/aggkit"
-	backward_forward_let "github.com/agglayer/aggkit/tools/backward_forward_let"
+	aggkit "github.com/agglayer/aggkit/aggkit"
+	backward_forward_let "github.com/agglayer/aggkit/aggkit/tools/backward_forward_let"
 	"github.com/urfave/cli/v2"
 )
 

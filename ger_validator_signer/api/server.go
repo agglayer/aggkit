@@ -19,8 +19,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/agglayer/aggkit/tools/ger_validator_signer/config"
-	"github.com/agglayer/aggkit/tools/ger_validator_signer/service"
+	"github.com/agglayer/aggkit/ger_validator_signer/config"
+	"github.com/agglayer/aggkit/ger_validator_signer/service"
 	"github.com/ethereum/go-ethereum/common"
 )
 

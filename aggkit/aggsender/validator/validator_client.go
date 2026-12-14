@@ -7,12 +7,12 @@ import (
 
 	nodev1 "buf.build/gen/go/agglayer/agglayer/protocolbuffers/go/agglayer/node/types/v1"
 	typesv1 "buf.build/gen/go/agglayer/interop/protocolbuffers/go/agglayer/interop/types/v1"
-	agglayergrpc "github.com/agglayer/aggkit/agglayer/grpc"
-	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
-	"github.com/agglayer/aggkit/aggsender/types"
-	v1 "github.com/agglayer/aggkit/aggsender/validator/proto/v1"
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	"github.com/agglayer/aggkit/grpc"
+	agglayergrpc "github.com/agglayer/aggkit/aggkit/agglayer/grpc"
+	agglayertypes "github.com/agglayer/aggkit/aggkit/agglayer/types"
+	"github.com/agglayer/aggkit/aggkit/aggsender/types"
+	v1 "github.com/agglayer/aggkit/aggkit/aggsender/validator/proto/v1"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/grpc"
 	"github.com/ethereum/go-ethereum/common"
 	"google.golang.org/protobuf/types/known/emptypb"
 )

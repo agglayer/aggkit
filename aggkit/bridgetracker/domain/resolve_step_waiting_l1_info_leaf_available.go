@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/agglayer/aggkit/bridgetracker/types"
-	aggkitcommon "github.com/agglayer/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
 )
 
 // L1InfoLeafAvailableSource is the driven port to the L1 info tree index for a bridge's own

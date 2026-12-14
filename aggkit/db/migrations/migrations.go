@@ -3,7 +3,7 @@ package migrations
 import (
 	_ "embed"
 
-	"github.com/agglayer/aggkit/db/types"
+	"github.com/agglayer/aggkit/aggkit/db/types"
 )
 
 //go:embed basedb0001.sql

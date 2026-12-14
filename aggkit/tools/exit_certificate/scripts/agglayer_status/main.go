@@ -19,11 +19,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/agglayer/aggkit/agglayer"
-	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	aggkitgrpc "github.com/agglayer/aggkit/grpc"
-	"github.com/agglayer/aggkit/log"
+	"github.com/agglayer/aggkit/aggkit/agglayer"
+	agglayertypes "github.com/agglayer/aggkit/aggkit/agglayer/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	aggkitgrpc "github.com/agglayer/aggkit/aggkit/grpc"
+	"github.com/agglayer/aggkit/aggkit/log"
 	"github.com/ethereum/go-ethereum/common"
 )
 

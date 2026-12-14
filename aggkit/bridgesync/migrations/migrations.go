@@ -8,11 +8,11 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/agglayer/aggkit/db"
-	dbmigrations "github.com/agglayer/aggkit/db/migrations"
-	"github.com/agglayer/aggkit/db/types"
-	"github.com/agglayer/aggkit/log"
-	treemigrations "github.com/agglayer/aggkit/tree/migrations"
+	"github.com/agglayer/aggkit/aggkit/db"
+	dbmigrations "github.com/agglayer/aggkit/aggkit/db/migrations"
+	"github.com/agglayer/aggkit/aggkit/db/types"
+	"github.com/agglayer/aggkit/aggkit/log"
+	treemigrations "github.com/agglayer/aggkit/aggkit/tree/migrations"
 )
 
 var (

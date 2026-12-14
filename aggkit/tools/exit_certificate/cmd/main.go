@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"os"
 
-	aggkit "github.com/agglayer/aggkit"
-	exit_certificate "github.com/agglayer/aggkit/tools/exit_certificate"
+	aggkit "github.com/agglayer/aggkit/aggkit"
+	exit_certificate "github.com/agglayer/aggkit/aggkit/tools/exit_certificate"
 	"github.com/urfave/cli/v2"
 )
 

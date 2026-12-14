@@ -6,8 +6,8 @@ import (
 	"math/big"
 	"time"
 
-	bridgeservice "github.com/agglayer/aggkit/bridgeservice/client"
-	"github.com/agglayer/aggkit/log"
+	bridgeservice "github.com/agglayer/aggkit/aggkit/bridgeservice/client"
+	"github.com/agglayer/aggkit/aggkit/log"
 	"github.com/agglayer/go_signer/signer"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"

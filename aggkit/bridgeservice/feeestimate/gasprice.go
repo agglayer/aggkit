@@ -6,7 +6,7 @@ import (
 	"math/big"
 	"time"
 
-	"github.com/agglayer/aggkit/bridgeservice/types"
+	"github.com/agglayer/aggkit/aggkit/bridgeservice/types"
 )
 
 // gasPriceSnapshot is one live gas price reading together with when it was taken.

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"math/big"
 
-	aggkitabi "github.com/agglayer/aggkit/abi"
+	aggkitabi "github.com/agglayer/aggkit/aggkit/abi"
 	"github.com/ethereum/go-ethereum/common"
 )
 

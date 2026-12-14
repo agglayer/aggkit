@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	bridgeservicetypes "github.com/agglayer/aggkit/bridgeservice/types"
+	bridgeservicetypes "github.com/agglayer/aggkit/aggkit/bridgeservice/types"
 )
 
 // ActivityPage selects one page of an ActivityQuerier.GetActivity result: PageNumber is 1-based,

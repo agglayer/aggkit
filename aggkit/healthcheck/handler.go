@@ -3,7 +3,7 @@ package healthcheck
 import (
 	"net/http"
 
-	"github.com/agglayer/aggkit/log"
+	"github.com/agglayer/aggkit/aggkit/log"
 )
 
 // HealthCheckHandler encapsulates logic that serves the HTTP request for health checks

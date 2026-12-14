@@ -11,7 +11,7 @@ import (
 	"regexp"
 	"strings"
 
-	bridgetypes "github.com/agglayer/aggkit/bridgesync/types"
+	bridgetypes "github.com/agglayer/aggkit/aggkit/bridgesync/types"
 	"github.com/ethereum/go-ethereum/common"
 )
 

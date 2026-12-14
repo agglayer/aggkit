@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/agglayer/aggkit/bridgesync"
+	"github.com/agglayer/aggkit/aggkit/bridgesync"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"

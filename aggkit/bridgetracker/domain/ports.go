@@ -4,7 +4,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/agglayer/aggkit/bridgetracker/types"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/types"
 )
 
 // ErrTrackingNotFound is returned by SupervisedStore.Get when the bridge is not in the

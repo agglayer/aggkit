@@ -6,9 +6,9 @@ import (
 	"sync"
 	"time"
 
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	ethmantypes "github.com/agglayer/aggkit/etherman/types"
-	aggkittypes "github.com/agglayer/aggkit/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	ethmantypes "github.com/agglayer/aggkit/aggkit/etherman/types"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 )
 
 var (

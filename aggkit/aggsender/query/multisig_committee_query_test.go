@@ -6,9 +6,9 @@ import (
 	"testing"
 
 	"github.com/0xPolygon/cdk-contracts-tooling/contracts/aggchain-multisig/aggchainbase"
-	"github.com/agglayer/aggkit/aggsender/mocks"
-	"github.com/agglayer/aggkit/aggsender/types"
-	typesmocks "github.com/agglayer/aggkit/types/mocks"
+	"github.com/agglayer/aggkit/aggkit/aggsender/mocks"
+	"github.com/agglayer/aggkit/aggkit/aggsender/types"
+	typesmocks "github.com/agglayer/aggkit/aggkit/types/mocks"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/mock"

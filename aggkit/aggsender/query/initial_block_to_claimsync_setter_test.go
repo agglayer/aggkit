@@ -5,14 +5,14 @@ import (
 	"math/big"
 	"testing"
 
-	agglayermocks "github.com/agglayer/aggkit/agglayer/mocks"
-	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
-	"github.com/agglayer/aggkit/aggsender/mocks"
-	aggsendertypes "github.com/agglayer/aggkit/aggsender/types"
-	claimsynctypesmocks "github.com/agglayer/aggkit/claimsync/types/mocks"
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	"github.com/agglayer/aggkit/log"
-	aggkittypes "github.com/agglayer/aggkit/types"
+	agglayermocks "github.com/agglayer/aggkit/aggkit/agglayer/mocks"
+	agglayertypes "github.com/agglayer/aggkit/aggkit/agglayer/types"
+	"github.com/agglayer/aggkit/aggkit/aggsender/mocks"
+	aggsendertypes "github.com/agglayer/aggkit/aggkit/aggsender/types"
+	claimsynctypesmocks "github.com/agglayer/aggkit/aggkit/claimsync/types/mocks"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/log"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 	"github.com/stretchr/testify/require"
 )
 

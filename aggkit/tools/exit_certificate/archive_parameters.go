@@ -12,9 +12,9 @@ import (
 	"strconv"
 	"strings"
 
-	configtypes "github.com/agglayer/aggkit/config/types"
-	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive"
-	aggkittypes "github.com/agglayer/aggkit/types"
+	configtypes "github.com/agglayer/aggkit/aggkit/config/types"
+	"github.com/agglayer/aggkit/aggkit/tools/exit_certificate/runarchive"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 	signertypes "github.com/agglayer/go_signer/signer/types"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/pelletier/go-toml/v2"

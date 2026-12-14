@@ -6,8 +6,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/agglayer/aggkit/db"
-	dbmocks "github.com/agglayer/aggkit/db/mocks"
+	"github.com/agglayer/aggkit/aggkit/db"
+	dbmocks "github.com/agglayer/aggkit/aggkit/db/mocks"
 	"github.com/stretchr/testify/require"
 )
 

@@ -5,8 +5,8 @@ import (
 	"math/big"
 	"sort"
 
-	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
-	"github.com/agglayer/aggkit/tools/exit_certificate/bridgesyncerlite"
+	agglayertypes "github.com/agglayer/aggkit/aggkit/agglayer/types"
+	"github.com/agglayer/aggkit/aggkit/tools/exit_certificate/bridgesyncerlite"
 )
 
 func bigIntKey(v *big.Int) string {

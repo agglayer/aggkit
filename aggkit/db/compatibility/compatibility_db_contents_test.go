@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/agglayer/aggkit/db/compatibility/mocks"
+	"github.com/agglayer/aggkit/aggkit/db/compatibility/mocks"
 	"github.com/stretchr/testify/require"
 )
 

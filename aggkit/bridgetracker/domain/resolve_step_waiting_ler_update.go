@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/agglayer/aggkit/bridgetracker/types"
-	aggkitcommon "github.com/agglayer/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
 )
 
 // LERSource is the driven port to the Local Exit Root state on an L2-originated bridge's

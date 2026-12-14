@@ -15,9 +15,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/agglayer/aggkit/tools/ger_validator_signer/api"
-	"github.com/agglayer/aggkit/tools/ger_validator_signer/client"
-	"github.com/agglayer/aggkit/tools/ger_validator_signer/config"
+	"github.com/agglayer/aggkit/ger_validator_signer/api"
+	"github.com/agglayer/aggkit/ger_validator_signer/client"
+	"github.com/agglayer/aggkit/ger_validator_signer/config"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 )

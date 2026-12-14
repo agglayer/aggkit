@@ -3,8 +3,8 @@ package backward_forward_let
 import (
 	"math/big"
 
-	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
-	"github.com/agglayer/aggkit/bridgesync"
+	agglayertypes "github.com/agglayer/aggkit/aggkit/agglayer/types"
+	"github.com/agglayer/aggkit/aggkit/bridgesync"
 	"github.com/ethereum/go-ethereum/common"
 )
 

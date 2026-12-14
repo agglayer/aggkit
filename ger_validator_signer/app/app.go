@@ -10,13 +10,13 @@ import (
 	"os"
 	"strconv"
 
-	"github.com/agglayer/aggkit/tools/ger_validator_signer/api"
-	"github.com/agglayer/aggkit/tools/ger_validator_signer/cache"
-	"github.com/agglayer/aggkit/tools/ger_validator_signer/config"
-	"github.com/agglayer/aggkit/tools/ger_validator_signer/l1"
-	"github.com/agglayer/aggkit/tools/ger_validator_signer/service"
-	"github.com/agglayer/aggkit/tools/ger_validator_signer/signer"
-	"github.com/agglayer/aggkit/tools/ger_validator_signer/version"
+	"github.com/agglayer/aggkit/ger_validator_signer/api"
+	"github.com/agglayer/aggkit/ger_validator_signer/cache"
+	"github.com/agglayer/aggkit/ger_validator_signer/config"
+	"github.com/agglayer/aggkit/ger_validator_signer/l1"
+	"github.com/agglayer/aggkit/ger_validator_signer/service"
+	"github.com/agglayer/aggkit/ger_validator_signer/signer"
+	"github.com/agglayer/aggkit/ger_validator_signer/version"
 	"github.com/ethereum/go-ethereum/common"
 )
 

@@ -5,11 +5,11 @@ import (
 	"fmt"
 	"math/big"
 
-	"github.com/agglayer/aggkit/bridgeservice/client"
-	bridgeservicetypes "github.com/agglayer/aggkit/bridgeservice/types"
-	"github.com/agglayer/aggkit/bridgesync"
-	"github.com/agglayer/aggkit/bridgetracker"
-	trackertypes "github.com/agglayer/aggkit/bridgetracker/types"
+	"github.com/agglayer/aggkit/aggkit/bridgeservice/client"
+	bridgeservicetypes "github.com/agglayer/aggkit/aggkit/bridgeservice/types"
+	"github.com/agglayer/aggkit/aggkit/bridgesync"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker"
+	trackertypes "github.com/agglayer/aggkit/aggkit/bridgetracker/types"
 	"github.com/ethereum/go-ethereum/common"
 )
 

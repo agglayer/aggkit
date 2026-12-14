@@ -4,10 +4,10 @@ import (
 	"context"
 	"fmt"
 
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	mdrsynctypes "github.com/agglayer/aggkit/multidownloader/sync/types"
-	aggkitsync "github.com/agglayer/aggkit/sync"
-	aggkittypes "github.com/agglayer/aggkit/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	mdrsynctypes "github.com/agglayer/aggkit/aggkit/multidownloader/sync/types"
+	aggkitsync "github.com/agglayer/aggkit/aggkit/sync"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 	"github.com/ethereum/go-ethereum/common"
 )
 

@@ -7,9 +7,9 @@ import (
 	"path"
 	"testing"
 
-	"github.com/agglayer/aggkit/sync"
-	aggkittypes "github.com/agglayer/aggkit/types"
-	aggkittypesmocks "github.com/agglayer/aggkit/types/mocks"
+	"github.com/agglayer/aggkit/aggkit/sync"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
+	aggkittypesmocks "github.com/agglayer/aggkit/aggkit/types/mocks"
 	"github.com/ethereum/go-ethereum/common"
 	ethtypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/gin-gonic/gin"

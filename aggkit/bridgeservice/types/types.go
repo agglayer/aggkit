@@ -7,7 +7,7 @@ import (
 	"math/big"
 	"time"
 
-	tree "github.com/agglayer/aggkit/tree/types"
+	tree "github.com/agglayer/aggkit/aggkit/tree/types"
 )
 
 // Hash represents an Ethereum hash

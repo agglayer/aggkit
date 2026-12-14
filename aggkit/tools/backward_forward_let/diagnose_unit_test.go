@@ -7,9 +7,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	agglayermocks "github.com/agglayer/aggkit/agglayer/mocks"
-	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
-	aggkitgrpc "github.com/agglayer/aggkit/grpc"
+	agglayermocks "github.com/agglayer/aggkit/aggkit/agglayer/mocks"
+	agglayertypes "github.com/agglayer/aggkit/aggkit/agglayer/types"
+	aggkitgrpc "github.com/agglayer/aggkit/aggkit/grpc"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"github.com/urfave/cli/v2"

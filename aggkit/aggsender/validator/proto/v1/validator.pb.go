@@ -236,7 +236,7 @@ const file_aggsender_validator_proto_v1_validator_proto_rawDesc = "" +
 	"\tsignature\x18\x01 \x01(\v2'.agglayer.interop.types.v1.FixedBytes65R\tsignature2\xfe\x01\n" +
 	"\x12AggsenderValidator\x12Y\n" +
 	"\vHealthCheck\x12\x16.google.protobuf.Empty\x1a2.aggkit.aggsender.validator.v1.HealthCheckResponse\x12\x8c\x01\n" +
-	"\x13ValidateCertificate\x129.aggkit.aggsender.validator.v1.ValidateCertificateRequest\x1a:.aggkit.aggsender.validator.v1.ValidateCertificateResponseB9Z7github.com/agglayer/aggkit/aggsender/validator/proto/v1b\x06proto3"
+	"\x13ValidateCertificate\x129.aggkit.aggsender.validator.v1.ValidateCertificateRequest\x1a:.aggkit.aggsender.validator.v1.ValidateCertificateResponseB@Z>github.com/agglayer/aggkit/aggkit/aggsender/validator/proto/v1b\x06proto3"
 
 var (
 	file_aggsender_validator_proto_v1_validator_proto_rawDescOnce sync.Once

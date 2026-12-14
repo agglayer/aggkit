@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	aggkitcommon "github.com/agglayer/aggkit/common"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
 )
 
 // ClaimChecker is the driven port to whether a bridge has been claimed on its destination

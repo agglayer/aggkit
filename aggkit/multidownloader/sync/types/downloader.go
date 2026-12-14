@@ -3,8 +3,8 @@ package types
 import (
 	"context"
 
-	"github.com/agglayer/aggkit/sync"
-	aggkittypes "github.com/agglayer/aggkit/types"
+	"github.com/agglayer/aggkit/aggkit/sync"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 )
 
 type DownloadResult struct {

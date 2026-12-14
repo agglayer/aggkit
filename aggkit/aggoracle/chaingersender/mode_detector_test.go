@@ -7,7 +7,7 @@ import (
 	"math/big"
 	"testing"
 
-	typesmocks "github.com/agglayer/aggkit/types/mocks"
+	typesmocks "github.com/agglayer/aggkit/aggkit/types/mocks"
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"

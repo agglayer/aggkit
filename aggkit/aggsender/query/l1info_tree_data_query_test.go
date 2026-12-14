@@ -5,12 +5,12 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/agglayer/aggkit/aggsender/mocks"
-	"github.com/agglayer/aggkit/l1infotreesync"
-	"github.com/agglayer/aggkit/tree"
-	treetypes "github.com/agglayer/aggkit/tree/types"
-	aggkittypes "github.com/agglayer/aggkit/types"
-	aggkittypesmocks "github.com/agglayer/aggkit/types/mocks"
+	"github.com/agglayer/aggkit/aggkit/aggsender/mocks"
+	"github.com/agglayer/aggkit/aggkit/l1infotreesync"
+	"github.com/agglayer/aggkit/aggkit/tree"
+	treetypes "github.com/agglayer/aggkit/aggkit/tree/types"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
+	aggkittypesmocks "github.com/agglayer/aggkit/aggkit/types/mocks"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 )

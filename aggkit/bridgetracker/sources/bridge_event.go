@@ -8,9 +8,9 @@ import (
 	"slices"
 
 	"github.com/0xPolygon/cdk-contracts-tooling/contracts/aggchain-multisig/agglayerbridge"
-	"github.com/agglayer/aggkit/bridgetracker"
-	trackertypes "github.com/agglayer/aggkit/bridgetracker/types"
-	aggkittypes "github.com/agglayer/aggkit/types"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker"
+	trackertypes "github.com/agglayer/aggkit/aggkit/bridgetracker/types"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 	gethtypes "github.com/ethereum/go-ethereum/core/types"

@@ -1,10 +1,10 @@
 package bridgetracker
 
 import (
-	"github.com/agglayer/aggkit/bridgetracker/api"
-	"github.com/agglayer/aggkit/bridgetracker/types"
-	aggkitcommon "github.com/agglayer/aggkit/common"
-	proxytypes "github.com/agglayer/aggkit/proxy/types"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/api"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	proxytypes "github.com/agglayer/aggkit/aggkit/proxy/types"
 )
 
 // BridgeTracker is the bridge tracker component: it owns the supervised-bridges registry and

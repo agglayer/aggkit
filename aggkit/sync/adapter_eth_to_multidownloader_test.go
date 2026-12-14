@@ -5,8 +5,8 @@ import (
 	"math/big"
 	"testing"
 
-	aggkittypes "github.com/agglayer/aggkit/types"
-	"github.com/agglayer/aggkit/types/mocks"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
+	"github.com/agglayer/aggkit/aggkit/types/mocks"
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/stretchr/testify/mock"

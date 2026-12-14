@@ -5,7 +5,7 @@ package mocks
 import (
 	context "context"
 
-	types "github.com/agglayer/aggkit/db/compatibility/types"
+	types "github.com/agglayer/aggkit/aggkit/db/compatibility/types"
 	mock "github.com/stretchr/testify/mock"
 )
 

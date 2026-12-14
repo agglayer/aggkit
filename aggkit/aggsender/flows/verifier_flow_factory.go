@@ -5,14 +5,14 @@ import (
 	"fmt"
 
 	"github.com/0xPolygon/cdk-contracts-tooling/contracts/aggchain-multisig/aggchainfep"
-	"github.com/agglayer/aggkit/aggsender/config"
-	"github.com/agglayer/aggkit/aggsender/query"
-	"github.com/agglayer/aggkit/aggsender/types"
-	"github.com/agglayer/aggkit/aggsender/validator"
-	claimsynctypes "github.com/agglayer/aggkit/claimsync/types"
-	"github.com/agglayer/aggkit/log"
-	"github.com/agglayer/aggkit/opnode"
-	aggkittypes "github.com/agglayer/aggkit/types"
+	"github.com/agglayer/aggkit/aggkit/aggsender/config"
+	"github.com/agglayer/aggkit/aggkit/aggsender/query"
+	"github.com/agglayer/aggkit/aggkit/aggsender/types"
+	"github.com/agglayer/aggkit/aggkit/aggsender/validator"
+	claimsynctypes "github.com/agglayer/aggkit/aggkit/claimsync/types"
+	"github.com/agglayer/aggkit/aggkit/log"
+	"github.com/agglayer/aggkit/aggkit/opnode"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 	"github.com/ethereum/go-ethereum/common"
 )
 

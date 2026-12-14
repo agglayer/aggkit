@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agglayer/aggkit/tools/ger_validator_signer/app/mocks"
-	"github.com/agglayer/aggkit/tools/ger_validator_signer/config"
+	"github.com/agglayer/aggkit/ger_validator_signer/app/mocks"
+	"github.com/agglayer/aggkit/ger_validator_signer/config"
 	"github.com/ethereum/go-ethereum/accounts/keystore"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"

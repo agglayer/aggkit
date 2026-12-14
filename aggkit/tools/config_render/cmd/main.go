@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/agglayer/aggkit/config"
-	configrender "github.com/agglayer/aggkit/tools/config_render"
+	"github.com/agglayer/aggkit/aggkit/config"
+	configrender "github.com/agglayer/aggkit/aggkit/tools/config_render"
 	"github.com/urfave/cli/v2"
 )
 

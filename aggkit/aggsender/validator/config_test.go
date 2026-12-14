@@ -4,11 +4,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agglayer/aggkit/agglayer"
-	aggsendertypes "github.com/agglayer/aggkit/aggsender/types"
-	"github.com/agglayer/aggkit/config/types"
-	"github.com/agglayer/aggkit/grpc"
-	aggkittypes "github.com/agglayer/aggkit/types"
+	"github.com/agglayer/aggkit/aggkit/agglayer"
+	aggsendertypes "github.com/agglayer/aggkit/aggkit/aggsender/types"
+	"github.com/agglayer/aggkit/aggkit/config/types"
+	"github.com/agglayer/aggkit/aggkit/grpc"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 )

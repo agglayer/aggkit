@@ -1,5 +1,5 @@
 // Package version has the build information of the GER validator signer. The values are set at build time with
-// -ldflags "-X github.com/agglayer/aggkit/tools/ger_validator_signer/version.Version=..."
+// -ldflags "-X github.com/agglayer/aggkit/ger_validator_signer/version.Version=..."
 package version
 
 import (

@@ -16,7 +16,7 @@ import (
 
 // goldenDir has the golden fixtures that define the wire contract of the REST API of the validator
 // (ger_validator_signer). The validator module reads the same files.
-var goldenDir = filepath.Join("..", "..", "tools", "ger_validator_signer", "api", "testdata")
+var goldenDir = filepath.Join("..", "..", "..", "ger_validator_signer", "api", "testdata")
 
 var testGER = common.HexToHash("0x0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20")
 

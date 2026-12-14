@@ -3,8 +3,8 @@ package agglayer
 import (
 	"fmt"
 
-	"github.com/agglayer/aggkit/common"
-	aggkitgrpc "github.com/agglayer/aggkit/grpc"
+	"github.com/agglayer/aggkit/aggkit/common"
+	aggkitgrpc "github.com/agglayer/aggkit/aggkit/grpc"
 )
 
 // APIRateLimitConfig defines rate limiting configuration for specific API methods

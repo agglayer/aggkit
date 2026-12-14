@@ -6,8 +6,8 @@ import (
 	context "context"
 	big "math/big"
 
-	claimsynctypes "github.com/agglayer/aggkit/claimsync/types"
-	types "github.com/agglayer/aggkit/db/types"
+	claimsynctypes "github.com/agglayer/aggkit/aggkit/claimsync/types"
+	types "github.com/agglayer/aggkit/aggkit/db/types"
 	common "github.com/ethereum/go-ethereum/common"
 	mock "github.com/stretchr/testify/mock"
 )

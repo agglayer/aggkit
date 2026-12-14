@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agglayer/aggkit/bridgetracker/types"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/types"
 	"github.com/stretchr/testify/require"
 )
 

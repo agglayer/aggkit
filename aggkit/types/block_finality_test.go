@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"testing"
 
-	aggkittypes "github.com/agglayer/aggkit/types"
-	"github.com/agglayer/aggkit/types/mocks"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
+	"github.com/agglayer/aggkit/aggkit/types/mocks"
 	"github.com/mitchellh/mapstructure"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"

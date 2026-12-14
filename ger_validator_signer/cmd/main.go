@@ -11,9 +11,9 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/agglayer/aggkit/tools/ger_validator_signer/app"
-	"github.com/agglayer/aggkit/tools/ger_validator_signer/config"
-	"github.com/agglayer/aggkit/tools/ger_validator_signer/version"
+	"github.com/agglayer/aggkit/ger_validator_signer/app"
+	"github.com/agglayer/aggkit/ger_validator_signer/config"
+	"github.com/agglayer/aggkit/ger_validator_signer/version"
 )
 
 const (

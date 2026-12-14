@@ -3,7 +3,7 @@ package validator
 import (
 	"fmt"
 
-	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
+	agglayertypes "github.com/agglayer/aggkit/aggkit/agglayer/types"
 )
 
 // DiffsCertificate compares two certificates and returns a slice of strings

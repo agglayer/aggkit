@@ -12,9 +12,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/agglayer/aggkit/agglayer"
-	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive"
-	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive/archivetest"
+	"github.com/agglayer/aggkit/aggkit/agglayer"
+	"github.com/agglayer/aggkit/aggkit/tools/exit_certificate/runarchive"
+	"github.com/agglayer/aggkit/aggkit/tools/exit_certificate/runarchive/archivetest"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/pelletier/go-toml/v2"
 	"github.com/stretchr/testify/require"

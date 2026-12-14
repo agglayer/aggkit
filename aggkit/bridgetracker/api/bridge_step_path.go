@@ -3,8 +3,8 @@ package api
 import (
 	"time"
 
-	"github.com/agglayer/aggkit/bridgetracker/domain"
-	"github.com/agglayer/aggkit/bridgetracker/types"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/domain"
+	"github.com/agglayer/aggkit/aggkit/bridgetracker/types"
 )
 
 // BridgeStepPath describes one step of the expected path of a bridge, as returned by the API

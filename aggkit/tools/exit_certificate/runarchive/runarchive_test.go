@@ -12,9 +12,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive"
-	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive/archivetest"
-	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive/mocks"
+	"github.com/agglayer/aggkit/aggkit/tools/exit_certificate/runarchive"
+	"github.com/agglayer/aggkit/aggkit/tools/exit_certificate/runarchive/archivetest"
+	"github.com/agglayer/aggkit/aggkit/tools/exit_certificate/runarchive/mocks"
 	"github.com/klauspost/compress/zstd"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"

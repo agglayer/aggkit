@@ -8,12 +8,12 @@ import (
 	"math/big"
 	"testing"
 
-	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
-	aggsendertypes "github.com/agglayer/aggkit/aggsender/types"
-	bridgeservice "github.com/agglayer/aggkit/bridgeservice/client"
-	bridgeservicetypes "github.com/agglayer/aggkit/bridgeservice/types"
-	"github.com/agglayer/aggkit/bridgesync"
-	bridgetypes "github.com/agglayer/aggkit/bridgesync/types"
+	agglayertypes "github.com/agglayer/aggkit/aggkit/agglayer/types"
+	aggsendertypes "github.com/agglayer/aggkit/aggkit/aggsender/types"
+	bridgeservice "github.com/agglayer/aggkit/aggkit/bridgeservice/client"
+	bridgeservicetypes "github.com/agglayer/aggkit/aggkit/bridgeservice/types"
+	"github.com/agglayer/aggkit/aggkit/bridgesync"
+	bridgetypes "github.com/agglayer/aggkit/aggkit/bridgesync/types"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 )

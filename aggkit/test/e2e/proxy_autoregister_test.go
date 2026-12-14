@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/0xPolygon/cdk-contracts-tooling/contracts/aggchain-multisig/agglayermanager"
-	"github.com/agglayer/aggkit/test/contracts/aggchainrollupmock"
+	"github.com/agglayer/aggkit/aggkit/test/contracts/aggchainrollupmock"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"

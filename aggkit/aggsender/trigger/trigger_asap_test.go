@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agglayer/aggkit/aggsender/config"
-	"github.com/agglayer/aggkit/config/types"
-	"github.com/agglayer/aggkit/log"
+	"github.com/agglayer/aggkit/aggkit/aggsender/config"
+	"github.com/agglayer/aggkit/aggkit/config/types"
+	"github.com/agglayer/aggkit/aggkit/log"
 	"github.com/stretchr/testify/require"
 )
 

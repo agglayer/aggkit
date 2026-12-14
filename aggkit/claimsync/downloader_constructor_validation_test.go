@@ -3,8 +3,8 @@ package claimsync
 import (
 	"testing"
 
-	claimsynctypes "github.com/agglayer/aggkit/claimsync/types"
-	cfgtypes "github.com/agglayer/aggkit/config/types"
+	claimsynctypes "github.com/agglayer/aggkit/aggkit/claimsync/types"
+	cfgtypes "github.com/agglayer/aggkit/aggkit/config/types"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 )

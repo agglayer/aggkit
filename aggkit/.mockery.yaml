@@ -6,7 +6,7 @@ outpkg: "mocks"
 filename: "mock_{{ .InterfaceName | snakecase | lower }}.go"
 mockname: "{{ .InterfaceName }}"
 packages:
-  github.com/agglayer/aggkit/agglayer:
+  github.com/agglayer/aggkit/aggkit/agglayer:
     config:
       inpackage: true
       dir: "{{ .InterfaceDir }}/mocks"
@@ -15,12 +15,12 @@ packages:
         config:
           mockname: AgglayerClientMock
           filename: mock_agglayer_client.go
-  github.com/agglayer/aggkit/aggoracle/types:
+  github.com/agglayer/aggkit/aggkit/aggoracle/types:
     config:
       all: true
   # In the package (the tests of the package use it, a mocks package would import it back) but in a _test.go
   # file, so the mock is not part of the binary
-  github.com/agglayer/aggkit/aggoracle/gervalidator:
+  github.com/agglayer/aggkit/aggkit/aggoracle/gervalidator:
     config:
       outpkg: "gervalidator"
       inpackage: true
@@ -28,15 +28,15 @@ packages:
       filename: "mock_{{ .InterfaceName | snakecase }}_test.go"
       mockname: "{{ .InterfaceName }}Mock"
       all: true
-  github.com/agglayer/aggkit/aggsender/db:
+  github.com/agglayer/aggkit/aggkit/aggsender/db:
     config:
       all: true
-  github.com/agglayer/aggkit/bridgetracker:
+  github.com/agglayer/aggkit/aggkit/bridgetracker:
     config:
       dir: "{{ .InterfaceDir }}/mocks"
       all: true
   # Ports of the tracker's reorg re-evaluation (see bridgetracker/domain/reorg.go), mocked for the engine tests
-  github.com/agglayer/aggkit/bridgetracker/domain:
+  github.com/agglayer/aggkit/aggkit/bridgetracker/domain:
     config:
       dir: "{{ .InterfaceDir }}/mocks"
     interfaces:
@@ -44,20 +44,20 @@ packages:
       InjectedGERChecker:
       SettlementHistorySource:
   # Resolver is mocked for its consumers (activity scan, tracker); ClientResolver for the tests of the package
-  github.com/agglayer/aggkit/bridgetracker/finality:
+  github.com/agglayer/aggkit/aggkit/bridgetracker/finality:
     config:
       dir: "{{ .InterfaceDir }}/mocks"
     interfaces:
       Resolver:
       ClientResolver:
-  github.com/agglayer/aggkit/types:
+  github.com/agglayer/aggkit/aggkit/types:
     config:
       dir: "{{ .InterfaceDir }}/mocks"
       all: true
-  github.com/agglayer/aggkit/aggsender/prover:
+  github.com/agglayer/aggkit/aggkit/aggsender/prover:
     config:
       all: true
-  github.com/agglayer/aggkit/aggsender/grpc:
+  github.com/agglayer/aggkit/aggkit/aggsender/grpc:
     config:
       all: true
   buf.build/gen/go/agglayer/provers/grpc/go/aggkit/prover/v1/proverv1grpc:
@@ -74,13 +74,13 @@ packages:
         config:
       CertificateSubmissionServiceClient:
         config:
-  github.com/agglayer/aggkit/aggsender/rpc:
+  github.com/agglayer/aggkit/aggkit/aggsender/rpc:
     config:
       all: true
-  github.com/agglayer/aggkit/aggsender/types:
+  github.com/agglayer/aggkit/aggkit/aggsender/types:
     config:
       all: true
-  github.com/agglayer/aggkit/bridgesync:
+  github.com/agglayer/aggkit/aggkit/bridgesync:
     config:
       dir: "{{ .InterfaceDir }}/mocks"
     interfaces:
@@ -91,12 +91,12 @@ packages:
           outpkg: "{{ .PackageName }}"
           inpackage: true
           mockname: "{{ .InterfaceName }}Mock"
-  github.com/agglayer/aggkit/bridgeservice:
+  github.com/agglayer/aggkit/aggkit/bridgeservice:
     config:
       dir: "{{ .InterfaceDir }}/mocks"
       include-regex: "\\w+er\\b"
       exclude-regex: "^UintParam$"
-  github.com/agglayer/aggkit/sync:
+  github.com/agglayer/aggkit/aggkit/sync:
     config:
       dir: "{{ .InterfaceDir }}"
       outpkg: "{{ .PackageName }}"
@@ -121,57 +121,57 @@ packages:
       Downloader:
         config:
           mockname: "DownloaderMock"
-  github.com/agglayer/aggkit/db/compatibility:
+  github.com/agglayer/aggkit/aggkit/db/compatibility:
     config:
       dir: "{{ .InterfaceDir }}/mocks"
       all: true
       exclude:
         - RuntimeDataGetterFunc
-  github.com/agglayer/aggkit/db/types:
+  github.com/agglayer/aggkit/aggkit/db/types:
     config:
       all: true
-  github.com/agglayer/aggkit/etherman:
+  github.com/agglayer/aggkit/aggkit/etherman:
     config:
       dir: "{{ .InterfaceDir }}/mocks"
       all: false
     interfaces:
       OpNodeClienter:
-  github.com/agglayer/aggkit/etherman/querier:
+  github.com/agglayer/aggkit/aggkit/etherman/querier:
     config:
       dir: "{{ .InterfaceDir }}/mocks"
       all: false
     interfaces:
       RollupManagerContract:
-  github.com/agglayer/aggkit/aggsender/optimistic:
+  github.com/agglayer/aggkit/aggkit/aggsender/optimistic:
     config:
       dir: "{{ .InterfaceDir }}/mocks"
       all: true
-  github.com/agglayer/aggkit/aggsender/validator/proto/v1:
+  github.com/agglayer/aggkit/aggkit/aggsender/validator/proto/v1:
     config:
       dir: "{{ .InterfaceDir }}/../../../mocks"
     interfaces:
       AggsenderValidatorClient:
-  github.com/agglayer/aggkit/aggsender/validator:
+  github.com/agglayer/aggkit/aggkit/aggsender/validator:
     config:
       dir: "{{ .InterfaceDir }}/mocks"
       all: true
-  github.com/agglayer/aggkit/aggsender/trigger/types:
+  github.com/agglayer/aggkit/aggkit/aggsender/trigger/types:
     config:
       dir: "{{ .InterfaceDir }}/mocks"
       all: true
-  github.com/agglayer/aggkit/l2gersync:
+  github.com/agglayer/aggkit/aggkit/l2gersync:
     config:
       dir: "{{ .InterfaceDir }}/mocks"
       all: true
-  github.com/agglayer/aggkit/common:
+  github.com/agglayer/aggkit/aggkit/common:
     config:
       dir: "{{ .InterfaceDir }}/mocks"
       all: true      
-  github.com/agglayer/aggkit/common/types:
+  github.com/agglayer/aggkit/aggkit/common/types:
     config:
       dir: "{{ .InterfaceDir }}/mocks"
       all: true      
-  github.com/agglayer/aggkit/l1infotreesync:
+  github.com/agglayer/aggkit/aggkit/l1infotreesync:
     config:
       outpkg: "l1infotreesync"
       inpackage: true
@@ -179,32 +179,32 @@ packages:
       filename: "mock_{{ .InterfaceName | snakecase }}.go"
       mockname: "{{ .InterfaceName }}Mock"
       all: true
-  github.com/agglayer/aggkit/tree/types:
+  github.com/agglayer/aggkit/aggkit/tree/types:
     config:
       dir: "{{ .InterfaceDir }}/mocks"
       all: true
-  github.com/agglayer/aggkit/etherman/types:
+  github.com/agglayer/aggkit/aggkit/etherman/types:
     config:
       dir: "{{ .InterfaceDir }}/mocks"
       all: true
-  github.com/agglayer/aggkit/multidownloader/types:
+  github.com/agglayer/aggkit/aggkit/multidownloader/types:
     config:
       dir: "{{ .InterfaceDir }}/mocks"
       all: true      
-  github.com/agglayer/aggkit/multidownloader/sync/types:
+  github.com/agglayer/aggkit/aggkit/multidownloader/sync/types:
     config:
       dir: "{{ .InterfaceDir }}/mocks"
       all: true
-  github.com/agglayer/aggkit/claimsync:
+  github.com/agglayer/aggkit/aggkit/claimsync:
     config:
       dir: "{{ .InterfaceDir }}/mocks"
     interfaces:
       ClaimSyncer:
-  github.com/agglayer/aggkit/claimsync/types:
+  github.com/agglayer/aggkit/aggkit/claimsync/types:
     config:
       dir: "{{ .InterfaceDir }}/mocks"
       all: true
-  github.com/agglayer/aggkit/bridgeservicefinder:
+  github.com/agglayer/aggkit/aggkit/bridgeservicefinder:
     config:
       dir: "{{ .InterfaceDir }}/mocks"
       all: false
@@ -213,7 +213,7 @@ packages:
       RollupContractReader:
       LogFilterer:
       HealthChecker:
-  github.com/agglayer/aggkit/tools/exit_certificate/runarchive:
+  github.com/agglayer/aggkit/aggkit/tools/exit_certificate/runarchive:
     config:
       dir: "{{ .InterfaceDir }}/mocks"
       all: false

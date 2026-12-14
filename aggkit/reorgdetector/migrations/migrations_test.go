@@ -6,7 +6,7 @@ import (
 	"path"
 	"testing"
 
-	"github.com/agglayer/aggkit/db"
+	"github.com/agglayer/aggkit/aggkit/db"
 	_ "github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/require"
 )

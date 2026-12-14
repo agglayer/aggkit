@@ -5,10 +5,10 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/agglayer/aggkit/common"
-	comptypes "github.com/agglayer/aggkit/db/compatibility/types"
-	"github.com/agglayer/aggkit/db/types"
-	"github.com/agglayer/aggkit/log"
+	"github.com/agglayer/aggkit/aggkit/common"
+	comptypes "github.com/agglayer/aggkit/aggkit/db/compatibility/types"
+	"github.com/agglayer/aggkit/aggkit/db/types"
+	"github.com/agglayer/aggkit/aggkit/log"
 )
 
 /*

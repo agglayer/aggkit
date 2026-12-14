@@ -3,7 +3,7 @@ package types
 import (
 	"context"
 
-	aggkittypes "github.com/agglayer/aggkit/types"
+	aggkittypes "github.com/agglayer/aggkit/aggkit/types"
 )
 
 type BlockNotifierManager interface {

@@ -7,11 +7,11 @@ import (
 	"io"
 	"math/big"
 
-	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
-	aggsendertypes "github.com/agglayer/aggkit/aggsender/types"
-	bridgeservice "github.com/agglayer/aggkit/bridgeservice/client"
-	bridgeservicetypes "github.com/agglayer/aggkit/bridgeservice/types"
-	"github.com/agglayer/aggkit/bridgesync"
+	agglayertypes "github.com/agglayer/aggkit/aggkit/agglayer/types"
+	aggsendertypes "github.com/agglayer/aggkit/aggkit/aggsender/types"
+	bridgeservice "github.com/agglayer/aggkit/aggkit/bridgeservice/client"
+	bridgeservicetypes "github.com/agglayer/aggkit/aggkit/bridgeservice/types"
+	"github.com/agglayer/aggkit/aggkit/bridgesync"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 )

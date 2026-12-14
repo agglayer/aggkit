@@ -6,8 +6,8 @@ import (
 	"path"
 	"testing"
 
-	"github.com/agglayer/aggkit/db"
-	"github.com/agglayer/aggkit/sync"
+	"github.com/agglayer/aggkit/aggkit/db"
+	"github.com/agglayer/aggkit/aggkit/sync"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 )
