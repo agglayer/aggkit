@@ -40,7 +40,7 @@ KURTOSIS_ENCLAVE=${KURTOSIS_ENCLAVE:-op}
 LOCAL_GER_VALIDATORS=${LOCAL_GER_VALIDATORS:-none}
 source "$(dirname "$0")/local_config_helper.sh"
 
-# The helper and the templates use paths relative to the root of the repo
+# The helper and the templates use paths relative to the aggkit folder
 REPO_ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SCRIPT_REL_PATH="./scripts/$(basename "$0")"
 

@@ -141,12 +141,12 @@ PrivateKeys = [
 ]
 ```
 
-See [`docs/common_config.md`](../../docs/common_config.md) for the full `SignerConfig` reference
+See [`docs/common_config.md`](../../../docs/common_config.md) for the full `SignerConfig` reference
 (all fields, all supported methods).
 
 ## 3. How to run
 
-Build from the repo root:
+Build from the `aggkit/` folder:
 
 ```bash
 make build-force_ger_update

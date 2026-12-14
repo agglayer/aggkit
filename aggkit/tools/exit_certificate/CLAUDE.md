@@ -522,7 +522,7 @@ Defaults applied by `LoadConfig`:
 
 ## Testing
 
-Run from the repo root:
+Run from the `aggkit/` folder:
 
 ```bash
 go test ./tools/exit_certificate/...
@@ -538,7 +538,7 @@ Test files: `*_test.go` beside each step file. Use `require` (not `assert`). No 
 
 ## Build
 
-From the repo root, using the top-level Makefile (binary is written to `target/exit_certificate`):
+From the `aggkit/` folder, using the top-level Makefile (binary is written to `target/exit_certificate`):
 
 ```bash
 make build-exit_certificate

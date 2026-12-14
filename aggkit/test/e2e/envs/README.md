@@ -40,7 +40,7 @@ args:
 
 In order to debug (VS Code):
 
-1. Run `make build-docker-debug` (from the root of the repo)
+1. Run `make build-docker-debug` (from the `aggkit/` folder)
 2. Uncomment the commented `aggkit-001` of the `docker-compose.yml` and comment the uncommented one
 3. Run the E2E test
 4. You will need to start the debugger every single time that the aggkit docker starts. It doesn't run otherwise. Add the following content to your `.vscode/launch.json`:

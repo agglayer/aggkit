@@ -1,7 +1,7 @@
 # Debug image of the GER validator signer: the binary without optimizations, run by delve (dlv) headless on :40000, so
 # a debugger can attach to it. Only for local development. The build context is this directory:
 #
-#   make build-docker-debug-ger_validator_signer
+#   make -C ger_validator_signer build-docker-debug
 #
 # The arguments of the validator go in CMD, as in the normal image (Dockerfile), so a `cmd` that replaces them (docker
 # run, kurtosis) works the same. dlv starts it with --continue: the validator serves requests without waiting for a

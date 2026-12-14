@@ -15,7 +15,7 @@ This is the bridge service's own counter, independent of the bridge tracker's `a
 (`GET /tracker/v1/health`, see `bridgetracker/api/revision.go`). The two numbers are unrelated.
 
 For the full description of every endpoint see the swagger files in this directory
-(`swagger.json` / `swagger.yaml`) and [docs/bridge_service.md](../../docs/bridge_service.md).
+(`swagger.json` / `swagger.yaml`) and [docs/bridge_service.md](../../../docs/bridge_service.md).
 
 ## When to bump the revision
 
