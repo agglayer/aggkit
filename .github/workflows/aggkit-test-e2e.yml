@@ -58,7 +58,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/aggkit-build-image.yml
     with:
-      go-version: 1.27.4
+      go-version: 1.27.5
       docker-image-name: aggkit
 
   read-aggkit-args:
@@ -271,7 +271,7 @@ jobs:
       - name: Install Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
         with:
-          go-version: 1.27.4
+          go-version: 1.27.5
       - name: Build Aggsender Find Imported Bridge
         run: make -C aggkit build-tools
       - name: Upload Binary

@@ -6,7 +6,7 @@
 # not cloned and compiled inside the build: `npx hardhat compile` fails there with ELOCKED (proper-lockfile on
 # cache/validations.json). They come from the build context "contracts": a checkout of agglayer-contracts with the
 # dependencies installed and the contracts compiled.
-FROM golang:1.27.4 AS polycli-builder
+FROM golang:1.27.5 AS polycli-builder
 ARG POLYCLI_TAG_OR_COMMIT_SHA="v0.1.123"
 WORKDIR /opt/polygon-cli
 RUN git clone https://github.com/0xPolygon/polygon-cli.git . \
