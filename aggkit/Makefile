@@ -173,7 +173,7 @@ test-unit: ## Runs the unit tests
 TEST_RUN ?=
 .PHONY: test-e2e
 test-e2e: ## Runs the e2e tests
-	# Keep this aligned with test-go-e2e.yml's job timeout; remove-GER scenarios have long retry budgets.
+	# Keep this aligned with aggkit-test-go-e2e.yml's job timeout; remove-GER scenarios have long retry budgets.
 	go test -v -timeout 60m $(if $(TEST_RUN),-run "$(TEST_RUN)") ./test/e2e/...
 
 .PHONY: test-e2e-force_ger_update

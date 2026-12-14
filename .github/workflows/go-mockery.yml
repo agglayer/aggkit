@@ -1,0 +1,62 @@
+name: Go mockery
+
+# Checks that the mocks of the Go modules of the components are the ones their configuration generates.
+# Called by ci-gate for the components that changed; run it by hand to check any of them.
+
+on:
+  workflow_call:
+    inputs:
+      components:
+        description: "JSON list of the components to check"
+        type: string
+        default: '["aggkit","ger_validator_signer"]'
+  workflow_dispatch:
+    inputs:
+      components:
+        description: "JSON list of the components to check"
+        type: string
+        default: '["aggkit","ger_validator_signer"]'
+
+permissions: {}
+
+env:
+  VEKTRA_MOCKERY_VERSION: v2.53.8
+
+jobs:
+  mockery:
+    name: mockery (${{ matrix.component }})
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        component: ${{ fromJSON(inputs.components) }}
+    env:
+      COMPONENT: ${{ matrix.component }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        with:
+          go-version: 1.27.4
+
+      - name: Install mockery
+        run: go install "github.com/vektra/mockery/v2@${VEKTRA_MOCKERY_VERSION}"
+
+      - name: Generate the mocks
+        run: make -C "$COMPONENT" generate-mocks
+
+      - name: Check that the generated mocks are committed
+        run: |
+          if [ -n "$(git status --porcelain -- "$COMPONENT")" ]; then
+            git status --short -- "$COMPONENT"
+            git diff --stat -- "$COMPONENT"
+            echo "::error::the mocks of $COMPONENT are out of date: run make -C $COMPONENT generate-mocks"
+            exit 1
+          fi

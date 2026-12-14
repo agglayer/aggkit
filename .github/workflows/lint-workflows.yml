@@ -1,18 +1,9 @@
 name: Lint workflows
 
 on:
-  pull_request:
-    paths:
-      - ".github/**"
-  push:
-    branches:
-      - develop
-    paths:
-      - ".github/**"
-
-concurrency:
-  group: workflow-lint-${{ github.ref }}
-  cancel-in-progress: true
+  # ci-gate runs it when .github/ changes
+  workflow_call: {}
+  workflow_dispatch: {}
 
 permissions: {}
 

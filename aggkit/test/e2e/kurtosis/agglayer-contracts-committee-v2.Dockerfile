@@ -1,5 +1,5 @@
 # TEMPORARY: image of agglayer-contracts with the AggOracleCommittee v2, built by the CI only for the committee v2 e2e
-# job (.github/workflows/test-e2e.yml). It is never pushed to a registry. Delete it when an image of agglayer-contracts
+# job (.github/workflows/aggkit-test-e2e.yml). It is never pushed to a registry. Delete it when an image of agglayer-contracts
 # with the AggOracleCommittee v2 is published, and set that image in .github/test_e2e_op_aggoracle_committee_v2_args.json.
 #
 # It has the same tools as kurtosis-cdk docker/agglayer-contracts.Dockerfile. The difference is that the contracts are

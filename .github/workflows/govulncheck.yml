@@ -1,38 +1,42 @@
 name: Go Vulnerability Check
 
-on: [push]
+# Scans the Go modules of the components for known vulnerabilities in what they use.
+# ci-gate runs it for the components whose go.mod or go.sum changed; every week it scans all of them, because
+# a vulnerability can be published for a version that has not changed.
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_call:
+    inputs:
+      components:
+        description: "JSON list of the components to scan"
+        type: string
+        default: '["aggkit","ger_validator_signer"]'
+  workflow_dispatch:
+    inputs:
+      components:
+        description: "JSON list of the components to scan"
+        type: string
+        default: '["aggkit","ger_validator_signer"]'
 
 permissions: {}
 
 jobs:
-  govulncheck_job:
+  govulncheck:
+    name: govulncheck (${{ matrix.component }})
     permissions:
       contents: read
     runs-on: ubuntu-latest
-    name: Run govulncheck
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        component: ${{ fromJSON(inputs.components || '["aggkit","ger_validator_signer"]') }}
     steps:
-      - id: govulncheck
+      - name: Run govulncheck
         uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f  # v1.1.0
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
         with:
           go-version-input: 1.27.4
           go-package: ./...
-
-  # ger_validator_signer is its own Go module: the job above doesn't see it
-  govulncheck_ger_validator_signer:
-    permissions:
-      contents: read
-    runs-on: ubuntu-latest
-    name: Run govulncheck on ger_validator_signer
-    steps:
-      - uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f  # v1.1.0
-        with:
-          # Same Go as the job above. There govulncheck runs with the default of the action (stable): its "with" is
-          # on the setup-go step, that runs after it and has no go-version-input input
-          go-version-input: stable
-          go-package: ./...
-          work-dir: tools/ger_validator_signer
+          work-dir: ${{ matrix.component }}

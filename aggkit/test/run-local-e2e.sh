@@ -95,7 +95,7 @@ E2E_REPO_PATH="${3:-}"
 
 PROJECT_ROOT="$PWD"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-WORKFLOW_FILE="$PROJECT_ROOT/../.github/workflows/test-e2e.yml"
+WORKFLOW_FILE="$PROJECT_ROOT/../.github/workflows/aggkit-test-e2e.yml"
 KURTOSIS_CDK_REPO_URL="https://github.com/0xPolygon/kurtosis-cdk.git"
 E2E_REPO_URL="https://github.com/agglayer/e2e.git"
 

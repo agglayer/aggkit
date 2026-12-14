@@ -1,5 +1,5 @@
 # Runs the exit-certificate tool E2E test.
-# Triggers only when a PR touches files under tools/exit_certificate/** (or the
+# ci-gate runs it on the pull requests that touch files under aggkit/tools/exit_certificate/** (or the
 # test harness / this workflow itself). The test spins up a Kurtosis CDK
 # network, prepares a settled certificate and runs the exit_certificate tool.
 # Two jobs: the regular exit certificate, and the delta mode (a first certificate that leaves
@@ -9,18 +9,8 @@
 name: Test E2E exit-certificate tool
 
 on:
-  pull_request:
-    paths:
-      - "tools/exit_certificate/**"
-      - "tools/exit_certificate_claimer/**"
-      - "test/e2e-exit_certificate/**"
-      - "Dockerfile"
-      - ".github/workflows/test-e2e-exit_cenrtificate_tool.yml"
+  workflow_call: {}
   workflow_dispatch: {}
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
 
 permissions: {}
 
@@ -66,10 +56,12 @@ jobs:
           # Exercise the claimer through its docker-compose deployment (the same
           # artifact users deploy) instead of a host binary.
           CLAIMER_MODE: docker
+        working-directory: aggkit
         run: ./test/e2e-exit_certificate/run_e2e_test.sh
 
       - name: Stop Kurtosis enclave
         if: always()
+        working-directory: aggkit
         run: ./test/e2e-exit_certificate/10-run_network.sh stop || true
 
   test-e2e-exit-certificate-delta:
@@ -126,8 +118,10 @@ jobs:
           # Exercise the claimer through its docker-compose deployment (the same
           # artifact users deploy) instead of a host binary.
           CLAIMER_MODE: docker
+        working-directory: aggkit
         run: ./test/e2e-exit_certificate/run_e2e_test.sh --delta
 
       - name: Stop Kurtosis enclave
         if: always()
+        working-directory: aggkit
         run: ./test/e2e-exit_certificate/10-run_network.sh stop || true
