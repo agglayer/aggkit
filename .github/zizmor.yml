@@ -10,11 +10,11 @@ rules:
   # Pre-existing findings in these files are out of scope for this change.
   template-injection:
     ignore:
-      - test-e2e-multi-chains.yml
+      - aggkit-test-e2e-multi-chains.yml
   cache-poisoning:
     ignore:
-      - lint.yml
-      - test-unit.yml
+      - go-lint.yml
+      - go-test-unit.yml
   dangerous-triggers:
     ignore:
       - claude-interactive.yml

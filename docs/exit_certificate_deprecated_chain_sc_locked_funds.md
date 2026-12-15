@@ -2,7 +2,7 @@
 
 > **Scope.** This guide is about the **exit certificate** of a chain that has been **closed (deprecated)** and is
 > leaving the Agglayer: the one produced **manually** by the
-> [`exit_certificate` tool](../tools/exit_certificate/README.md) to bridge all the value of the L2 back to L1. It has
+> [`exit_certificate` tool](../aggkit/tools/exit_certificate/README.md) to bridge all the value of the L2 back to L1. It has
 > **nothing to do with the regular certificates** that a live chain's [aggsender](./aggsender.md) builds and sends to
 > the agglayer automatically.
 
@@ -13,8 +13,8 @@ can prove ownership (see [zkevm-proof-of-ownership-kit](https://github.com/aggla
 The **delta mode** is the mechanism to **add the bridge exits that release SC-locked funds to their rightful owners**
 after the first exit certificate of the deprecated chain has settled. This guide explains exactly how to use it and
 what to do when something does not add up. For the full reference of the tool see the
-[exit_certificate README](../tools/exit_certificate/README.md#delta-mode--chain-additional-exits-on-a-previous-certificate);
-for the claimer, the [exit_certificate_claimer README](../tools/exit_certificate_claimer/README.md).
+[exit_certificate README](../aggkit/tools/exit_certificate/README.md#delta-mode--chain-additional-exits-on-a-previous-certificate);
+for the claimer, the [exit_certificate_claimer README](../aggkit/tools/exit_certificate_claimer/README.md).
 
 - [Quick start](#quick-start)
 - [End-to-end flow](#end-to-end-flow)
@@ -129,11 +129,11 @@ sequenceDiagram
 | - | --- | ---- | ------------------- |
 | 1–3 | Client | Simulates the recovery on a shadow-fork, signs, and submits the `.tgz`. | kit repo (`submission/SUBMIT.md`) |
 | 4–5 | Polygon | Inspects and verifies the submission: signatures, the simulated move and `recovery.json`, re-run on the latest archived run, which writes `recovery-verify.json` (the outputs with their deposit counts and the case hash). Whoever passes it makes the **legitimacy** call. | kit repo (`submission/verify.sh`) |
-| 6–7 | Operator | `--step recoveries`: the `recovery-verify.json` plus the previous run's balance state become the delta exits file and the updated balances. Refuses a case applied twice, a case verified on an older run, and anything above what the first certificate left behind. | [Quick start 1–3](#quick-start), [exit_certificate README](../tools/exit_certificate/README.md#recoveries-step--from-verified-recoveries-to-delta-exits) |
+| 6–7 | Operator | `--step recoveries`: the `recovery-verify.json` plus the previous run's balance state become the delta exits file and the updated balances. Refuses a case applied twice, a case verified on an older run, and anything above what the first certificate left behind. | [Quick start 1–3](#quick-start), [exit_certificate README](../aggkit/tools/exit_certificate/README.md#recoveries-step--from-verified-recoveries-to-delta-exits) |
 | 8–9 | Operator | Generates and signs certificate N (only the new exits) chained on N-1. | [Procedure A](#procedure-a--add-one-or-several-exits) |
 | 10–13 | Operator | Reviews, submits, waits for `Settled`. | [Verifying the result](#verifying-the-result) |
 | 14 | Operator | Repoints the claimer to the new output directory. | [Updating the claimer](#updating-the-claimer) |
-| 15–17 | Client | Claims on L1 through the exit UI. | [exit_certificate_claimer README](../tools/exit_certificate_claimer/README.md) |
+| 15–17 | Client | Claims on L1 through the exit UI. | [exit_certificate_claimer README](../aggkit/tools/exit_certificate_claimer/README.md) |
 
 What chains from certificate to certificate (one output directory each; the previous one is never modified):
 
@@ -248,7 +248,7 @@ first certificate left behind. Rules worth knowing:
   never exceed its balance at the frozen L2 snapshot.
 - The step **never overwrites** an earlier run into the same `outputDir` (see the quick start). Whether each case is legitimate is **not** checked: that is the manual
 verification that must precede it. Details in the
-[exit_certificate README](../tools/exit_certificate/README.md#recoveries-step--from-verified-recoveries-to-delta-exits).
+[exit_certificate README](../aggkit/tools/exit_certificate/README.md#recoveries-step--from-verified-recoveries-to-delta-exits).
 
 ### 2. Create the delta config
 

@@ -1,0 +1,1348 @@
+package flows
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/big"
+	"testing"
+
+	agglayertypes "github.com/agglayer/aggkit/aggkit/agglayer/types"
+	"github.com/agglayer/aggkit/aggkit/aggsender/mocks"
+	"github.com/agglayer/aggkit/aggkit/aggsender/query"
+	"github.com/agglayer/aggkit/aggkit/aggsender/types"
+	"github.com/agglayer/aggkit/aggkit/bridgesync"
+	bridgesynctypes "github.com/agglayer/aggkit/aggkit/bridgesync/types"
+	claimsynctypes "github.com/agglayer/aggkit/aggkit/claimsync/types"
+	aggkitcommon "github.com/agglayer/aggkit/aggkit/common"
+	"github.com/agglayer/aggkit/aggkit/db"
+	"github.com/agglayer/aggkit/aggkit/l1infotreesync"
+	"github.com/agglayer/aggkit/aggkit/log"
+	treetypes "github.com/agglayer/aggkit/aggkit/tree/types"
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
+)
+
+func Test_baseFlow_limitCertSize(t *testing.T) {
+	tests := []struct {
+		name          string
+		maxCertSize   uint
+		fullCert      *types.CertificateBuildParams
+		expectedCert  *types.CertificateBuildParams
+		expectedError string
+	}{
+		{
+			name:        "certificate size within limit",
+			maxCertSize: 1000,
+			fullCert: &types.CertificateBuildParams{
+				FromBlock: 1,
+				ToBlock:   10,
+				Bridges:   []bridgesync.Bridge{{}, {}},
+			},
+			expectedCert: &types.CertificateBuildParams{
+				FromBlock: 1,
+				ToBlock:   10,
+				Bridges:   []bridgesync.Bridge{{}, {}},
+			},
+		},
+		{
+			name:        "certificate size exceeds limit - reducing with some bridges",
+			maxCertSize: 500,
+			fullCert: &types.CertificateBuildParams{
+				FromBlock: 1,
+				ToBlock:   10,
+				Bridges:   []bridgesync.Bridge{{BlockNum: 9}, {BlockNum: 10}, {BlockNum: 10}, {BlockNum: 10}, {BlockNum: 10}},
+			},
+			expectedCert: &types.CertificateBuildParams{
+				FromBlock: 1,
+				ToBlock:   9,
+				Bridges:   []bridgesync.Bridge{{BlockNum: 9}},
+				Claims:    []claimsynctypes.Claim{},
+				Unclaims:  []claimsynctypes.Unclaim{},
+			},
+		},
+		{
+			name:        "certificate size exceeds limit - reducing to no bridges",
+			maxCertSize: 500,
+			fullCert: &types.CertificateBuildParams{
+				FromBlock: 1,
+				ToBlock:   10,
+				Bridges:   []bridgesync.Bridge{{BlockNum: 10}, {BlockNum: 10}, {BlockNum: 10}, {BlockNum: 10}, {BlockNum: 10}},
+			},
+			expectedCert: &types.CertificateBuildParams{
+				FromBlock: 1,
+				ToBlock:   9,
+				Bridges:   []bridgesync.Bridge{},
+				Claims:    []claimsynctypes.Claim{},
+				Unclaims:  []claimsynctypes.Unclaim{},
+			},
+		},
+		{
+			name:        "certificate size exceeds limit with minimum blocks",
+			maxCertSize: 500,
+			fullCert: &types.CertificateBuildParams{
+				FromBlock: 1,
+				ToBlock:   2,
+				Bridges:   []bridgesync.Bridge{{}},
+			},
+			expectedCert: &types.CertificateBuildParams{
+				FromBlock: 1,
+				ToBlock:   2,
+				Bridges:   []bridgesync.Bridge{{}},
+			},
+		},
+		{
+			name:        "empty certificate allowed",
+			maxCertSize: 500,
+			fullCert: &types.CertificateBuildParams{
+				FromBlock: 1,
+				ToBlock:   10,
+				Bridges:   []bridgesync.Bridge{},
+			},
+			expectedCert: &types.CertificateBuildParams{
+				FromBlock: 1,
+				ToBlock:   10,
+				Bridges:   []bridgesync.Bridge{},
+			},
+		},
+		{
+			name:        "maxCertSize is 0 with bridges and claims",
+			maxCertSize: 0,
+			fullCert: &types.CertificateBuildParams{
+				FromBlock: 1,
+				ToBlock:   10,
+				Bridges:   []bridgesync.Bridge{{}, {}},
+				Claims:    []claimsynctypes.Claim{{}, {}},
+			},
+			expectedCert: &types.CertificateBuildParams{
+				FromBlock: 1,
+				ToBlock:   10,
+				Bridges:   []bridgesync.Bridge{{}, {}},
+				Claims:    []claimsynctypes.Claim{{}, {}},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := NewBaseFlow(
+				log.WithFields("test", t.Name()),
+				nil,
+				nil,
+				nil,
+				bridgesynctypes.EmptyLER,
+				nil,
+				NewBaseFlowConfig(tt.maxCertSize, 0, false, true))
+
+			result, err := f.limitCertSize(tt.fullCert)
+
+			if tt.expectedError != "" {
+				require.Error(t, err)
+				require.Contains(t, err.Error(), tt.expectedError)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, tt.expectedCert, result)
+			}
+		})
+	}
+}
+
+func Test_baseFlow_getNewLocalExitRoot(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name            string
+		certParams      *types.CertificateBuildParams
+		mockFn          func(mockL2BridgeQuerier *mocks.BridgeQuerier)
+		previousLER     common.Hash
+		expectedLER     common.Hash
+		expectedError   string
+		numberOfBridges int
+	}{
+		{
+			name: "no bridges, return previous LER",
+			certParams: &types.CertificateBuildParams{
+				Bridges: []bridgesync.Bridge{},
+			},
+			previousLER: common.HexToHash("0x123"),
+			expectedLER: common.HexToHash("0x123"),
+		},
+		{
+			name: "exit root found, return new exit root",
+			certParams: &types.CertificateBuildParams{
+				Bridges: []bridgesync.Bridge{{}, {}},
+				ToBlock: 10,
+			},
+			previousLER: common.HexToHash("0x123"),
+			expectedLER: common.HexToHash("0x456"),
+			mockFn: func(mockL2BridgeQuerier *mocks.BridgeQuerier) {
+				mockL2BridgeQuerier.EXPECT().GetExitRootByIndex(mock.Anything, mock.Anything).
+					Return(common.HexToHash("0x456"), nil)
+			},
+		},
+		{
+			name: "exit root not found, return previous LER",
+			certParams: &types.CertificateBuildParams{
+				Bridges: []bridgesync.Bridge{{}, {}},
+				ToBlock: 10,
+			},
+			previousLER:   common.HexToHash("0x123"),
+			expectedLER:   common.HexToHash("0x123"),
+			expectedError: "not found",
+			mockFn: func(mockL2BridgeQuerier *mocks.BridgeQuerier) {
+				mockL2BridgeQuerier.EXPECT().GetExitRootByIndex(mock.Anything, mock.Anything).
+					Return(common.Hash{}, db.ErrNotFound)
+			},
+		},
+		{
+			name: "error fetching exit root, return error",
+			certParams: &types.CertificateBuildParams{
+				Bridges: []bridgesync.Bridge{{}, {}},
+				ToBlock: 10,
+			},
+			previousLER:   common.HexToHash("0x123"),
+			expectedLER:   common.Hash{},
+			expectedError: "error getting exit root by index: 0. Error: unexpected error",
+			mockFn: func(mockL2BridgeQuerier *mocks.BridgeQuerier) {
+				mockL2BridgeQuerier.EXPECT().GetExitRootByIndex(mock.Anything, mock.Anything).
+					Return(common.Hash{}, errors.New("unexpected error"))
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		tt := tt
+
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			mockL2BridgeQuerier := mocks.NewBridgeQuerier(t)
+			if tt.mockFn != nil {
+				tt.mockFn(mockL2BridgeQuerier)
+			}
+
+			f := &baseFlow{
+				l2BridgeQuerier: mockL2BridgeQuerier,
+			}
+
+			result, err := f.getNewLocalExitRoot(context.Background(), tt.certParams, tt.previousLER)
+
+			if tt.expectedError != "" {
+				require.Error(t, err)
+				require.Contains(t, err.Error(), tt.expectedError)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, tt.expectedLER, result)
+			}
+		})
+	}
+}
+func Test_baseFlow_GetNewLocalExitRoot(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name             string
+		certParams       *types.CertificateBuildParams
+		mockFn           func(mockL2BridgeQuerier *mocks.BridgeQuerier, mockStorage *mocks.AggSenderStorage)
+		expectedLER      common.Hash
+		expectedError    string
+		getNextHeightErr error
+		getNewLERMockErr error
+	}{
+		{
+			name:          "certificate parameters are nil",
+			certParams:    nil,
+			expectedLER:   common.Hash{},
+			expectedError: "certificate build parameters cannot be nil",
+		},
+		{
+			name: "error getting next height and previous LER",
+			certParams: &types.CertificateBuildParams{
+				LastSentCertificate: &types.CertificateHeader{
+					Status: agglayertypes.Pending,
+				},
+			},
+			getNextHeightErr: errors.New("mock error"),
+			expectedLER:      common.Hash{},
+			expectedError:    "error getting next height and previous LER",
+		},
+		{
+			name: "error getting new local exit root",
+			certParams: &types.CertificateBuildParams{
+				LastSentCertificate: &types.CertificateHeader{
+					Status: agglayertypes.Settled,
+				},
+				Bridges: []bridgesync.Bridge{{}, {}},
+			},
+			getNewLERMockErr: errors.New("mock error"),
+			expectedLER:      common.Hash{},
+			expectedError:    "error getting new local exit root",
+			mockFn: func(mockL2BridgeQuerier *mocks.BridgeQuerier, mockStorage *mocks.AggSenderStorage) {
+				mockL2BridgeQuerier.EXPECT().GetExitRootByIndex(mock.Anything, mock.Anything).
+					Return(common.Hash{}, errors.New("mock error"))
+			},
+		},
+		{
+			name: "successfully get new local exit root",
+			certParams: &types.CertificateBuildParams{
+				LastSentCertificate: &types.CertificateHeader{
+					Status: agglayertypes.Settled,
+				},
+			},
+			expectedLER: common.HexToHash("0x0000000000000000000000000000000000000000000000000000000000000000"),
+		},
+	}
+
+	for _, tt := range tests {
+		tt := tt
+
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			mockL2BridgeQuerier := mocks.NewBridgeQuerier(t)
+			mockStorage := mocks.NewAggSenderStorage(t)
+
+			if tt.mockFn != nil {
+				tt.mockFn(mockL2BridgeQuerier, mockStorage)
+			}
+
+			f := &baseFlow{
+				l2BridgeQuerier: mockL2BridgeQuerier,
+				storage:         mockStorage,
+			}
+			ctx := context.TODO()
+			result, err := f.GetNewLocalExitRoot(ctx, tt.certParams)
+
+			if tt.expectedError != "" {
+				require.Error(t, err)
+				require.Contains(t, err.Error(), tt.expectedError)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, tt.expectedLER, result)
+			}
+		})
+	}
+}
+
+func Test_baseFlow_getNextHeightAndPreviousLER(t *testing.T) {
+	t.Parallel()
+
+	previousLER := common.HexToHash("0x123")
+
+	testCases := []struct {
+		name           string
+		initialLER     common.Hash
+		lastSentCert   *types.CertificateHeader
+		expectedHeight uint64
+		expectedLER    common.Hash
+		expectedError  string
+		mockFn         func(mockStorage *mocks.AggSenderStorage)
+	}{
+		{
+			name:           "no last sent certificate - zero start LER",
+			initialLER:     bridgesynctypes.EmptyLER,
+			lastSentCert:   nil,
+			expectedHeight: 0,
+			expectedLER:    bridgesynctypes.EmptyLER,
+		},
+		{
+			name:           "no last sent certificate - has start LER",
+			initialLER:     common.HexToHash("0x1"),
+			lastSentCert:   nil,
+			expectedHeight: 0,
+			expectedLER:    common.HexToHash("0x1"),
+		},
+		{
+			name: "last sent certificate is not Closed",
+			lastSentCert: &types.CertificateHeader{
+				Status: agglayertypes.Pending,
+			},
+			expectedHeight: 0,
+			expectedLER:    common.Hash{},
+			expectedError:  "is not closed",
+		},
+		{
+			name: "last sent certificate is Settled",
+			lastSentCert: &types.CertificateHeader{
+				Status:           agglayertypes.Settled,
+				Height:           2,
+				NewLocalExitRoot: common.HexToHash("0x123"),
+			},
+			expectedHeight: 3,
+			expectedLER:    common.HexToHash("0x123"),
+		},
+		{
+			name: "last sent certificate is InError, has previous LER",
+			lastSentCert: &types.CertificateHeader{
+				Status:                agglayertypes.InError,
+				Height:                5,
+				PreviousLocalExitRoot: &previousLER,
+				NewLocalExitRoot:      common.HexToHash("0x789"),
+			},
+			expectedHeight: 5,
+			expectedLER:    previousLER,
+		},
+		{
+			name:       "first certificate InError",
+			initialLER: bridgesynctypes.EmptyLER,
+			lastSentCert: &types.CertificateHeader{
+				Status:                agglayertypes.InError,
+				Height:                0,
+				PreviousLocalExitRoot: nil,
+				NewLocalExitRoot:      common.HexToHash("0x789"),
+			},
+			expectedHeight: 0,
+			expectedLER:    bridgesynctypes.EmptyLER,
+		},
+		{
+			name: "error getting previously sent certificate",
+			lastSentCert: &types.CertificateHeader{
+				Status:           agglayertypes.InError,
+				Height:           5,
+				NewLocalExitRoot: common.HexToHash("0x789"),
+			},
+			expectedHeight: 0,
+			expectedLER:    aggkitcommon.ZeroHash,
+			expectedError:  "error getting last settled certificate: some error",
+			mockFn: func(mockStorage *mocks.AggSenderStorage) {
+				mockStorage.EXPECT().GetCertificateHeaderByHeight(uint64(4)).
+					Return(nil, errors.New("some error"))
+			},
+		},
+		{
+			name: "previously sent certificate not found",
+			lastSentCert: &types.CertificateHeader{
+				Status:           agglayertypes.InError,
+				Height:           5,
+				NewLocalExitRoot: common.HexToHash("0x789"),
+			},
+			expectedHeight: 0,
+			expectedLER:    aggkitcommon.ZeroHash,
+			expectedError:  "none settled certificate",
+			mockFn: func(mockStorage *mocks.AggSenderStorage) {
+				mockStorage.EXPECT().GetCertificateHeaderByHeight(uint64(4)).
+					Return(nil, nil)
+			},
+		},
+		{
+			name: "previously sent certificate is not Settled",
+			lastSentCert: &types.CertificateHeader{
+				Status:           agglayertypes.InError,
+				Height:           5,
+				NewLocalExitRoot: common.HexToHash("0x789"),
+			},
+			expectedHeight: 0,
+			expectedLER:    aggkitcommon.ZeroHash,
+			expectedError:  "is not settled",
+			mockFn: func(mockStorage *mocks.AggSenderStorage) {
+				mockStorage.EXPECT().GetCertificateHeaderByHeight(uint64(4)).
+					Return(&types.CertificateHeader{Status: agglayertypes.Pending}, nil)
+			},
+		},
+		{
+			name: "previously sent certificate is Settled",
+			lastSentCert: &types.CertificateHeader{
+				Status:           agglayertypes.InError,
+				Height:           5,
+				NewLocalExitRoot: common.HexToHash("0x789"),
+			},
+			expectedHeight: 5,
+			expectedLER:    common.HexToHash("0x789"),
+			mockFn: func(mockStorage *mocks.AggSenderStorage) {
+				mockStorage.EXPECT().GetCertificateHeaderByHeight(uint64(4)).
+					Return(&types.CertificateHeader{
+						Status:           agglayertypes.Settled,
+						NewLocalExitRoot: common.HexToHash("0x789"),
+					}, nil)
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		tc := tc
+
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			mockStorage := mocks.NewAggSenderStorage(t)
+			if tc.mockFn != nil {
+				tc.mockFn(mockStorage)
+			}
+
+			log := log.WithFields("test", t.Name())
+			f := &baseFlow{
+				initialLER: tc.initialLER,
+				storage:    mockStorage,
+				log:        log,
+			}
+
+			height, ler, err := f.getNextHeightAndPreviousLER(tc.lastSentCert)
+			if tc.expectedError != "" {
+				require.ErrorContains(t, err, tc.expectedError)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, tc.expectedHeight, height)
+				require.Equal(t, tc.expectedLER, ler)
+			}
+		})
+	}
+}
+
+func Test_baseFlow_VerifyBuildParams(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	testCases := []struct {
+		name          string
+		buildParams   *types.CertificateBuildParams
+		mockFn        func(*mocks.BridgeQuerier)
+		expectedError string
+	}{
+		{
+			name: "invalid retry starting block",
+			buildParams: &types.CertificateBuildParams{
+				FromBlock:  10,
+				ToBlock:    15,
+				RetryCount: 1,
+				LastSentCertificate: &types.CertificateHeader{
+					Height:    1,
+					Status:    agglayertypes.InError,
+					FromBlock: 5,
+					ToBlock:   10,
+				},
+			},
+			expectedError: "retry certificate fromBlock 10 != last sent certificate fromBlock 5",
+		},
+		{
+			name: "invalid claim GER",
+			buildParams: &types.CertificateBuildParams{
+				FromBlock: 1,
+				ToBlock:   10,
+				Claims: []claimsynctypes.Claim{
+					{GlobalExitRoot: common.HexToHash("0x123"), MainnetExitRoot: common.HexToHash("0x456"), RollupExitRoot: common.HexToHash("0x789")},
+				},
+			},
+			expectedError: "GER mismatch",
+		},
+		{
+			name: "success",
+			buildParams: &types.CertificateBuildParams{
+				FromBlock: 1,
+				ToBlock:   10,
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		tc := tc
+
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			mockL2BridgeQuerier := mocks.NewBridgeQuerier(t)
+			if tc.mockFn != nil {
+				tc.mockFn(mockL2BridgeQuerier)
+			}
+
+			log := log.WithFields("test", t.Name())
+			f := &baseFlow{
+				log:             log,
+				l2BridgeQuerier: mockL2BridgeQuerier,
+			}
+
+			err := f.VerifyBuildParams(ctx, tc.buildParams)
+			if tc.expectedError != "" {
+				require.ErrorContains(t, err, tc.expectedError)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+func Test_baseFlow_VerifyBlockRangeGaps(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	type args struct {
+		lastSentCertificate *types.CertificateHeader
+		newFromBlock        uint64
+		newToBlock          uint64
+	}
+	tests := []struct {
+		name            string
+		args            args
+		requireNoFEPGap bool
+		mockFn          func(mockL2BridgeQuerier *mocks.BridgeQuerier)
+		expectedError   string
+	}{
+		{
+			name: "lastSentCertificate is nil",
+			args: args{
+				lastSentCertificate: nil,
+				newFromBlock:        10,
+				newToBlock:          20,
+			},
+		},
+		{
+			name: "no gap between certificates",
+			args: args{
+				lastSentCertificate: &types.CertificateHeader{
+					Status:    agglayertypes.Settled,
+					FromBlock: 10,
+					ToBlock:   20,
+				},
+				newFromBlock: 21,
+				newToBlock:   30,
+			},
+		},
+		{
+			name: "gap exists but no bridges or claims in gap",
+			args: args{
+				lastSentCertificate: &types.CertificateHeader{
+					Status:    agglayertypes.Settled,
+					FromBlock: 10,
+					ToBlock:   15,
+				},
+				newFromBlock: 17,
+				newToBlock:   20,
+			},
+			mockFn: func(mockL2BridgeQuerier *mocks.BridgeQuerier) {
+				// gap is [16,16]
+				mockL2BridgeQuerier.EXPECT().
+					GetBridgesAndClaims(ctx, uint64(16), uint64(16)).
+					Return([]bridgesync.Bridge{}, []claimsynctypes.Claim{}, nil)
+			},
+		},
+		{
+			name: "gap exists and bridges in gap returns error",
+			args: args{
+				lastSentCertificate: &types.CertificateHeader{
+					Status:    agglayertypes.Settled,
+					FromBlock: 10,
+					ToBlock:   15,
+				},
+				newFromBlock: 17,
+				newToBlock:   20,
+			},
+			mockFn: func(mockL2BridgeQuerier *mocks.BridgeQuerier) {
+				mockL2BridgeQuerier.EXPECT().
+					GetBridgesAndClaims(ctx, uint64(16), uint64(16)).
+					Return([]bridgesync.Bridge{{}}, []claimsynctypes.Claim{}, nil)
+			},
+			expectedError: "there are new bridges or claims in the gap",
+		},
+		{
+			name: "gap exists and claims in gap returns error",
+			args: args{
+				lastSentCertificate: &types.CertificateHeader{
+					Status:    agglayertypes.Settled,
+					FromBlock: 10,
+					ToBlock:   15,
+				},
+				newFromBlock: 17,
+				newToBlock:   20,
+			},
+			mockFn: func(mockL2BridgeQuerier *mocks.BridgeQuerier) {
+				mockL2BridgeQuerier.EXPECT().
+					GetBridgesAndClaims(ctx, uint64(16), uint64(16)).
+					Return([]bridgesync.Bridge{}, []claimsynctypes.Claim{{}}, nil)
+			},
+			expectedError: "there are new bridges or claims in the gap",
+		},
+		{
+			name: "gap exists, no bridges/claims, RequireNoFEPBlockGap true returns error",
+			args: args{
+				lastSentCertificate: &types.CertificateHeader{
+					Status:    agglayertypes.Settled,
+					FromBlock: 10,
+					ToBlock:   15,
+				},
+				newFromBlock: 17,
+				newToBlock:   20,
+			},
+			requireNoFEPGap: true,
+			mockFn: func(mockL2BridgeQuerier *mocks.BridgeQuerier) {
+				mockL2BridgeQuerier.EXPECT().
+					GetBridgesAndClaims(ctx, uint64(16), uint64(16)).
+					Return([]bridgesync.Bridge{}, []claimsynctypes.Claim{}, nil)
+			},
+			expectedError: "block gap detected",
+		},
+		{
+			name: "gap exists, GetBridgesAndClaims returns error",
+			args: args{
+				lastSentCertificate: &types.CertificateHeader{
+					Status:    agglayertypes.Settled,
+					FromBlock: 10,
+					ToBlock:   15,
+				},
+				newFromBlock: 17,
+				newToBlock:   20,
+			},
+			mockFn: func(mockL2BridgeQuerier *mocks.BridgeQuerier) {
+				mockL2BridgeQuerier.EXPECT().
+					GetBridgesAndClaims(ctx, uint64(16), uint64(16)).
+					Return(nil, nil, errors.New("db error"))
+			},
+			expectedError: "error getting bridges and claims in the gap",
+		},
+		{
+			name: "lastSentCertificate is InError, gap logic uses FromBlock-1",
+			args: args{
+				lastSentCertificate: &types.CertificateHeader{
+					Status:    agglayertypes.InError,
+					FromBlock: 5,
+					ToBlock:   10,
+				},
+				newFromBlock: 7,
+				newToBlock:   10,
+			},
+			mockFn: func(mockL2BridgeQuerier *mocks.BridgeQuerier) {
+				// lastSettledToBlock = 4, so gap is [5,6]
+				mockL2BridgeQuerier.EXPECT().
+					GetBridgesAndClaims(ctx, uint64(5), uint64(6)).
+					Return([]bridgesync.Bridge{}, []claimsynctypes.Claim{}, nil)
+			},
+		},
+		{
+			name: "lastSentCertificate is Settled, and SC.StartingBlockNumber is < that last Cert, so nothing to check",
+			args: args{
+				lastSentCertificate: &types.CertificateHeader{
+					Status:    agglayertypes.Settled,
+					FromBlock: 5,
+					ToBlock:   10,
+				},
+				newFromBlock: 1,
+				newToBlock:   1,
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		tt := tt
+
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			mockL2BridgeQuerier := mocks.NewBridgeQuerier(t)
+			if tt.mockFn != nil {
+				tt.mockFn(mockL2BridgeQuerier)
+			}
+
+			f := &baseFlow{
+				l2BridgeQuerier: mockL2BridgeQuerier,
+				cfg: BaseFlowConfig{
+					RequireNoFEPBlockGap: tt.requireNoFEPGap,
+				},
+			}
+
+			err := f.VerifyBlockRangeGaps(ctx, tt.args.lastSentCertificate, tt.args.newFromBlock, tt.args.newToBlock)
+			if tt.expectedError != "" {
+				require.Error(t, err)
+				require.Contains(t, err.Error(), tt.expectedError)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+func Test_baseFlow_getImportedBridgeExits(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	rootFromWhichToProve := common.HexToHash("0x1234567890123456789012345678901234567890123456789012345678901234")
+
+	mockProof := func() treetypes.Proof {
+		proof := treetypes.Proof{}
+		for i := 0; i < int(treetypes.DefaultHeight) && i < 10; i++ {
+			proof[i] = common.HexToHash(fmt.Sprintf("0x%02x", i))
+		}
+		return proof
+	}()
+
+	tests := []struct {
+		name             string
+		claims           []claimsynctypes.Claim
+		unclaims         []claimsynctypes.Unclaim
+		fullClaimsNeeded bool
+		mockFn           func(*mocks.L1InfoTreeDataQuerier)
+		expectedCount    int
+		expectedError    string
+	}{
+		{
+			name:             "no claims, no unclaims",
+			claims:           []claimsynctypes.Claim{},
+			unclaims:         []claimsynctypes.Unclaim{},
+			fullClaimsNeeded: false,
+			expectedCount:    0,
+			expectedError:    "",
+		},
+		{
+			name: "claims without unclaims - FullClaimsNeeded false",
+			claims: []claimsynctypes.Claim{
+				{
+					BlockNum:      1,
+					BlockPos:      0,
+					GlobalIndex:   big.NewInt(100),
+					OriginNetwork: 1,
+					OriginAddress: common.HexToAddress("0x123"),
+					Amount:        big.NewInt(1000),
+				},
+				{
+					BlockNum:      2,
+					BlockPos:      1,
+					GlobalIndex:   big.NewInt(200),
+					OriginNetwork: 2,
+					OriginAddress: common.HexToAddress("0x456"),
+					Amount:        big.NewInt(2000),
+				},
+			},
+			unclaims:         []claimsynctypes.Unclaim{},
+			fullClaimsNeeded: false,
+			expectedCount:    2,
+			expectedError:    "",
+		},
+		{
+			name: "claims without unclaims - FullClaimsNeeded true",
+			claims: []claimsynctypes.Claim{
+				{
+					BlockNum:            1,
+					BlockPos:            0,
+					GlobalIndex:         big.NewInt(100),
+					OriginNetwork:       1,
+					OriginAddress:       common.HexToAddress("0x123"),
+					Amount:              big.NewInt(1000),
+					GlobalExitRoot:      common.HexToHash("0xger1"),
+					RollupExitRoot:      common.HexToHash("0xrer1"),
+					MainnetExitRoot:     common.HexToHash("0xmer1"),
+					ProofLocalExitRoot:  mockProof,
+					ProofRollupExitRoot: mockProof,
+				},
+			},
+			unclaims:         []claimsynctypes.Unclaim{},
+			fullClaimsNeeded: true,
+			mockFn: func(mockL1InfoTreeQuery *mocks.L1InfoTreeDataQuerier) {
+				mockL1InfoTreeQuery.EXPECT().GetProofForGER(ctx, common.HexToHash("0xger1"), rootFromWhichToProve).
+					Return(
+						&l1infotreesync.L1InfoTreeLeaf{
+							L1InfoTreeIndex:   1,
+							Timestamp:         123456789,
+							PreviousBlockHash: common.HexToHash("0xabc"),
+							GlobalExitRoot:    common.HexToHash("0xger1"),
+						}, mockProof, nil)
+			},
+			expectedCount: 1,
+			expectedError: "",
+		},
+		{
+			name: "claims with unclaims canceling some claims",
+			claims: []claimsynctypes.Claim{
+				{
+					BlockNum:      1,
+					BlockPos:      0,
+					GlobalIndex:   big.NewInt(100),
+					OriginNetwork: 1,
+					Amount:        big.NewInt(1000),
+				},
+				{
+					BlockNum:      2,
+					BlockPos:      1,
+					GlobalIndex:   big.NewInt(100),
+					OriginNetwork: 2,
+					Amount:        big.NewInt(2000),
+				},
+				{
+					BlockNum:      3,
+					BlockPos:      2,
+					GlobalIndex:   big.NewInt(200),
+					OriginNetwork: 3,
+					Amount:        big.NewInt(3000),
+				},
+			},
+			unclaims: []claimsynctypes.Unclaim{
+				{GlobalIndex: big.NewInt(100), BlockNumber: 10, LogIndex: 0},
+			},
+			fullClaimsNeeded: false,
+			expectedCount:    2, // one claim with GlobalIndex 100 remains, plus the one with 200
+			expectedError:    "",
+		},
+		{
+			name: "claims with unclaims canceling all claims of same GlobalIndex",
+			claims: []claimsynctypes.Claim{
+				{
+					BlockNum:      1,
+					BlockPos:      0,
+					GlobalIndex:   big.NewInt(100),
+					OriginNetwork: 1,
+					Amount:        big.NewInt(1000),
+				},
+				{
+					BlockNum:      2,
+					BlockPos:      1,
+					GlobalIndex:   big.NewInt(100),
+					OriginNetwork: 2,
+					Amount:        big.NewInt(2000),
+				},
+				{
+					BlockNum:      3,
+					BlockPos:      2,
+					GlobalIndex:   big.NewInt(200),
+					OriginNetwork: 3,
+					Amount:        big.NewInt(3000),
+				},
+			},
+			unclaims: []claimsynctypes.Unclaim{
+				{GlobalIndex: big.NewInt(100), BlockNumber: 10, LogIndex: 0},
+				{GlobalIndex: big.NewInt(100), BlockNumber: 11, LogIndex: 1},
+			},
+			fullClaimsNeeded: false,
+			expectedCount:    1, // only the claim with GlobalIndex 200 remains
+			expectedError:    "",
+		},
+		{
+			name: "more unclaims than claims for a GlobalIndex",
+			claims: []claimsynctypes.Claim{
+				{
+					BlockNum:      1,
+					BlockPos:      0,
+					GlobalIndex:   big.NewInt(100),
+					OriginNetwork: 1,
+					Amount:        big.NewInt(1000),
+				},
+			},
+			unclaims: []claimsynctypes.Unclaim{
+				{GlobalIndex: big.NewInt(100), BlockNumber: 10, LogIndex: 0},
+				{GlobalIndex: big.NewInt(100), BlockNumber: 11, LogIndex: 1},
+				{GlobalIndex: big.NewInt(100), BlockNumber: 12, LogIndex: 2},
+			},
+			fullClaimsNeeded: false,
+			expectedCount:    0,
+			expectedError:    "",
+		},
+		{
+			name: "multiple GlobalIndices with mixed cancellation",
+			claims: []claimsynctypes.Claim{
+				{
+					BlockNum:      1,
+					BlockPos:      0,
+					GlobalIndex:   big.NewInt(100),
+					OriginNetwork: 1,
+					Amount:        big.NewInt(1000),
+				},
+				{
+					BlockNum:      2,
+					BlockPos:      1,
+					GlobalIndex:   big.NewInt(100),
+					OriginNetwork: 2,
+					Amount:        big.NewInt(2000),
+				},
+				{
+					BlockNum:      3,
+					BlockPos:      2,
+					GlobalIndex:   big.NewInt(200),
+					OriginNetwork: 3,
+					Amount:        big.NewInt(3000),
+				},
+				{
+					BlockNum:      4,
+					BlockPos:      3,
+					GlobalIndex:   big.NewInt(200),
+					OriginNetwork: 4,
+					Amount:        big.NewInt(4000),
+				},
+			},
+			unclaims: []claimsynctypes.Unclaim{
+				{GlobalIndex: big.NewInt(100), BlockNumber: 10, LogIndex: 0},
+				{GlobalIndex: big.NewInt(200), BlockNumber: 11, LogIndex: 1},
+			},
+			fullClaimsNeeded: false,
+			expectedCount:    2, // one claim with 100, one claim with 200
+			expectedError:    "",
+		},
+		{
+			name: "using GenerateGlobalIndex helper",
+			claims: []claimsynctypes.Claim{
+				{
+					BlockNum:      1,
+					BlockPos:      0,
+					GlobalIndex:   bridgesync.GenerateGlobalIndex(false, 1, 1),
+					OriginNetwork: 1,
+					Amount:        big.NewInt(1000),
+				},
+				{
+					BlockNum:      2,
+					BlockPos:      1,
+					GlobalIndex:   bridgesync.GenerateGlobalIndex(false, 1, 1),
+					OriginNetwork: 2,
+					Amount:        big.NewInt(2000),
+				},
+			},
+			unclaims: []claimsynctypes.Unclaim{
+				{GlobalIndex: bridgesync.GenerateGlobalIndex(false, 1, 1), BlockNumber: 10, LogIndex: 0},
+			},
+			fullClaimsNeeded: false,
+			expectedCount:    1, // one claim remains after unclaim
+			expectedError:    "",
+		},
+	}
+
+	for _, tt := range tests {
+		tt := tt
+
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			mockL1InfoTreeQuery := mocks.NewL1InfoTreeDataQuerier(t)
+			if tt.mockFn != nil {
+				tt.mockFn(mockL1InfoTreeQuery)
+			}
+
+			f := &baseFlow{
+				cfg: BaseFlowConfig{
+					FullClaimsNeeded: tt.fullClaimsNeeded,
+				},
+				l1InfoTreeDataQuerier: mockL1InfoTreeQuery,
+				log:                   log.WithFields("test", t.Name()),
+			}
+
+			result, err := f.getImportedBridgeExits(ctx, tt.claims, tt.unclaims, rootFromWhichToProve)
+
+			if tt.expectedError != "" {
+				require.Error(t, err)
+				require.Contains(t, err.Error(), tt.expectedError)
+				require.Nil(t, result)
+			} else {
+				require.NoError(t, err)
+				require.NotNil(t, result)
+				require.Equal(t, tt.expectedCount, len(result))
+
+				// Verify that the filtered claims are correct by checking GlobalIndex
+				if !tt.fullClaimsNeeded && len(tt.claims) > 0 {
+					// Count remaining claims by GlobalIndex
+					remainingByIndex := make(map[string]int)
+					for _, claim := range tt.claims {
+						key := claim.GlobalIndex.String()
+						remainingByIndex[key]++
+					}
+					for _, unclaim := range tt.unclaims {
+						key := unclaim.GlobalIndex.String()
+						if remainingByIndex[key] > 0 {
+							remainingByIndex[key]--
+						}
+					}
+
+					// Verify that result has correct count per GlobalIndex
+					resultByIndex := make(map[string]int)
+					for _, ibe := range result {
+						if ibe != nil && ibe.GlobalIndex != nil {
+							// Reconstruct the original GlobalIndex string representation
+							mainnetFlag := ibe.GlobalIndex.MainnetFlag
+							rollupIndex := ibe.GlobalIndex.RollupIndex
+							leafIndex := ibe.GlobalIndex.LeafIndex
+							reconstructed := bridgesync.GenerateGlobalIndex(mainnetFlag, rollupIndex, leafIndex)
+							key := reconstructed.String()
+							resultByIndex[key]++
+						}
+					}
+
+					// Verify total count matches
+					totalExpected := 0
+					for _, count := range remainingByIndex {
+						totalExpected += count
+					}
+					require.Equal(t, totalExpected, len(result), "Total filtered claims should match expected count")
+				}
+			}
+		})
+	}
+}
+
+func Test_baseFlow_AdjustBlockRange_RootProvabilityAndUnclaims(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	finalizedRoot := common.HexToHash("0x123")
+	latestFinalizedRoot := &treetypes.Root{Hash: common.HexToHash("0x999"), Index: 20}
+	rootForLeafCount := &treetypes.Root{Hash: finalizedRoot, Index: 10}
+	gerProvable := common.HexToHash("0x1")
+	gerMissing := common.HexToHash("0x2")
+	globalIndex := big.NewInt(7)
+	// Fresh build params per call: subtests run in parallel and must not share the pointer.
+	claimAtBlock9BuildParams := func() *types.CertificateBuildParams {
+		return &types.CertificateBuildParams{
+			FromBlock:                      5,
+			ToBlock:                        12,
+			L1InfoTreeRootFromWhichToProve: finalizedRoot,
+			L1InfoTreeLeafCount:            11,
+			Claims: []claimsynctypes.Claim{
+				{BlockNum: 9, GlobalExitRoot: gerProvable},
+			},
+		}
+	}
+
+	tests := []struct {
+		name            string
+		buildParams     *types.CertificateBuildParams
+		mockFn          func(*mocks.L1InfoTreeDataQuerier)
+		expectedToBlock uint64
+		expectedError   string
+	}{
+		{
+			name: "claim provable against finalized root keeps range",
+			buildParams: &types.CertificateBuildParams{
+				FromBlock:                      5,
+				ToBlock:                        10,
+				L1InfoTreeRootFromWhichToProve: finalizedRoot,
+				L1InfoTreeLeafCount:            11,
+				Claims: []claimsynctypes.Claim{
+					{BlockNum: 8, GlobalExitRoot: gerProvable},
+				},
+			},
+			mockFn: func(mockL1InfoTreeQuerier *mocks.L1InfoTreeDataQuerier) {
+				mockL1InfoTreeQuerier.EXPECT().GetL1InfoRootByLeafIndex(ctx, uint32(10)).Return(rootForLeafCount, nil).Once()
+				mockL1InfoTreeQuerier.EXPECT().GetTargetL1InfoRoot(ctx).Return(latestFinalizedRoot, nil, nil).Once()
+				mockL1InfoTreeQuerier.EXPECT().GetProofForGER(ctx, gerProvable, finalizedRoot).
+					Return(&l1infotreesync.L1InfoTreeLeaf{}, treetypes.Proof{}, nil).Once()
+			},
+			expectedToBlock: 10,
+		},
+		{
+			name:        "claim not yet under finalized root trims the certificate",
+			buildParams: claimAtBlock9BuildParams(),
+			mockFn: func(mockL1InfoTreeQuerier *mocks.L1InfoTreeDataQuerier) {
+				mockL1InfoTreeQuerier.EXPECT().GetL1InfoRootByLeafIndex(ctx, uint32(10)).Return(rootForLeafCount, nil).Once()
+				mockL1InfoTreeQuerier.EXPECT().GetTargetL1InfoRoot(ctx).Return(latestFinalizedRoot, nil, nil).Once()
+				mockL1InfoTreeQuerier.EXPECT().GetProofForGER(ctx, gerProvable, finalizedRoot).
+					Return(nil, treetypes.Proof{}, query.ErrGERNotProvableAgainstRoot).Once()
+				mockL1InfoTreeQuerier.EXPECT().DoesGERExistsOnL1(gerProvable).Return(true, nil).Once()
+				mockL1InfoTreeQuerier.EXPECT().IsGERFinalized(gerProvable, uint32(11)).Return(false, nil).Once()
+			},
+			expectedToBlock: 8,
+		},
+		{
+			name:        "claim under finalized root but unprovable fails hard",
+			buildParams: claimAtBlock9BuildParams(),
+			mockFn: func(mockL1InfoTreeQuerier *mocks.L1InfoTreeDataQuerier) {
+				mockL1InfoTreeQuerier.EXPECT().GetL1InfoRootByLeafIndex(ctx, uint32(10)).Return(rootForLeafCount, nil).Once()
+				mockL1InfoTreeQuerier.EXPECT().GetTargetL1InfoRoot(ctx).Return(latestFinalizedRoot, nil, nil).Once()
+				mockL1InfoTreeQuerier.EXPECT().GetProofForGER(ctx, gerProvable, finalizedRoot).
+					Return(nil, treetypes.Proof{}, query.ErrGERNotProvableAgainstRoot).Once()
+				mockL1InfoTreeQuerier.EXPECT().DoesGERExistsOnL1(gerProvable).Return(true, nil).Once()
+				mockL1InfoTreeQuerier.EXPECT().IsGERFinalized(gerProvable, uint32(11)).Return(true, nil).Once()
+			},
+			expectedError: "exists on L1 but cannot be proved against selected root",
+		},
+		{
+			name: "proof lookup failure for existing GER fails hard",
+			buildParams: &types.CertificateBuildParams{
+				FromBlock:                      5,
+				ToBlock:                        12,
+				L1InfoTreeRootFromWhichToProve: finalizedRoot,
+				L1InfoTreeLeafCount:            11,
+				Claims: []claimsynctypes.Claim{
+					{BlockNum: 9, GlobalExitRoot: gerProvable},
+				},
+			},
+			mockFn: func(mockL1InfoTreeQuerier *mocks.L1InfoTreeDataQuerier) {
+				mockL1InfoTreeQuerier.EXPECT().GetL1InfoRootByLeafIndex(ctx, uint32(10)).Return(rootForLeafCount, nil).Once()
+				mockL1InfoTreeQuerier.EXPECT().GetTargetL1InfoRoot(ctx).Return(latestFinalizedRoot, nil, nil).Once()
+				mockL1InfoTreeQuerier.EXPECT().GetProofForGER(ctx, gerProvable, finalizedRoot).
+					Return(nil, treetypes.Proof{}, errors.New("temporary failure")).Once()
+				mockL1InfoTreeQuerier.EXPECT().DoesGERExistsOnL1(gerProvable).Return(true, nil).Once()
+			},
+			expectedError: "proof lookup failed for GER",
+		},
+		{
+			name: "missing GER requires posterior unclaim and fails otherwise",
+			buildParams: &types.CertificateBuildParams{
+				FromBlock:                      5,
+				ToBlock:                        12,
+				L1InfoTreeRootFromWhichToProve: finalizedRoot,
+				L1InfoTreeLeafCount:            11,
+				Claims: []claimsynctypes.Claim{
+					{BlockNum: 8, GlobalExitRoot: gerMissing, GlobalIndex: globalIndex},
+				},
+				Unclaims: []claimsynctypes.Unclaim{
+					{BlockNumber: 7, GlobalIndex: globalIndex},
+				},
+			},
+			mockFn: func(mockL1InfoTreeQuerier *mocks.L1InfoTreeDataQuerier) {
+				mockL1InfoTreeQuerier.EXPECT().GetL1InfoRootByLeafIndex(ctx, uint32(10)).Return(rootForLeafCount, nil).Once()
+				mockL1InfoTreeQuerier.EXPECT().GetTargetL1InfoRoot(ctx).Return(latestFinalizedRoot, nil, nil).Once()
+				mockL1InfoTreeQuerier.EXPECT().GetProofForGER(ctx, gerMissing, finalizedRoot).
+					Return(nil, treetypes.Proof{}, errors.New("missing")).Once()
+				mockL1InfoTreeQuerier.EXPECT().DoesGERExistsOnL1(gerMissing).Return(false, nil).Once()
+			},
+			expectedToBlock: 7,
+		},
+		{
+			name: "root must already be finalized",
+			buildParams: &types.CertificateBuildParams{
+				FromBlock:                      5,
+				ToBlock:                        12,
+				L1InfoTreeRootFromWhichToProve: finalizedRoot,
+				L1InfoTreeLeafCount:            11,
+			},
+			mockFn: func(mockL1InfoTreeQuerier *mocks.L1InfoTreeDataQuerier) {
+				mockL1InfoTreeQuerier.EXPECT().GetL1InfoRootByLeafIndex(ctx, uint32(10)).
+					Return(&treetypes.Root{Hash: finalizedRoot, Index: 30}, nil).Once()
+				mockL1InfoTreeQuerier.EXPECT().GetTargetL1InfoRoot(ctx).Return(latestFinalizedRoot, nil, nil).Once()
+			},
+			expectedError: "not finalized yet",
+		},
+	}
+
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			mockL1InfoTreeQuerier := mocks.NewL1InfoTreeDataQuerier(t)
+			if tc.mockFn != nil {
+				tc.mockFn(mockL1InfoTreeQuerier)
+			}
+
+			f := &baseFlow{
+				l1InfoTreeDataQuerier: mockL1InfoTreeQuerier,
+				log:                   log.WithFields("test", t.Name()),
+			}
+
+			result, err := f.AdjustBlockRange(ctx, tc.buildParams, types.BlockRangeAdjustmentOptions{
+				ValidateRootToProve: true,
+			})
+
+			if tc.expectedError != "" {
+				require.Error(t, err)
+				require.Contains(t, err.Error(), tc.expectedError)
+				require.Nil(t, result)
+				return
+			}
+
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			require.Equal(t, tc.expectedToBlock, result.ToBlock)
+		})
+	}
+}
+
+// Test_baseFlow_NextCertificateBlockRange_CertQuerier tests the new certQuerier path
+// in NextCertificateBlockRange for settled certificates.
+func Test_baseFlow_NextCertificateBlockRange_CertQuerier(t *testing.T) {
+	t.Parallel()
+
+	t.Run("settled cert with certQuerier success", func(t *testing.T) {
+		t.Parallel()
+
+		mockBridgeQuerier := mocks.NewBridgeQuerier(t)
+		mockCertQuerier := mocks.NewCertificateQuerier(t)
+
+		// lastSentCertificate is settled with ToBlock=0 (stale, as set by debug endpoint).
+		lastSentCert := &types.CertificateHeader{
+			Status:  agglayertypes.Settled,
+			ToBlock: 0,
+			Height:  3,
+		}
+
+		// certQuerier re-derives the toBlock = 10.
+		mockBridgeQuerier.EXPECT().GetLastProcessedBlock(mock.Anything).Return(uint64(20), true, nil)
+		mockBridgeQuerier.EXPECT().OriginNetwork().Return(uint32(1))
+		mockCertQuerier.EXPECT().GetLastSettledCertificateToBlock(mock.Anything, mock.Anything).
+			Return(uint64(10), nil)
+
+		f := &baseFlow{
+			l2BridgeQuerier: mockBridgeQuerier,
+			certQuerier:     mockCertQuerier,
+			log:             log.WithFields("test", t.Name()),
+		}
+
+		blockRange, retryCount, err := f.NextCertificateBlockRange(context.Background(), lastSentCert)
+		require.NoError(t, err)
+		require.Equal(t, uint64(11), blockRange.FromBlock)
+		require.Equal(t, uint64(20), blockRange.ToBlock)
+		require.Equal(t, 0, retryCount)
+	})
+
+	for name, tc := range map[string]struct{ derived, stored, wantFrom uint64 }{
+		"derived lower than stored (no exits in trailing blocks)": {derived: 10, stored: 15, wantFrom: 11},
+		"derived higher than stored":                              {derived: 15, stored: 10, wantFrom: 16},
+	} {
+		t.Run("settled cert "+name+" uses derived toBlock", func(t *testing.T) {
+			t.Parallel()
+
+			mockBridgeQuerier := mocks.NewBridgeQuerier(t)
+			mockCertQuerier := mocks.NewCertificateQuerier(t)
+			mockBridgeQuerier.EXPECT().GetLastProcessedBlock(mock.Anything).Return(uint64(20), true, nil)
+			mockBridgeQuerier.EXPECT().OriginNetwork().Return(uint32(1))
+			mockCertQuerier.EXPECT().GetLastSettledCertificateToBlock(mock.Anything, mock.Anything).
+				Return(tc.derived, nil)
+
+			f := &baseFlow{
+				l2BridgeQuerier: mockBridgeQuerier,
+				certQuerier:     mockCertQuerier,
+				log:             log.WithFields("test", t.Name()),
+			}
+
+			blockRange, _, err := f.NextCertificateBlockRange(context.Background(),
+				&types.CertificateHeader{Status: agglayertypes.Settled, ToBlock: tc.stored, Height: 1})
+			require.NoError(t, err)
+			require.Equal(t, tc.wantFrom, blockRange.FromBlock)
+			require.Equal(t, uint64(20), blockRange.ToBlock)
+		})
+	}
+
+	t.Run("settled cert with certQuerier error", func(t *testing.T) {
+		t.Parallel()
+
+		mockBridgeQuerier := mocks.NewBridgeQuerier(t)
+		mockCertQuerier := mocks.NewCertificateQuerier(t)
+
+		lastSentCert := &types.CertificateHeader{
+			Status:  agglayertypes.Settled,
+			ToBlock: 5,
+			Height:  2,
+		}
+
+		mockBridgeQuerier.EXPECT().GetLastProcessedBlock(mock.Anything).Return(uint64(20), true, nil)
+		mockBridgeQuerier.EXPECT().OriginNetwork().Return(uint32(1))
+		mockCertQuerier.EXPECT().GetLastSettledCertificateToBlock(mock.Anything, mock.Anything).
+			Return(uint64(0), errors.New("query failed"))
+
+		f := &baseFlow{
+			l2BridgeQuerier: mockBridgeQuerier,
+			certQuerier:     mockCertQuerier,
+			log:             log.WithFields("test", t.Name()),
+		}
+
+		_, _, err := f.NextCertificateBlockRange(context.Background(), lastSentCert)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "error deriving toBlock for settled cert")
+	})
+
+	t.Run("settled cert without certQuerier uses stored toBlock", func(t *testing.T) {
+		t.Parallel()
+
+		mockBridgeQuerier := mocks.NewBridgeQuerier(t)
+
+		lastSentCert := &types.CertificateHeader{
+			Status:  agglayertypes.Settled,
+			ToBlock: 8,
+			Height:  1,
+		}
+
+		mockBridgeQuerier.EXPECT().GetLastProcessedBlock(mock.Anything).Return(uint64(20), true, nil)
+
+		f := &baseFlow{
+			l2BridgeQuerier: mockBridgeQuerier,
+			certQuerier:     nil, // no certQuerier → falls back to stored toBlock
+			log:             log.WithFields("test", t.Name()),
+		}
+
+		blockRange, _, err := f.NextCertificateBlockRange(context.Background(), lastSentCert)
+		require.NoError(t, err)
+		require.Equal(t, uint64(9), blockRange.FromBlock)
+	})
+}

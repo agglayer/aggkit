@@ -1,11 +1,14 @@
 version: 2
 updates:
+  # aggkit and ger_validator_signer are separate Go modules, each with its own dependencies and its own Dockerfile
   - package-ecosystem: gomod
-    directory: /
+    directory: /aggkit
     schedule:
       interval: weekly
     target-branch: develop
     open-pull-requests-limit: 10
+    cooldown:
+      default-days: 7
     groups:
       all-dependencies:
         patterns:
@@ -21,27 +24,58 @@ updates:
       - dependency-name: "buf.build/gen/go/agglayer/*"
     reviewers:
       - "agglayer/aggkit"
+  - package-ecosystem: gomod
+    directory: /ger_validator_signer
+    schedule:
+      interval: weekly
+    target-branch: develop
+    open-pull-requests-limit: 10
+    cooldown:
+      default-days: 7
+    groups:
+      all-dependencies:
+        patterns:
+          - "*"
+    reviewers:
+      - "agglayer/aggkit"
+  - package-ecosystem: docker
+    directory: /aggkit
+    schedule:
+      interval: weekly
+    target-branch: develop
+    open-pull-requests-limit: 10
+    cooldown:
+      default-days: 7
+    groups:
+      docker:
+        patterns:
+          - "*"
+    reviewers:
+      - "agglayer/aggkit"
+  - package-ecosystem: docker
+    directory: /ger_validator_signer
+    schedule:
+      interval: weekly
+    target-branch: develop
+    open-pull-requests-limit: 10
+    cooldown:
+      default-days: 7
+    groups:
+      docker:
+        patterns:
+          - "*"
+    reviewers:
+      - "agglayer/aggkit"
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
     target-branch: develop
     open-pull-requests-limit: 10
+    cooldown:
+      default-days: 7
     groups:
       github-actions:
-        patterns:
-          - "*"
-    reviewers:
-      - "agglayer/aggkit"
-  # ger_validator_signer is its own Go module, with its own dependencies
-  - package-ecosystem: gomod
-    directory: /tools/ger_validator_signer
-    schedule:
-      interval: weekly
-    target-branch: develop
-    open-pull-requests-limit: 10
-    groups:
-      all-dependencies:
         patterns:
           - "*"
     reviewers:
