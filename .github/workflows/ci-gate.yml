@@ -9,6 +9,7 @@ name: ci-gate
 #   aggkit                go-lint, go-test-unit, go-mockery, govulncheck, aggkit-test-e2e, aggkit-test-go-e2e,
 #                         aggkit-test-e2e-exit-certificate
 #   ger_validator_signer  go-lint, go-test-unit, go-mockery, govulncheck, ger_validator_signer-test
+#   sdk                   sdk-test
 #   repository            lint-workflows (zizmor), dependency-review
 #
 # Run it by hand (workflow_dispatch) to run the jobs of every component.
@@ -39,6 +40,7 @@ jobs:
     outputs:
       aggkit: ${{ steps.components.outputs.aggkit }}
       ger_validator_signer: ${{ steps.components.outputs.ger_validator_signer }}
+      sdk: ${{ steps.components.outputs.sdk }}
       exit_certificate: ${{ steps.components.outputs.exit_certificate }}
       workflows: ${{ steps.components.outputs.workflows }}
       go-components: ${{ steps.components.outputs.go-components }}
@@ -78,6 +80,16 @@ jobs:
               - '.github/workflows/go-*.yml'
               - '.github/workflows/govulncheck.yml'
               - '.github/workflows/ci-gate.yml'
+            sdk:
+              - 'sdk/**'
+              # the pnpm workspace that the sdk is installed and built in
+              - 'package.json'
+              - 'pnpm-workspace.yaml'
+              - 'pnpm-lock.yaml'
+              - '.npmrc'
+              - '.nvmrc'
+              - '.github/workflows/sdk-*.yml'
+              - '.github/workflows/ci-gate.yml'
             exit_certificate:
               - 'aggkit/tools/exit_certificate/**'
               - 'aggkit/tools/exit_certificate_claimer/**'
@@ -101,6 +113,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           AGGKIT: ${{ steps.filter.outputs.aggkit }}
           GER_VALIDATOR_SIGNER: ${{ steps.filter.outputs.ger_validator_signer }}
+          SDK: ${{ steps.filter.outputs.sdk }}
           EXIT_CERTIFICATE: ${{ steps.filter.outputs.exit_certificate }}
           GOVULNCHECK_AGGKIT: ${{ steps.filter.outputs.govulncheck_aggkit }}
           GOVULNCHECK_GER_VALIDATOR_SIGNER: ${{ steps.filter.outputs.govulncheck_ger_validator_signer }}
@@ -115,6 +128,7 @@ jobs:
 
           aggkit=$(flag "$AGGKIT")
           ger_validator_signer=$(flag "$GER_VALIDATOR_SIGNER")
+          sdk=$(flag "$SDK")
           exit_certificate=$(flag "$EXIT_CERTIFICATE")
           workflows=$(flag "$WORKFLOWS")
 
@@ -128,6 +142,7 @@ jobs:
           {
             echo "aggkit=$aggkit"
             echo "ger_validator_signer=$ger_validator_signer"
+            echo "sdk=$sdk"
             echo "exit_certificate=$exit_certificate"
             echo "workflows=$workflows"
             echo "go-components=$(json "${go[@]}")"
@@ -210,6 +225,14 @@ jobs:
       contents: read
     uses: ./.github/workflows/ger_validator_signer-test.yml
 
+  sdk-test:
+    name: sdk-test
+    needs: changes
+    if: needs.changes.outputs.sdk == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/sdk-test.yml
+
   lint-workflows:
     name: lint-workflows
     needs: changes
@@ -240,6 +263,7 @@ jobs:
       - aggkit-test-e2e
       - aggkit-test-e2e-exit-certificate
       - ger_validator_signer-test
+      - sdk-test
       - lint-workflows
       - dependency-review
     permissions: {}
