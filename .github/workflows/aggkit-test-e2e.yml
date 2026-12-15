@@ -269,7 +269,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version: 1.27.5
       - name: Build Aggsender Find Imported Bridge
@@ -300,12 +300,12 @@ jobs:
       - build-tools
       - read-aggkit-args
       - get-kurtosis-cdk-commit
-    uses: agglayer/e2e/.github/workflows/aggkit-e2e-single-chain.yml@a5e723bbb53eda9a0458c92a4064ec4094549325  # agglayer/e2e main
+    uses: agglayer/e2e/.github/workflows/aggkit-e2e-single-chain.yml@1e9396b57e794a8cf489f4dc4ae55517c15fc840  # agglayer/e2e main
     secrets:
       DATADOG_API_KEY: ${{ secrets.DATADOG_API_KEY_GHA_RECORD_E2E_TEST_RUN }}
     with:
       kurtosis-cdk-ref: ${{ needs.get-kurtosis-cdk-commit.outputs.kurtosis-commit }}
-      agglayer-e2e-ref: a5e723bbb53eda9a0458c92a4064ec4094549325 # agglayer/e2e main
+      agglayer-e2e-ref: 1e9396b57e794a8cf489f4dc4ae55517c15fc840 # agglayer/e2e main
       # aggkit-owned config templates overlaid onto kurtosis-cdk before it runs.
       aggkit-config-artifact: aggkit-e2e-config
       kurtosis-cdk-enclave-name: op
@@ -340,12 +340,12 @@ jobs:
       - build-tools
       - read-aggkit-args
       - get-kurtosis-cdk-commit
-    uses: agglayer/e2e/.github/workflows/aggkit-e2e-single-chain.yml@a5e723bbb53eda9a0458c92a4064ec4094549325  # agglayer/e2e main
+    uses: agglayer/e2e/.github/workflows/aggkit-e2e-single-chain.yml@1e9396b57e794a8cf489f4dc4ae55517c15fc840  # agglayer/e2e main
     secrets:
       DATADOG_API_KEY: ${{ secrets.DATADOG_API_KEY_GHA_RECORD_E2E_TEST_RUN }}
     with:
       kurtosis-cdk-ref: ${{ needs.get-kurtosis-cdk-commit.outputs.kurtosis-commit }}
-      agglayer-e2e-ref: a5e723bbb53eda9a0458c92a4064ec4094549325 # agglayer/e2e main
+      agglayer-e2e-ref: 1e9396b57e794a8cf489f4dc4ae55517c15fc840 # agglayer/e2e main
       # aggkit-owned config templates overlaid onto kurtosis-cdk before it runs.
       aggkit-config-artifact: aggkit-e2e-config
       kurtosis-cdk-enclave-name: op
@@ -381,12 +381,12 @@ jobs:
       - read-aggkit-args
       - get-kurtosis-cdk-commit
     if: needs.read-aggkit-args.outputs.committee-v2-enabled == 'true'
-    uses: agglayer/e2e/.github/workflows/aggkit-e2e-single-chain.yml@a5e723bbb53eda9a0458c92a4064ec4094549325  # agglayer/e2e main
+    uses: agglayer/e2e/.github/workflows/aggkit-e2e-single-chain.yml@1e9396b57e794a8cf489f4dc4ae55517c15fc840  # agglayer/e2e main
     secrets:
       DATADOG_API_KEY: ${{ secrets.DATADOG_API_KEY_GHA_RECORD_E2E_TEST_RUN }}
     with:
       kurtosis-cdk-ref: ${{ needs.get-kurtosis-cdk-commit.outputs.kurtosis-commit }}
-      agglayer-e2e-ref: a5e723bbb53eda9a0458c92a4064ec4094549325 # agglayer/e2e main
+      agglayer-e2e-ref: 1e9396b57e794a8cf489f4dc4ae55517c15fc840 # agglayer/e2e main
       # aggkit-owned config templates overlaid onto kurtosis-cdk before it runs.
       aggkit-config-artifact: aggkit-e2e-config
       kurtosis-cdk-enclave-name: op
@@ -426,7 +426,7 @@ jobs:
       DATADOG_API_KEY: ${{ secrets.DATADOG_API_KEY_GHA_RECORD_E2E_TEST_RUN }}
     with:
       kurtosis-cdk-ref: ${{ needs.get-kurtosis-cdk-commit.outputs.kurtosis-commit }}
-      agglayer-e2e-ref: a5e723bbb53eda9a0458c92a4064ec4094549325 # agglayer/e2e main
+      agglayer-e2e-ref: 1e9396b57e794a8cf489f4dc4ae55517c15fc840 # agglayer/e2e main
       # aggkit-owned config templates overlaid onto kurtosis-cdk before it runs.
       aggkit-config-artifact: aggkit-e2e-config
       kurtosis-cdk-enclave-name: op
@@ -459,7 +459,7 @@ jobs:
       DATADOG_API_KEY: ${{ secrets.DATADOG_API_KEY_GHA_RECORD_E2E_TEST_RUN }}
     with:
       kurtosis-cdk-ref: ${{ needs.get-kurtosis-cdk-commit.outputs.kurtosis-commit }}
-      agglayer-e2e-ref: a5e723bbb53eda9a0458c92a4064ec4094549325 # agglayer/e2e main
+      agglayer-e2e-ref: 1e9396b57e794a8cf489f4dc4ae55517c15fc840 # agglayer/e2e main
       # aggkit-owned config templates overlaid onto kurtosis-cdk before it runs.
       aggkit-config-artifact: aggkit-e2e-config
       kurtosis-cdk-enclave-name: aggkit
