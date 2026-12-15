@@ -22,3 +22,13 @@ trustPolicyExclude:
   - 'chokidar@4.0.3'
 # Dependencies that are not from the registry (git, tarball URLs) are refused.
 blockExoticSubdeps: true
+
+# Versions with known vulnerabilities that the lockfile of the sdk had.
+overrides:
+  # tinypool 1.x, which vitest 3 depends on, has two critical advisories (GHSA-85c8-ppgw-ccpr and GHSA-5gmw-xhrv-c9v3)
+  # that are fixed only in 2.1.1 and 2.1.2. The tests of the sdk pass with tinypool 2. Drop this when vitest is updated to
+  # a version that depends on tinypool 2.
+  tinypool: '>=2.1.2'
+  # ws 8.21.0, which viem depends on (isows), has GHSA-37g9-w4hg-h9qr (high), fixed in 8.23.0. This is the version that the
+  # tests and the build of this repository use; the published package still lets viem choose its own.
+  ws: '>=8.23.0 <9'
