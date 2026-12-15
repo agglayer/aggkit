@@ -64,6 +64,9 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302  # v6.2.0
         with:
           images: ${{ env.REGISTRY_IMAGE }}
+          # latest is added by the merge job, only for the highest stable version.
+          flavor: |
+            latest=false
           tags: |
             type=ref,event=branch
             type=ref,event=pr
@@ -78,6 +81,8 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302  # v6.2.0
         with:
           images: ${{ env.REGISTRY_IMAGE }}
+          flavor: |
+            latest=false
           tags: |
             type=ref,event=branch,suffix=-dev
             type=ref,event=pr,suffix=-dev
@@ -175,11 +180,63 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # The package is shared with the releases of the aggkit/vX.Y.Z tags. A version
+      # that is already in it from another commit is not overwritten, and latest
+      # moves only when this is the highest stable version in the package, so a
+      # hotfix of an older line never takes it from a newer release.
+      - name: Check the version and decide the latest tag
+        id: guard
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_NAME: ${{ (matrix.variant.suffix == '') && needs.build.outputs.IMAGE_NAME_PROD || needs.build.outputs.IMAGE_NAME_DEV }}
+          VERSION: ${{ needs.build.outputs.VERSION }}
+          VARIANT_SUFFIX: ${{ matrix.variant.suffix }}
+        run: |
+          set -euo pipefail
+          path="${IMAGE_NAME#ghcr.io/}"
+          token=$(curl -fsS -u "${GITHUB_ACTOR}:${GH_TOKEN}" -G "https://ghcr.io/token" \
+            --data-urlencode "service=ghcr.io" --data-urlencode "scope=repository:${path}:pull" | jq -er .token)
+          : > "$RUNNER_TEMP/tags"
+          url="https://ghcr.io/v2/${path}/tags/list?n=1000"
+          while [ -n "$url" ]; do
+            curl -fsS -D "$RUNNER_TEMP/headers" -H "Authorization: Bearer ${token}" "$url" | jq -r '.tags // [] | .[]' >> "$RUNNER_TEMP/tags"
+            next=$(tr -d '\r' < "$RUNNER_TEMP/headers" | sed -nE 's/^[Ll]ink: *<([^>]+)>.*rel="next".*/\1/p' | head -n1)
+            url="${next:+https://ghcr.io${next}}"
+          done
+          tag="${VERSION}${VARIANT_SUFFIX}"
+          if grep -qxF "$tag" "$RUNNER_TEMP/tags"; then
+            revisions=$(docker buildx imagetools inspect "${IMAGE_NAME}:${tag}" --format '{{json .Image}}' \
+              | jq -r '[.. | objects | .Labels? // empty | .["org.opencontainers.image.revision"] // empty] | unique | join(" ")')
+            if [ "$revisions" != "$GITHUB_SHA" ]; then
+              echo "::error::${IMAGE_NAME}:${tag} is already published from another commit (${revisions:-unknown}); tag a new version"
+              exit 1
+            fi
+            echo "${IMAGE_NAME}:${tag} was published by an earlier attempt of this release: it is written again"
+          fi
+          latest=false
+          if [ -z "$VARIANT_SUFFIX" ] && [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            top=$( { grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' "$RUNNER_TEMP/tags" || true; echo "$VERSION"; } | sort -V | tail -n1)
+            if [ "$top" = "$VERSION" ]; then
+              latest=true
+              echo "latest moves to ${VERSION}"
+            else
+              echo "latest stays: ${top} is higher than ${VERSION}"
+            fi
+          fi
+          echo "latest=${latest}" >> "$GITHUB_OUTPUT"
+
       - name: Create manifest list and push
         working-directory: /tmp/digests
+        env:
+          LATEST: ${{ steps.guard.outputs.latest == 'true' && format('{0}:latest', needs.build.outputs.IMAGE_NAME_PROD) || '' }}
         run: |
           IMAGE_NAME="${{ (matrix.variant.suffix == '') && needs.build.outputs.IMAGE_NAME_PROD || needs.build.outputs.IMAGE_NAME_DEV }}"
           TAGS="${{ (matrix.variant.suffix == '') && needs.build.outputs.TAGS_PROD || needs.build.outputs.TAGS_DEV }}"
+          if [ -n "$LATEST" ]; then
+            TAGS="${TAGS}
+          ${LATEST}"
+          fi
           docker buildx imagetools create $(jq -cRr 'split("\n") | map(gsub("\\s+";"")) | map("-t "+ .) | join(" ")' <<< "$TAGS") \
             $(for f in *${{ matrix.variant.suffix }}; do echo "${IMAGE_NAME}@sha256:${f%%.*}"; done)
 
