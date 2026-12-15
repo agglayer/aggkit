@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	mutex "sync"
+	"time"
 
 	aggkitcommon "github.com/agglayer/aggkit/common"
 	"github.com/agglayer/aggkit/db"
@@ -41,6 +42,8 @@ type processor struct {
 	// export_test.go.
 	haltedObserverForTest func(reason string)
 	log                   *log.Logger
+	// gerReorgNotifier publishes a GERReorgEvent after a committed reorg removed l1info_leaf rows
+	gerReorgNotifier aggkitcommon.PubSub[GERReorgEvent]
 }
 
 // UpdateL1InfoTree representation of the UpdateL1InfoTree event
@@ -183,6 +186,18 @@ func (l *L1InfoTreeInitial) String() string {
 	return fmt.Sprintf("BlockNumber: %d, LeafCount: %d, L1InfoRoot: %s", l.BlockNumber, l.LeafCount, l.L1InfoRoot.String())
 }
 
+// GERReorgEvent represents information about GERs removed during a reorg
+type GERReorgEvent struct {
+	FirstReorgedBlock uint64            // Block number where reorg started
+	ReorgedLeaves     []*L1InfoTreeLeaf // All affected L1InfoTree leaves
+	Timestamp         uint64            // Unix timestamp when the reorg was processed
+}
+
+func (g *GERReorgEvent) String() string {
+	return fmt.Sprintf("GERReorgEvent{FirstReorgedBlock: %d, ReorgedLeaves: %d, Timestamp: %d}",
+		g.FirstReorgedBlock, len(g.ReorgedLeaves), g.Timestamp)
+}
+
 // Hash as expected by the tree
 func (l *L1InfoTreeLeaf) GetHash() common.Hash {
 	rawTimestamp := aggkitcommon.Uint64ToBigEndianBytes(l.Timestamp)
@@ -210,10 +225,11 @@ func newProcessor(dbPath string) (*processor, error) {
 		return nil, err
 	}
 	return &processor{
-		db:             database,
-		l1InfoTree:     tree.NewAppendOnlyTree(database, migrations.L1InfoTreePrefix),
-		rollupExitTree: tree.NewUpdatableTree(database, migrations.RollupExitTreePrefix),
-		log:            log.WithFields("processor", "l1infotreesync"),
+		db:               database,
+		l1InfoTree:       tree.NewAppendOnlyTree(database, migrations.L1InfoTreePrefix),
+		rollupExitTree:   tree.NewUpdatableTree(database, migrations.RollupExitTreePrefix),
+		log:              log.WithFields("processor", "l1infotreesync"),
+		gerReorgNotifier: aggkitcommon.NewGenericSubscriber[GERReorgEvent](),
 	}, nil
 }
 
@@ -438,6 +454,18 @@ func (p *processor) Reorg(ctx context.Context, firstReorgedBlock uint64) error {
 		}
 	}()
 
+	// Query affected L1InfoTreeLeaves BEFORE cascade delete
+	var reorgedLeaves []*L1InfoTreeLeaf
+	err = meddler.QueryAll(tx, &reorgedLeaves,
+		`SELECT * FROM l1info_leaf WHERE block_num >= $1 ORDER BY block_num ASC, block_pos ASC;`,
+		firstReorgedBlock)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("failed to query affected l1info_leaf entries: %w", err)
+	}
+
+	p.log.Debugf("found %d l1info_leaf entries to be reorged from block %d",
+		len(reorgedLeaves), firstReorgedBlock)
+
 	res, err := tx.Exec(`DELETE FROM block WHERE num >= $1;`, firstReorgedBlock)
 	if err != nil {
 		return err
@@ -460,7 +488,8 @@ func (p *processor) Reorg(ctx context.Context, firstReorgedBlock uint64) error {
 		return err
 	}
 
-	p.log.Infof("reorged to block %d, %d rows affected", firstReorgedBlock, rowsAffected)
+	p.log.Infof("reorged to block %d, %d block rows affected, %d l1info_leaf entries removed",
+		firstReorgedBlock, rowsAffected, len(reorgedLeaves))
 
 	shouldRollback = false
 
@@ -469,6 +498,18 @@ func (p *processor) Reorg(ctx context.Context, firstReorgedBlock uint64) error {
 	// can be caused by a batch whose tx was rolled back and never persisted (e.g. data built
 	// from an undetected L1 tip reorg).
 	p.unhalt()
+
+	// Publish only after the commit, and only if the reorg removed l1info_leaf rows (GERs).
+	// Publish never blocks: a slow or absent subscriber can't stall the syncer.
+	if len(reorgedLeaves) > 0 {
+		event := GERReorgEvent{
+			FirstReorgedBlock: firstReorgedBlock,
+			ReorgedLeaves:     reorgedLeaves,
+			Timestamp:         uint64(time.Now().Unix()),
+		}
+		p.log.Infof("publishing GER reorg event: %s", event.String())
+		p.gerReorgNotifier.Publish(event)
+	}
 	return nil
 }
 func (p *processor) ProcessBlocks(ctx context.Context, blocks *mdrsynctypes.DownloadResult) error {

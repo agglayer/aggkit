@@ -541,3 +541,31 @@ func (s *L1InfoTreeSync) IsUpToDate(ctx context.Context, l1Client aggkittypes.Ba
 
 	return lastProcessedBlock >= finalizedBlock.Number.Uint64(), nil
 }
+
+// SubscribeToGERReorg allows subscribers to receive notifications when GERs are removed due to reorgs.
+// The returned channel will receive GERReorgEvent instances containing information about the reorged block
+// and all affected L1InfoTreeLeaf entries. An event is published only after the reorg is committed and only
+// if it removed at least one l1info_leaf row.
+//
+// Delivery never blocks the syncer: each subscriber has a buffer of aggkitcommon.DefaultSubscriberBufferSize
+// events and, if it does not read fast enough, the oldest undelivered events are dropped.
+//
+// Parameters:
+//   - subscriberName: A unique identifier for the subscriber (used for logging and debugging)
+//
+// Returns:
+//   - A receive-only channel that will receive GERReorgEvent notifications
+//
+// Example usage:
+//
+//	reorgCh := l1InfoTreeSync.SubscribeToGERReorg("aggsender")
+//	go func() {
+//	    for event := range reorgCh {
+//	        log.Infof("Received reorg affecting %d GERs from block %d",
+//	            len(event.ReorgedLeaves), event.FirstReorgedBlock)
+//	        // Handle the reorg event
+//	    }
+//	}()
+func (s *L1InfoTreeSync) SubscribeToGERReorg(subscriberName string) <-chan GERReorgEvent {
+	return s.processor.gerReorgNotifier.Subscribe(subscriberName)
+}
