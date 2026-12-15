@@ -867,6 +867,10 @@ The SDK follows semantic versioning with multiple release channels for different
 - **Alpha releases** (`v1.0.0-alpha.1`): Early access to new features, API may change
 - **Dev releases** (`v1.0.0-dev.1`): Internal use
 
+The source of the SDK lives in the `sdk/` folder of [agglayer/aggkit](https://github.com/agglayer/aggkit). Releases are
+still published from [agglayer/sdk](https://github.com/agglayer/sdk) until publishing moves to this repository; see
+[RELEASE.md](./RELEASE.md).
+
 ## Quick Reference
 
 ### Common Configuration Patterns
@@ -908,26 +912,30 @@ const multiChainSdk = new AggLayerSDK({
 
 ### Prerequisites
 
-- **Node.js** 18+ and **pnpm**
+- **Node.js** 24 and **pnpm** (the package itself supports Node.js 18+)
 - **TypeScript** 4.9+
 - **Git** for version control
 
 ### Local Development Setup
 
 ```bash
-# Clone the repository
-git clone https://github.com/agglayer/sdk.git
-cd sdk
+# Clone the repository: the sdk is the sdk/ folder of agglayer/aggkit
+git clone https://github.com/agglayer/aggkit.git
+cd aggkit
 
-# Install dependencies
-pnpm install
+# Install the dependencies of the workspace, from the root
+pnpm install --frozen-lockfile
 
-# Build the project
-npm run build
+# Build the sdk
+pnpm --filter @agglayer/sdk run build
 
 # Start development mode with hot reload
-npm run dev
+cd sdk && pnpm run dev
 ```
+
+The scripts below are run in the `sdk/` folder with `pnpm run <script>`, or from the root of the repository with
+`pnpm --filter @agglayer/sdk run <script>`. The workspace installs no dependency script and does not accept a version
+that is younger than 7 days; add dependencies with `pnpm --filter @agglayer/sdk add <name>` and commit the root `pnpm-lock.yaml`.
 
 ### Available Development Scripts
 
@@ -1140,6 +1148,6 @@ tell "still pending" apart from "ready to claim": the tracker resolves
 
 **Built with ❤️ by the AggLayer Team**
 
-[⭐ Star us on GitHub](https://github.com/agglayer/sdk) • [🐛 Report Issues](https://github.com/agglayer/sdk/issues)
+[⭐ Star us on GitHub](https://github.com/agglayer/aggkit) • [🐛 Report Issues](https://github.com/agglayer/aggkit/issues)
 
 </div>
