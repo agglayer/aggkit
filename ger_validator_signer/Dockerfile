@@ -37,7 +37,7 @@ RUN CGO_ENABLED=1 go build -trimpath \
 # ================================
 # STAGE 2: Final runtime image
 # ================================
-FROM alpine:3.22
+FROM alpine:3.25
 
 # Build argument to control shell installation (for CI/dev images)
 ARG INCLUDE_SHELL=false
