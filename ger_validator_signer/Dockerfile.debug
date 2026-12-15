@@ -42,7 +42,7 @@ RUN CGO_ENABLED=1 go build -gcflags="all=-N -l" \
 # ================================
 # STAGE 2: Debug runtime image
 # ================================
-FROM alpine:3.22
+FROM alpine:3.25
 
 RUN apk add --no-cache ca-certificates \
     && addgroup -S appgroup \

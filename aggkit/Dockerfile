@@ -28,7 +28,7 @@ RUN make build-aggkit build-aggkit-proxy build-tools \
 # ================================
 # STAGE 2: Final runtime image
 # ================================
-FROM alpine:3.22
+FROM alpine:3.25
 
 # Build argument to control shell installation
 ARG INCLUDE_SHELL=false
