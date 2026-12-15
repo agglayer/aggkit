@@ -1,1 +1,9 @@
-@agglayer/aggkit
+# The last matching pattern decides the owners of a file.
+# Every pattern needs a path: a line with only a team is read as a path without owners.
+
+# Everything that no other pattern matches: the root, docs, scripts and .github
+*                        @agglayer/aggkit @agglayer/agglayer-developers
+
+# Components
+/aggkit/                 @agglayer/aggkit @agglayer/agglayer-developers
+/ger_validator_signer/   @agglayer/aggkit @agglayer/agglayer-developers
