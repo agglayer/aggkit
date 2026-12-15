@@ -1,4 +1,5 @@
 name: Go lint
+# probe
 
 # Lints the Go modules of the components with the configuration at the root of the repository.
 # Called by ci-gate for the components that changed; run it by hand to lint any of them.
