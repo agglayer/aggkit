@@ -36,6 +36,12 @@ const (
 	// bridgeTableName is the name of the table that stores bridge events
 	bridgeTableName = "bridge"
 
+	// bridgeArchiveTableName is the name of the table that stores the archived bridge events
+	bridgeArchiveTableName = "bridge_archive"
+
+	// exitTreeDBPrefix is the table prefix of the local exit tree (see tree.NewAppendOnlyTree)
+	exitTreeDBPrefix = ""
+
 	// tokenMappingTableName is the name of the table that stores token mapping events
 	tokenMappingTableName = "token_mapping"
 
@@ -56,31 +62,51 @@ const (
 	// orderByBlockDesc is the default order by clause for block-based queries
 	orderByBlockDesc = "block_num DESC, block_pos DESC"
 
+	// blockHashSelectSQL selects every column of the table aliased t plus the hash of the block the row
+	// belongs to, as block_hash, read in the same statement (see bridgeWithBlockHash). The block is
+	// LEFT JOINed so a row whose block is missing or has no hash is still returned, with an empty
+	// block_hash. Columns named like block's ones (num, hash) must be qualified in the rest of the
+	// statement; the statements below qualify every column anyway.
+	blockHashSelectSQL = "SELECT t.*, COALESCE(b.hash, '') AS block_hash FROM "
+	// blockHashJoinSQL goes right after the table name in a statement started with blockHashSelectSQL
+	blockHashJoinSQL = " t LEFT JOIN block b ON b.num = t.block_num"
+
 	// bridgeByDepositCountSQL is the query used by GetBridgeByDepositCount for the main bridge table.
 	// deposit_count is a unique monotonic counter per bridge event in the contract, so no
 	// additional origin_network filter is needed (it would incorrectly exclude L2-native tokens).
-	bridgeByDepositCountSQL = "SELECT * FROM " + bridgeTableName +
-		" WHERE deposit_count = $1 LIMIT 1"
+	bridgeByDepositCountSQL = blockHashSelectSQL + bridgeTableName + blockHashJoinSQL +
+		" WHERE t.deposit_count = $1 LIMIT 1"
 
 	// archiveByDepositCountSQL is the query used by GetBridgeByDepositCount for bridge_archive.
-	archiveByDepositCountSQL = `SELECT * FROM bridge_archive WHERE deposit_count = $1 LIMIT 1`
+	archiveByDepositCountSQL = blockHashSelectSQL + bridgeArchiveTableName + blockHashJoinSQL +
+		" WHERE t.deposit_count = $1 LIMIT 1"
 
 	// bridgesByContentWhereNoMeta is the WHERE clause for GetBridgesByContent without metadata.
-	bridgesByContentWhereNoMeta = "origin_network = 0 AND leaf_type = $1 AND origin_address = $2" +
-		" AND destination_network = $3 AND destination_address = $4 AND amount = $5" +
-		" AND (metadata IS NULL OR metadata = x'')"
+	bridgesByContentWhereNoMeta = "t.origin_network = 0 AND t.leaf_type = $1 AND t.origin_address = $2" +
+		" AND t.destination_network = $3 AND t.destination_address = $4 AND t.amount = $5" +
+		" AND (t.metadata IS NULL OR t.metadata = x'')"
 
 	// bridgesByContentWhereWithMeta is the WHERE clause for GetBridgesByContent with metadata.
-	bridgesByContentWhereWithMeta = "origin_network = 0 AND leaf_type = $1 AND origin_address = $2" +
-		" AND destination_network = $3 AND destination_address = $4 AND amount = $5" +
-		" AND metadata = $6"
+	bridgesByContentWhereWithMeta = "t.origin_network = 0 AND t.leaf_type = $1 AND t.origin_address = $2" +
+		" AND t.destination_network = $3 AND t.destination_address = $4 AND t.amount = $5" +
+		" AND t.metadata = $6"
 
 	// Precomputed full SELECT queries for GetBridgesByContent (bridge and bridge_archive tables,
 	// with and without metadata filter). Using compile-time constants avoids dynamic SQL construction.
-	bridgeByContentNoMetaSQL    = "SELECT * FROM " + bridgeTableName + " WHERE " + bridgesByContentWhereNoMeta
-	bridgeByContentWithMetaSQL  = "SELECT * FROM " + bridgeTableName + " WHERE " + bridgesByContentWhereWithMeta
-	archiveByContentNoMetaSQL   = "SELECT * FROM bridge_archive WHERE " + bridgesByContentWhereNoMeta
-	archiveByContentWithMetaSQL = "SELECT * FROM bridge_archive WHERE " + bridgesByContentWhereWithMeta
+	bridgeByContentNoMetaSQL = blockHashSelectSQL + bridgeTableName + blockHashJoinSQL +
+		" WHERE " + bridgesByContentWhereNoMeta
+	bridgeByContentWithMetaSQL = blockHashSelectSQL + bridgeTableName + blockHashJoinSQL +
+		" WHERE " + bridgesByContentWhereWithMeta
+	archiveByContentNoMetaSQL = blockHashSelectSQL + bridgeArchiveTableName + blockHashJoinSQL +
+		" WHERE " + bridgesByContentWhereNoMeta
+	archiveByContentWithMetaSQL = blockHashSelectSQL + bridgeArchiveTableName + blockHashJoinSQL +
+		" WHERE " + bridgesByContentWhereWithMeta
+
+	// exitTreeRootByHashSQL is the query used by GetRootByLER: the exit tree root with the given hash
+	// plus the hash of its block, read in the same statement (see rootWithBlockHash). The exit tree
+	// is created with the exitTreeDBPrefix prefix, so its roots are in the exitTreeDBPrefix+"root" table
+	exitTreeRootByHashSQL = blockHashSelectSQL + exitTreeDBPrefix + "root" + blockHashJoinSQL +
+		" WHERE t.hash = $1"
 )
 
 var (
@@ -124,6 +150,57 @@ type Bridge struct {
 	TxnSender          common.Address  `meddler:"txn_sender,address"`
 	Source             BridgeSource    `meddler:"source"`
 	ToAddress          common.Address  `meddler:"to_address,address"`
+	// BlockHash is the hash of the block BlockNum, as stored in the block table. It is not a column of
+	// the bridge tables: the read queries that serve it (GetBridgesPaged, GetBridgeByDepositCount and
+	// GetBridgesByContent) join it from the block table in the same statement that reads the row, so it
+	// is the hash of the block the row belonged to when it was read. Zero if that block has no hash, or
+	// when the bridge was read by any other query.
+	BlockHash common.Hash `meddler:"-"`
+}
+
+// bridgeWithBlockHash is the read model of a bridge row joined with the hash of its block (see
+// blockHashSelectSQL). It can't be Bridge itself: meddler.Insert writes every meddler-tagged field and
+// block_hash is not a column of the bridge tables, and meddler doesn't flatten embedded structs. It has
+// exactly the fields of Bridge, in the same order, so that Bridge(row) compiles only while both match.
+type bridgeWithBlockHash struct {
+	BlockNum           uint64          `meddler:"block_num"`
+	BlockPos           uint64          `meddler:"block_pos"`
+	FromAddress        *common.Address `meddler:"from_address,address"`
+	TxHash             common.Hash     `meddler:"tx_hash,hash"`
+	BlockTimestamp     uint64          `meddler:"block_timestamp"`
+	LeafType           uint8           `meddler:"leaf_type"`
+	OriginNetwork      uint32          `meddler:"origin_network"`
+	OriginAddress      common.Address  `meddler:"origin_address"`
+	DestinationNetwork uint32          `meddler:"destination_network"`
+	DestinationAddress common.Address  `meddler:"destination_address"`
+	Amount             *big.Int        `meddler:"amount,bigint"`
+	Metadata           []byte          `meddler:"metadata"`
+	DepositCount       uint32          `meddler:"deposit_count"`
+	TxnSender          common.Address  `meddler:"txn_sender,address"`
+	Source             BridgeSource    `meddler:"source"`
+	ToAddress          common.Address  `meddler:"to_address,address"`
+	BlockHash          common.Hash     `meddler:"block_hash,hash"`
+}
+
+// toBridges converts the rows read with bridgeWithBlockHash to bridges
+func toBridges(rows []*bridgeWithBlockHash) []*Bridge {
+	bridges := make([]*Bridge, len(rows))
+	for i, row := range rows {
+		bridge := Bridge(*row)
+		bridges[i] = &bridge
+	}
+	return bridges
+}
+
+// rootWithBlockHash is the read model of an exit tree root joined with the hash of its block (see
+// exitTreeRootByHashSQL), for the same reasons as bridgeWithBlockHash. It has exactly the fields of
+// tree.Root, in the same order, so that tree.Root(row) compiles only while both match.
+type rootWithBlockHash struct {
+	Hash          common.Hash `meddler:"hash,hash"`
+	Index         uint32      `meddler:"position"`
+	BlockNum      uint64      `meddler:"block_num"`
+	BlockPosition uint64      `meddler:"block_position"`
+	BlockHash     common.Hash `meddler:"block_hash,hash"`
 }
 
 func (b *Bridge) String() string {
@@ -419,17 +496,13 @@ func (b BridgeSyncRuntimeData) IsCompatible(storage BridgeSyncRuntimeData) (*Bri
 }
 
 type processor struct {
-	syncerID     string
-	db           *sql.DB
-	exitTree     types.FullTreer
-	log          *log.Logger
-	mu           mutex.RWMutex
-	halted       bool
-	haltedReason string
-	// haltGuardHits counts consecutive isHalted() short-circuits in ProcessBlock, so the
-	// "processor is halted" log can be throttled instead of firing on every call. Reset on
-	// unhalt.
-	haltGuardHits    int
+	syncerID         string
+	db               *sql.DB
+	exitTree         types.FullTreer
+	log              *log.Logger
+	mu               mutex.RWMutex
+	halted           bool
+	haltedReason     string
 	dbQueryTimeout   time.Duration
 	bridgeSubscriber aggkitcommon.PubSub[uint64]
 	initialLER       common.Hash
@@ -454,7 +527,7 @@ func newProcessor(
 	logger *log.Logger,
 	dbQueryTimeout time.Duration,
 ) (*processor, error) {
-	exitTree := tree.NewAppendOnlyTree(database, "")
+	exitTree := tree.NewAppendOnlyTree(database, exitTreeDBPrefix)
 
 	return &processor{
 		syncerID:         syncerID,
@@ -505,9 +578,16 @@ func (p *processor) GetBridges(
 
 func (p *processor) GetBridgesPaged(
 	ctx context.Context, pageNumber, pageSize uint32,
-	depositCount *uint64, networkIDs []uint32, fromAddress string,
+	depositCount *uint64, networkIDs []uint32, fromAddress, txnSender string,
 ) ([]*Bridge, int, error) {
-	whereClause, whereArgs := p.buildBridgesFilterClause(depositCount, networkIDs, fromAddress)
+	if err := validateOptionalAddress("from address", fromAddress); err != nil {
+		return nil, 0, err
+	}
+	if err := validateOptionalAddress("txn sender", txnSender); err != nil {
+		return nil, 0, err
+	}
+
+	whereClause, whereArgs := p.buildBridgesFilterClause(depositCount, networkIDs, fromAddress, txnSender)
 	orderByClause := "deposit_count DESC"
 
 	bridgesCount, err := p.GetTotalNumberOfRecordsWithParams(ctx, bridgeTableName, whereClause, whereArgs)
@@ -524,7 +604,7 @@ func (p *processor) GetBridgesPaged(
 		return nil, 0, err
 	}
 
-	rows, err := p.queryPagedWithParams(ctx, p.db, offset, pageSize, bridgeTableName,
+	rows, err := p.queryPagedWithBlockHash(ctx, p.db, offset, pageSize, bridgeTableName,
 		orderByClause, whereClause, whereArgs)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
@@ -532,7 +612,7 @@ func (p *processor) GetBridgesPaged(
 				pageNumber, pageSize, whereClause)
 			return nil, bridgesCount, nil
 		}
-		p.log.Errorf("GetBridgesPaged: queryPagedWithParams failed for pageNumber=%d, pageSize=%d: %v",
+		p.log.Errorf("GetBridgesPaged: queryPagedWithBlockHash failed for pageNumber=%d, pageSize=%d: %v",
 			pageNumber, pageSize, err)
 		return nil, 0, err
 	}
@@ -543,22 +623,22 @@ func (p *processor) GetBridgesPaged(
 		}
 	}()
 
-	bridges := []*Bridge{}
-	if err = meddler.ScanAll(rows, &bridges); err != nil {
+	bridgeRows := []*bridgeWithBlockHash{}
+	if err = meddler.ScanAll(rows, &bridgeRows); err != nil {
 		p.log.Errorf("GetBridgesPaged: meddler.ScanAll failed for pageNumber=%d, pageSize=%d: %v",
 			pageNumber, pageSize, err)
 		return nil, 0, err
 	}
 
-	return bridges, bridgesCount, nil
+	return toBridges(bridgeRows), bridgesCount, nil
 }
 
 // buildBridgesFilterClause builds the WHERE clause for the bridges table
-// based on the provided depositCount, networkIDs, fromAddress and globalIndex
+// based on the provided depositCount, networkIDs, fromAddress and txnSender.
 // Returns the WHERE clause with placeholders and the corresponding arguments for parameterized queries
 func (p *processor) buildBridgesFilterClause(depositCount *uint64, networkIDs []uint32,
-	fromAddress string) (string, []interface{}) {
-	const clauseCapacity = 3
+	fromAddress, txnSender string) (string, []interface{}) {
+	const clauseCapacity = 4
 	clauses := make([]string, 0, clauseCapacity)
 	args := make([]interface{}, 0, clauseCapacity)
 	paramIndex := 1
@@ -579,12 +659,22 @@ func (p *processor) buildBridgesFilterClause(depositCount *uint64, networkIDs []
 		clauses = append(clauses, fmt.Sprintf("destination_network IN (%s)", strings.Join(placeholders, ", ")))
 	}
 
-	if fromAddress != "" && common.IsHexAddress(fromAddress) {
+	if fromAddress != "" {
 		// Only match non-NULL from_address values with the specified address
 		// NULL values will not match this filter (intentional - explicit filtering)
 		// Use UPPER for case-insensitive comparison (addresses stored in checksum format)
 		clauses = append(clauses, fmt.Sprintf("UPPER(from_address) = UPPER($%d)", paramIndex))
 		args = append(args, fromAddress)
+		paramIndex++
+	}
+
+	if txnSender != "" {
+		// txn_sender is always stored EIP-55 checksummed (the address meddler and the txn_sender
+		// backfill both write common.Address.Hex()), so the input is normalized to that same form
+		// instead of wrapping the column in UPPER(): the comparison stays case-insensitive for the
+		// caller and the plain index idx_bridge_txn_sender can be used.
+		clauses = append(clauses, fmt.Sprintf("txn_sender = $%d", paramIndex))
+		args = append(args, common.HexToAddress(txnSender).Hex())
 	}
 
 	if len(clauses) > 0 {
@@ -593,8 +683,20 @@ func (p *processor) buildBridgesFilterClause(depositCount *uint64, networkIDs []
 	return "", nil
 }
 
+// validateOptionalAddress validates an optional address filter. An empty value means "no filter".
+// A non-empty value that is not a hex address is rejected instead of being dropped, so the caller
+// never gets an unfiltered page back. name is the label of the filter in the error message.
+func validateOptionalAddress(name, value string) error {
+	if value != "" && !common.IsHexAddress(value) {
+		return fmt.Errorf("invalid %s %q: not a hex address", name, value)
+	}
+
+	return nil
+}
+
 // buildTokenMappingsFilterClause builds the WHERE clause for the token_mapping table
-// based on the provided originTokenAddress
+// based on the provided originTokenAddress. The value is interpolated in the clause, so only a
+// hex address is accepted; GetTokenMappings rejects any other non-empty value before getting here.
 func (p *processor) buildTokenMappingsFilterClause(originTokenAddress string) string {
 	if common.IsHexAddress(originTokenAddress) {
 		return fmt.Sprintf(" WHERE UPPER(origin_token_address) LIKE '%s'", strings.ToUpper(originTokenAddress))
@@ -688,9 +790,12 @@ func (p *processor) queryPaged(ctx context.Context, tx dbtypes.Querier,
 	return rows, nil
 }
 
-// queryPagedWithParams returns a paged result from the given table with parameterized WHERE clause
-// to prevent SQL injection attacks
-func (p *processor) queryPagedWithParams(ctx context.Context, tx dbtypes.Querier,
+// queryPagedWithBlockHash returns a paged result from the given table with parameterized WHERE clause
+// to prevent SQL injection attacks. Each row is joined with the hash of its block (table rows must have
+// block_num), read in the same statement: see blockHashSelectSQL. whereClause and orderByClause are
+// applied to the joined rows, so they must not use the columns that the table shares with block
+// (num and hash), unless qualified with the table alias t.
+func (p *processor) queryPagedWithBlockHash(ctx context.Context, tx dbtypes.Querier,
 	offset, pageSize uint32,
 	table, orderByClause, whereClause string,
 	whereArgs []interface{},
@@ -703,12 +808,11 @@ func (p *processor) queryPagedWithParams(ctx context.Context, tx dbtypes.Querier
 	// We need to adjust LIMIT and OFFSET to use the next available placeholders
 	nextParam := len(whereArgs) + 1
 	query := fmt.Sprintf(`
-		SELECT *
-		FROM %s
+		%s%s%s
 		%s
 		ORDER BY %s
 		LIMIT $%d OFFSET $%d;
-	`, table, whereClause, orderByClause, nextParam, nextParam+1)
+	`, blockHashSelectSQL, table, blockHashJoinSQL, whereClause, orderByClause, nextParam, nextParam+1)
 
 	// Combine WHERE args with pagination args
 	args := make([]interface{}, 0, len(whereArgs)+2) //nolint:mnd
@@ -924,43 +1028,133 @@ func loadReorgedDepositCounts(tx dbtypes.Txer, fromBlock uint64) (map[uint32]str
 }
 
 // ProcessBlock process the events of the block to build the exit tree
-// and updates the last processed block (can be called without events for that purpose)
+// and updates the last processed block (can be called without events for that purpose).
+//
+// It is exactly a single-element batch of the shared lifecycle: it delegates to
+// processBlocks, so the legacy one-block path keeps one transaction per call (the
+// driver batch capability stays opt-in) while sharing the transaction, halt,
+// rollback, subscriber-notification and post-commit logging logic with the batched
+// path. This guarantees a single block and a batch of one are byte-for-byte
+// identical, including a halted processor returning sync.ErrInconsistentState.
 func (p *processor) ProcessBlock(ctx context.Context, block sync.Block) error {
+	return p.processBlocks(ctx, []sync.Block{block})
+}
+
+// processBlocks applies an ordered batch of blocks into a SINGLE database
+// transaction: either the whole batch is committed or nothing is. It is the
+// atomic implementation wired into the optional batching capability of the EVM
+// driver (see sync.EnableBlockBatching / sync.BlockBatchProcessor). The driver
+// bounds the batch to sync.MaxBatchBlocks, but the limit is validated here too
+// so the helper is safe to call directly.
+//
+// Per-block semantics are exactly those of ProcessBlock: for every block the
+// exit tree is updated (persisting every intermediate root) and the
+// bridge/token/legacy tables are written through processBlockInTx. Subscribers
+// and the post-commit logs are emitted only AFTER the single commit, in the
+// original block order, so a failed (and retried) batch can never produce a
+// partial commit or a partial notification.
+func (p *processor) processBlocks(ctx context.Context, blocks []sync.Block) error {
+	if len(blocks) == 0 {
+		return nil
+	}
+	if len(blocks) > sync.MaxBatchBlocks {
+		return fmt.Errorf("cannot process %d blocks in a single batch: maximum is %d",
+			len(blocks), sync.MaxBatchBlocks)
+	}
+
 	if p.isHalted() {
-		p.logHaltGuardHit()
+		p.log.Errorf("processor is halted due to: %s", p.haltedReason)
 		return sync.ErrInconsistentState
 	}
 
-	// Create a context with database timeout for the transaction
+	// Create a context with database timeout that covers the whole batch
+	// transaction, which is committed or rolled back as a unit.
 	dbCtx, cancel := p.withDatabaseTimeout(ctx)
 	defer cancel()
 
 	tx, err := db.NewTx(dbCtx, p.db)
 	if err != nil {
-		p.log.Errorf("failed to start transaction for block %d: %v", block.Num, err)
+		p.log.Errorf("failed to start transaction for a batch of %d blocks: %v", len(blocks), err)
 		return err
 	}
 	shouldRollback := true
 	defer func() {
 		if shouldRollback {
+			// This runs the explicit rollback callbacks registered by PutLeaf
+			// (tree.AppendOnlyTree), which invalidate the in-memory tree cache so
+			// the next batch rebuilds it from the database. Limitation:
+			// db.Tx.Rollback returns early (sql.ErrTxDone) when the underlying
+			// transaction already ended and then skips those callbacks, so on that
+			// path the cache is not invalidated here.
 			p.rollbackTransaction(tx)
 		}
 	}()
 
-	query := `INSERT INTO block (num, hash) VALUES ($1, $2) ON CONFLICT (num) DO UPDATE SET hash = $2`
-	if _, err := tx.Exec(query, block.Num, block.Hash.String()); err != nil {
-		p.log.Errorf("failed to insert block %d: %v", block.Num, err)
-		return err
+	hasAnyBridge := make([]bool, len(blocks))
+	for i, block := range blocks {
+		// Fail fast on cancellation and on a halt raised by an earlier block
+		// of the same batch; in both cases the whole batch is rolled back.
+		if err := dbCtx.Err(); err != nil {
+			p.log.Errorf("batch processing cancelled before block %d: %v", block.Num, err)
+			return err
+		}
+		if p.isHalted() {
+			p.log.Errorf("processor is halted due to: %s", p.haltedReason)
+			return sync.ErrInconsistentState
+		}
+
+		blockHasAnyBridge, err := p.processBlockInTx(dbCtx, tx, block)
+		if err != nil {
+			return err
+		}
+		hasAnyBridge[i] = blockHasAnyBridge
 	}
 
+	if err := tx.Commit(); err != nil {
+		p.log.Errorf("failed to commit db transaction (batch of %d blocks): %v", len(blocks), err)
+		return err
+	}
+	shouldRollback = false
+
+	// Notify subscribers and emit the per-block logs only after the whole batch
+	// committed, in the original download order.
+	for i, block := range blocks {
+		if hasAnyBridge[i] {
+			p.bridgeSubscriber.Publish(block.Num)
+		}
+		p.logProcessedBlock(block)
+	}
+
+	return nil
+}
+
+// processBlockInTx applies the events of a single block to the exit tree and the
+// database using the provided transaction. It preserves the exact semantics of
+// the legacy one-block ProcessBlock event loop but does not own the transaction:
+// it neither commits nor rolls back, does not notify subscribers and does not
+// emit the post-commit logs. The caller owns the transaction lifecycle, which is
+// what lets processBlocks apply several blocks in a single transaction.
+//
+// It returns hasAnyBridge=true when the block contained at least one bridge
+// event, which the caller uses to decide whether to notify bridge subscribers.
+func (p *processor) processBlockInTx(
+	ctx context.Context, tx dbtypes.Txer, block sync.Block,
+) (hasAnyBridge bool, err error) {
+	query := `INSERT INTO block (num, hash) VALUES ($1, $2) ON CONFLICT (num) DO UPDATE SET hash = $2`
+	if _, execErr := tx.Exec(query, block.Num, block.Hash.String()); execErr != nil {
+		p.log.Errorf("failed to insert block %d: %v", block.Num, execErr)
+		return false, execErr
+	}
+
+	// blockPos is block-local: it is reset for every block, so forward LET
+	// positions never leak across the blocks of the same batch.
 	var blockPos *uint64
-	var hasAnyBridge bool
 	for _, e := range block.Events {
 		event, ok := e.(Event)
 		if !ok {
 			err = fmt.Errorf("ProcessBlock: failed to convert event %T to Event type in block %d", e, block.Num)
 			p.log.Errorf(err.Error())
-			return err
+			return false, err
 		}
 
 		if event.Bridge != nil {
@@ -979,11 +1173,11 @@ func (p *processor) ProcessBlock(ctx context.Context, block sync.Block) error {
 					p.halt(fmt.Sprintf("error adding leaf %d in block %d to the exit tree: %v",
 						event.Bridge.DepositCount, block.Num, err))
 				}
-				return sync.ErrInconsistentState
+				return false, sync.ErrInconsistentState
 			}
 			if err = meddler.Insert(tx, bridgeTableName, event.Bridge); err != nil {
 				p.log.Errorf("failed to insert bridge event at block %d: %v", block.Num, err)
-				return err
+				return false, err
 			}
 			// Mark that this block has at least one bridge
 			hasAnyBridge = true
@@ -992,14 +1186,14 @@ func (p *processor) ProcessBlock(ctx context.Context, block sync.Block) error {
 		if event.TokenMapping != nil {
 			if err = meddler.Insert(tx, tokenMappingTableName, event.TokenMapping); err != nil {
 				p.log.Errorf("failed to insert token mapping event at block %d: %v", block.Num, err)
-				return err
+				return false, err
 			}
 		}
 
 		if event.LegacyTokenMigration != nil {
 			if err = meddler.Insert(tx, legacyTokenMigrationTableName, event.LegacyTokenMigration); err != nil {
 				p.log.Errorf("failed to insert legacy token migration event at block %d: %v", block.Num, err)
-				return err
+				return false, err
 			}
 		}
 
@@ -1007,13 +1201,13 @@ func (p *processor) ProcessBlock(ctx context.Context, block sync.Block) error {
 			_, err := tx.Exec(deleteLegacyTokenSQL, event.RemoveLegacyToken.LegacyTokenAddress.Hex())
 			if err != nil {
 				p.log.Errorf("failed to remove legacy token at block %d: %v", block.Num, err)
-				return err
+				return false, err
 			}
 		}
 
 		if event.BackwardLET != nil {
 			if err := p.insertBackwardLET(ctx, tx, block.Num, event.BackwardLET); err != nil {
-				return err
+				return false, err
 			}
 		}
 
@@ -1021,41 +1215,41 @@ func (p *processor) ProcessBlock(ctx context.Context, block sync.Block) error {
 			newBlockPos, err := p.handleForwardLETEvent(tx, event.ForwardLET, blockPos)
 			if err != nil {
 				p.log.Errorf("failed to handle forward LET event at block %d: %v", block.Num, err)
-				return err
+				return false, err
 			}
 
 			blockPos = &newBlockPos
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		p.log.Errorf("failed to commit db transaction (block number %d): %v", block.Num, err)
-		return err
+
+	return hasAnyBridge, nil
+}
+
+// logProcessedBlock emits the post-commit logs of a single processed block. It
+// must only be called once the block has been committed: it cannot fail the
+// (already committed) processing, so a defensive event type mismatch is only
+// logged. Event types are already validated by processBlockInTx before the
+// commit, so the mismatch branch is unreachable in practice.
+func (p *processor) logProcessedBlock(block sync.Block) {
+	if len(block.Events) == 0 {
+		return
 	}
-	shouldRollback = false
 
-	// Publish block number to bridge subscribers if this block contains any bridge
-	if hasAnyBridge {
-		p.bridgeSubscriber.Publish(block.Num)
+	p.log.Info(fmt.Sprintf("block %d processed with %d events", block.Num, len(block.Events)))
+
+	if !p.log.IsEnabledLogLevel(zapcore.DebugLevel) {
+		return
 	}
 
-	logMsg := fmt.Sprintf("block %d processed with %d events", block.Num, len(block.Events))
-	if len(block.Events) > 0 {
-		p.log.Info(logMsg)
-
-		if p.log.IsEnabledLogLevel(zapcore.DebugLevel) {
-			p.log.Debugf("[%s] indexed events: ", p.syncerID)
-			for _, e := range block.Events {
-				event, ok := e.(Event)
-				if !ok {
-					p.log.Errorf("failed to convert event to Event type in block %d for debug logging", block.Num)
-					return errors.New("failed to convert sync.Block.Event to Event for debug logging")
-				}
-				p.log.Debugf("%s", event.String())
-			}
+	p.log.Debugf("[%s] indexed events: ", p.syncerID)
+	for _, e := range block.Events {
+		event, ok := e.(Event)
+		if !ok {
+			p.log.Errorf("failed to convert event to Event type in block %d for debug logging", block.Num)
+			continue
 		}
+		p.log.Debugf("%s", event.String())
 	}
-
-	return nil
 }
 
 // normalizeDepositCount checks whether given depositCount can fit into the uint64 and uint32 and downcasts it.
@@ -1390,9 +1584,14 @@ func (p *processor) GetTotalNumberOfRecordsWithParams(ctx context.Context, table
 	return count, nil
 }
 
-// GetTokenMappings returns the paged token mappings from the database
+// GetTokenMappings returns the paged token mappings from the database.
+// An empty originTokenAddress means "no filter"; a non-empty one that is not a hex address is an error.
 func (p *processor) GetTokenMappings(ctx context.Context, pageNumber, pageSize uint32, originTokenAddress string,
 ) ([]*TokenMapping, int, error) {
+	if err := validateOptionalAddress("origin token address", originTokenAddress); err != nil {
+		return nil, 0, err
+	}
+
 	whereClause := p.buildTokenMappingsFilterClause(originTokenAddress)
 	totalTokenMappings, err := p.GetTotalNumberOfRecords(ctx, tokenMappingTableName, whereClause)
 	if err != nil {
@@ -1458,7 +1657,7 @@ func (p *processor) GetBridgeByDepositCount(ctx context.Context, depositCount ui
 
 	for _, tq := range []struct{ name, query string }{
 		{bridgeTableName, bridgeByDepositCountSQL},
-		{"bridge_archive", archiveByDepositCountSQL},
+		{bridgeArchiveTableName, archiveByDepositCountSQL},
 	} {
 		rows, err := p.db.QueryContext(dbCtx, tq.query, depositCount)
 		if err != nil {
@@ -1467,16 +1666,16 @@ func (p *processor) GetBridgeByDepositCount(ctx context.Context, depositCount ui
 			}
 			return nil, fmt.Errorf("GetBridgeByDepositCount (%s): %w", tq.name, err)
 		}
-		bridges := []*Bridge{}
-		scanErr := meddler.ScanAll(rows, &bridges)
+		bridgeRows := []*bridgeWithBlockHash{}
+		scanErr := meddler.ScanAll(rows, &bridgeRows)
 		if cerr := rows.Close(); cerr != nil {
 			p.log.Errorf("error closing rows: %v", cerr)
 		}
 		if scanErr != nil {
 			return nil, fmt.Errorf("GetBridgeByDepositCount (%s): scan: %w", tq.name, scanErr)
 		}
-		if len(bridges) > 0 {
-			return bridges[0], nil
+		if len(bridgeRows) > 0 {
+			return toBridges(bridgeRows[:1])[0], nil
 		}
 	}
 	return nil, db.ErrNotFound
@@ -1524,7 +1723,7 @@ func (p *processor) GetBridgesByContent(
 	var result []*Bridge
 	for _, pair := range []struct{ name, query string }{
 		{bridgeTableName, tq.bridge},
-		{"bridge_archive", tq.archive},
+		{bridgeArchiveTableName, tq.archive},
 	} {
 		rows, err := p.db.QueryContext(dbCtx, pair.query, queryArgs...)
 		p.log.Infof("[GetBridgesByContent] table=%s", pair.name)
@@ -1534,14 +1733,15 @@ func (p *processor) GetBridgesByContent(
 			}
 			return nil, fmt.Errorf("GetBridgesByContent (%s): %w", pair.name, err)
 		}
-		var bridges []*Bridge
-		scanErr := meddler.ScanAll(rows, &bridges)
+		var bridgeRows []*bridgeWithBlockHash
+		scanErr := meddler.ScanAll(rows, &bridgeRows)
 		if cerr := rows.Close(); cerr != nil {
 			p.log.Errorf("error closing rows: %v", cerr)
 		}
 		if scanErr != nil {
 			return nil, fmt.Errorf("GetBridgesByContent (%s): scan: %w", pair.name, scanErr)
 		}
+		bridges := toBridges(bridgeRows)
 		p.log.Infof("[GetBridgesByContent] table=%s found=%d", pair.name, len(bridges))
 		for i, b := range bridges {
 			p.log.Infof("[GetBridgesByContent]   bridge[%d]: deposit_count=%d origin_addr=%s dest_addr=%s amount=%s metadata=%x",
@@ -1550,6 +1750,49 @@ func (p *processor) GetBridgesByContent(
 		result = append(result, bridges...)
 	}
 	return result, nil
+}
+
+// getExitTreeRootByHash returns the exit tree root with the given hash, with BlockHash set to the hash
+// of its block read in the same statement (zero if that block has no hash). Returns db.ErrNotFound if
+// there is no such root, like the exit tree's GetRootByHash.
+func (p *processor) getExitTreeRootByHash(ctx context.Context, hash common.Hash) (*types.Root, error) {
+	dbCtx, cancel := p.withDatabaseTimeout(ctx)
+	defer cancel()
+
+	rows, err := p.db.QueryContext(dbCtx, exitTreeRootByHashSQL, hash.Hex())
+	if err != nil {
+		return nil, fmt.Errorf("failed to get the exit tree root %s: %w", hash.Hex(), err)
+	}
+	var row rootWithBlockHash
+	// meddler.ScanRow closes rows
+	if err = meddler.ScanRow(rows, &row); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, db.ErrNotFound
+		}
+		return nil, fmt.Errorf("failed to get the exit tree root %s: %w", hash.Hex(), err)
+	}
+	root := types.Root(row)
+	return &root, nil
+}
+
+// getBlockHash returns the hash stored for the given block. found is false if the block is not stored
+// or it has no hash (blocks synced before the hash column existed).
+func (p *processor) getBlockHash(ctx context.Context, blockNum uint64) (hash common.Hash, found bool, err error) {
+	dbCtx, cancel := p.withDatabaseTimeout(ctx)
+	defer cancel()
+
+	var hashStr sql.NullString
+	err = p.db.QueryRowContext(dbCtx, `SELECT hash FROM block WHERE num = $1`, blockNum).Scan(&hashStr)
+	if errors.Is(err, sql.ErrNoRows) {
+		return common.Hash{}, false, nil
+	}
+	if err != nil {
+		return common.Hash{}, false, fmt.Errorf("failed to get the hash of block %d: %w", blockNum, err)
+	}
+	if !hashStr.Valid || hashStr.String == "" {
+		return common.Hash{}, false, nil
+	}
+	return common.HexToHash(hashStr.String), true, nil
 }
 
 // GenerateGlobalIndexForNetworkID builds the "global index" used to identify bridges and claims.
@@ -1692,24 +1935,7 @@ func (p *processor) halt(reason string) {
 
 	p.halted = true
 	p.haltedReason = reason
-	p.haltGuardHits = 0
 	p.log.Errorf("processor is halted due to the following reason: %s", reason)
-}
-
-// logHaltGuardHit logs (at a throttled rate) that a call was rejected because the processor is
-// halted. See aggkitcommon.ShouldLogRetryAtError.
-func (p *processor) logHaltGuardHit() {
-	p.mu.Lock()
-	p.haltGuardHits++
-	hits := p.haltGuardHits
-	reason := p.haltedReason
-	p.mu.Unlock()
-
-	if aggkitcommon.ShouldLogRetryAtError(hits) {
-		p.log.Errorf("processor is halted due to: %s (rejected call #%d while halted)", reason, hits)
-	} else {
-		p.log.Debugf("processor is halted due to: %s (rejected call #%d while halted)", reason, hits)
-	}
 }
 
 // unhalt sets the processor to a non-halted state, allowing it to process blocks again
@@ -1719,7 +1945,6 @@ func (p *processor) unhalt() {
 
 	p.halted = false
 	p.haltedReason = ""
-	p.haltGuardHits = 0
 	p.log.Info("processor unhalted")
 }
 

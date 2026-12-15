@@ -9,11 +9,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
-	jRPC "github.com/0xPolygon/cdk-rpc/rpc"
 	aggkitcommon "github.com/agglayer/aggkit/common"
 	"github.com/agglayer/aggkit/db/compatibility"
+	"github.com/agglayer/aggkit/etherman"
 	ethermanblocknotifier "github.com/agglayer/aggkit/etherman/block_notifier"
 	ethermantypes "github.com/agglayer/aggkit/etherman/types"
 	"github.com/agglayer/aggkit/log"
@@ -23,6 +24,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	ethrpc "github.com/ethereum/go-ethereum/rpc"
+	"github.com/gin-gonic/gin"
 )
 
 const (
@@ -43,7 +45,7 @@ type EVMMultidownloader struct {
 	syncersConfig        mdrtypes.SetSyncerConfig
 	reorgProcessor       mdrtypes.ReorgProcessor
 
-	mutex      sync.Mutex
+	mutex      sync.RWMutex
 	state      *State // current state of synced and pending segments if nil not initialized
 	statistics *Statistics
 
@@ -52,12 +54,77 @@ type EVMMultidownloader struct {
 	isRunning     bool
 	wg            sync.WaitGroup
 	cancel        context.CancelFunc
+	// workerWG tracks the background workers of the current run. It is kept
+	// separate from wg (which tracks the run-loop goroutine itself) so a run can
+	// join its workers without waiting on its own goroutine.
+	workerWG sync.WaitGroup
 
 	// Debug fields
 	debug *EVMMultidownloaderDebug
+
+	// Transaction support. It is opt-in: only enabled when at least one
+	// registered syncer sets TransactionRequirements.Enabled. The fields below
+	// are only written during RegisterSyncer/Initialize (before Start), except
+	// txRequestTimeout which is a private test-injection knob.
+	transactionDemands   []transactionDemand
+	transactionStorage   mdrtypes.TransactionStorage
+	requiresTransactions bool
+	txRequestTimeout     time.Duration
+
+	// txNotify wakes the background transaction worker when new logs are
+	// committed. txInflight deduplicates concurrent transaction RPC fetches and
+	// bounds the shared HTTP concurrency.
+	txNotify   chan struct{}
+	txInflight *transactionInflight
+
+	// txScheduler holds the incremental per-registration backfill cursors so the
+	// worker never rescans already completed history. It is created in the
+	// constructor and reset on every Start/reorg.
+	txScheduler *transactionScheduler
+
+	// txStats are bounded, cheap diagnostic counters proving the incremental
+	// work reduction. They are never logged per row.
+	txStats transactionWorkerStats
+}
+
+// transactionWorkerStats is a set of bounded, lock-free diagnostic counters for
+// the background transaction worker. They exist to prove the incremental work
+// reduction (completed history is not re-read) without emitting per-row logs.
+type transactionWorkerStats struct {
+	scans        atomic.Uint64
+	pagesScanned atomic.Uint64
+	retryPages   atomic.Uint64
+	logsExamined atomic.Uint64
+	cacheLookups atomic.Uint64
+	failures     atomic.Uint64
+}
+
+// TransactionWorkerDiagnostics is the immutable snapshot of the background
+// transaction worker counters. It is exposed for profiling and unit tests; it
+// never performs I/O and never includes any RPC URL.
+type TransactionWorkerDiagnostics struct {
+	Scans        uint64 `json:"scans"`
+	PagesScanned uint64 `json:"pagesScanned"`
+	RetryPages   uint64 `json:"retryPages"`
+	LogsExamined uint64 `json:"logsExamined"`
+	CacheLookups uint64 `json:"cacheLookups"`
+	Failures     uint64 `json:"failures"`
+}
+
+// TransactionWorkerDiagnostics returns a snapshot of the worker counters.
+func (dh *EVMMultidownloader) TransactionWorkerDiagnostics() TransactionWorkerDiagnostics {
+	return TransactionWorkerDiagnostics{
+		Scans:        dh.txStats.scans.Load(),
+		PagesScanned: dh.txStats.pagesScanned.Load(),
+		RetryPages:   dh.txStats.retryPages.Load(),
+		LogsExamined: dh.txStats.logsExamined.Load(),
+		CacheLookups: dh.txStats.cacheLookups.Load(),
+		Failures:     dh.txStats.failures.Load(),
+	}
 }
 
 var _ aggkittypes.MultiDownloaderLegacy = (*EVMMultidownloader)(nil)
+var _ aggkittypes.TransactionProvider = (*EVMMultidownloader)(nil)
 
 // NewEVMMultidownloader creates a new EVM multidownloader instance with proper validation
 func NewEVMMultidownloader(log aggkitcommon.Logger,
@@ -81,6 +148,12 @@ func NewEVMMultidownloader(log aggkitcommon.Logger,
 	var err error
 	if err = cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid Multidownloader (%s) config: %w", name, err)
+	}
+	// Missing (null) blocks are not supported by the multidownloader yet
+	if c, ok := ethClient.(etherman.GapsInBlocksSupporter); ok && c.SupportNonEthereumWithMaxGapsInBlocks() != 0 {
+		return nil, fmt.Errorf(
+			"multidownloader (%s) doesn't support RPC.SupportNonEthereumWithMaxGapsInBlocks (%d), set it to 0",
+			name, c.SupportNonEthereumWithMaxGapsInBlocks())
 	}
 	if storageDB == nil {
 		storageDB, err = storage.NewMultidownloaderStorage(log,
@@ -114,17 +187,24 @@ func NewEVMMultidownloader(log aggkitcommon.Logger,
 		name:                 name,
 		reorgProcessor:       reorgProcessor,
 		debug:                debug,
+		txRequestTimeout:     defaultTransactionRequestTimeout,
+		txNotify:             make(chan struct{}, 1),
+		txInflight:           newTransactionInflight(context.Background(), cfg.MaxParallelBlockHeaderRetrieval),
+		txScheduler:          newTransactionScheduler(),
 	}, nil
 }
 
-func (dh *EVMMultidownloader) GetRPCServices() []jRPC.Service {
-	logger := log.WithFields("module", "multidownloader-rpc-"+dh.name)
-	return []jRPC.Service{
-		{
-			Name:    "multidownloader-" + dh.name,
-			Service: NewEVMMultidownloaderRPC(logger, dh),
-		},
-	}
+// RegisterPublicRoutes registers the read-only multidownloader API routes on router.
+func (dh *EVMMultidownloader) RegisterPublicRoutes(router gin.IRouter) {
+	logger := log.WithFields("module", "multidownloader-api-"+dh.name)
+	NewEVMMultidownloaderAPI(logger, dh).RegisterPublicRoutes(router)
+}
+
+// RegisterAdminRoutes registers the multidownloader operator routes on router. They are only
+// registered when the downloader runs in developer mode.
+func (dh *EVMMultidownloader) RegisterAdminRoutes(router gin.IRouter) {
+	logger := log.WithFields("module", "multidownloader-api-"+dh.name)
+	NewEVMMultidownloaderAPI(logger, dh).RegisterAdminRoutes(router)
 }
 
 // RegisterSyncer registers a new syncer config to the multidownloader.
@@ -137,7 +217,10 @@ func (dh *EVMMultidownloader) RegisterSyncer(data aggkittypes.SyncerConfig) erro
 		return fmt.Errorf("registerSyncer: cannot add new syncer config after initialization")
 	}
 
-	dh.syncersConfig.Add(data)
+	// Store an owned copy so a caller mutating the nested slices after
+	// registration can never corrupt the registered configuration. The syncer
+	// config set is the single source of truth (there is no parallel map).
+	dh.syncersConfig.Add(mdrtypes.CopySyncerConfig(data))
 	return nil
 }
 
@@ -155,6 +238,20 @@ func (dh *EVMMultidownloader) Initialize(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// Resolve the optional transaction capability BEFORE any write: a
+	// transaction-enabled registration must be rejected up front when the
+	// storage backend does not implement TransactionStorage.
+	if err := dh.initializeTransactionSupport(); err != nil {
+		return err
+	}
+	// The shared transaction flight base context must honor the lifetime of the
+	// context passed to Initialize from the very start. Otherwise an early
+	// consumer (or the background worker) could trigger a fetch under the
+	// default context.Background base, which only honors the per-request timeout
+	// and not the application lifetime cancellation until Start() replaces it.
+	// Setting it here (under dh.mutex; the dh.mutex -> inflight-mutex order is
+	// never reversed) closes that window without changing any public method.
+	dh.txInflight.setBaseContext(ctx)
 	dh.log.Debugf("Saving syncer configs to storage...")
 	// Save syncer configs to storage; it overrides previous ones but keeps
 	// the synced segments
@@ -170,6 +267,29 @@ func (dh *EVMMultidownloader) Initialize(ctx context.Context) error {
 	dh.state = newState
 	dh.log.Infof("Initialization completed.configs: %s state: %s",
 		dh.syncersConfig.Brief(), dh.state.String())
+	return nil
+}
+
+// initializeTransactionSupport derives the per-registration transaction demands
+// and resolves the optional TransactionStorage capability. It must be called
+// with dh.mutex held and before any syncer config is written, so a
+// transaction-enabled registration is rejected up front when the storage
+// backend cannot store transactions. When no syncer opts in it is a no-op: no
+// transaction RPC and no background worker are ever created.
+func (dh *EVMMultidownloader) initializeTransactionSupport() error {
+	dh.transactionDemands = dh.buildTransactionDemands()
+	if len(dh.transactionDemands) == 0 {
+		dh.transactionStorage = nil
+		dh.requiresTransactions = false
+		return nil
+	}
+	ts, err := mdrtypes.AsTransactionStorage(dh.storage)
+	if err != nil {
+		return fmt.Errorf("Initialize: syncers require transactions but %w", err)
+	}
+	dh.transactionStorage = ts
+	dh.requiresTransactions = true
+	dh.log.Infof("Transaction support enabled for %d registration demand(s)", len(dh.transactionDemands))
 	return nil
 }
 func (dh *EVMMultidownloader) mapBlockTagToBlockNumber(
@@ -227,6 +347,15 @@ func (dh *EVMMultidownloader) startNumLoops(ctx context.Context, numLoopsToExecu
 	dh.mutex.Unlock()
 
 	defer func() {
+		// Cancel the run context so the background transaction worker (if any)
+		// stops, then join this run's workers and any shared in-flight RPC
+		// before publishing the stopped state. This prevents a new Start from
+		// racing the previous run's worker. dh.workerWG deliberately excludes the
+		// run-loop goroutine itself (tracked by dh.wg), so this join cannot
+		// deadlock on the current goroutine.
+		cancel()
+		dh.workerWG.Wait()
+		dh.txInflight.wait()
 		dh.mutex.Lock()
 		dh.isRunning = false
 		dh.stopRequested = false
@@ -243,8 +372,18 @@ func (dh *EVMMultidownloader) startNumLoops(ctx context.Context, numLoopsToExecu
 		}
 	}
 
+	// The transaction backfill worker is independent from the log sync loop:
+	// log ingestion must proceed even when transaction resolution fails. It is
+	// only started when a registered syncer opted in.
+	dh.startTransactionWorker(runCtx)
+
 	dh.statistics.StartSyncing()
 	numLoops := 0
+	// stepBackoff spaces the retries of a failing step, so a failing or rate-limiting RPC isn't hammered
+	stepBackoff, err := dh.cfg.newRetryBackoff()
+	if err != nil {
+		return err
+	}
 	for {
 		// This is for debug, when reach the number of loops it returns to allow testing
 		if numLoops == numLoopsToExecute {
@@ -263,44 +402,86 @@ func (dh *EVMMultidownloader) startNumLoops(ctx context.Context, numLoopsToExecu
 		} else {
 			err = dh.StartStep(runCtx)
 		}
+		if err == nil {
+			if failures := stepBackoff.Succeeded(); failures > 0 {
+				dh.log.Infof("multidownloader step succeeded after %d consecutive failures", failures)
+			}
+			continue
+		}
+		if runCtx.Err() != nil {
+			// stopping: the step failed because it was cancelled, it is not a failure to retry
+			dh.log.Infof("EVMMultidownloader.Start: context done, exiting...")
+			return runCtx.Err()
+		}
+		reorgErr := mdrtypes.CastDetectedReorgError(err)
+		if reorgErr == nil {
+			delay, mustLog := stepBackoff.Failed()
+			if mustLog {
+				dh.log.Warnf("Error running multidownloader (consecutive failures: %d, retrying in %s): %s",
+					stepBackoff.Failures(), delay, err.Error())
+			}
+			if waitErr := waitOrDone(runCtx, delay); waitErr != nil {
+				dh.log.Infof("EVMMultidownloader.Start: context done while waiting to retry, exiting...")
+				return waitErr
+			}
+			continue
+		}
+		// A reorg is not a failure of the step
+		stepBackoff.Succeeded()
+		dh.log.Warnf("Reorg detected: %s", reorgErr.Error())
+		reorgBackoff, err := dh.cfg.newRetryBackoff()
 		if err != nil {
-			reorgErr := mdrtypes.CastDetectedReorgError(err)
-			if reorgErr == nil {
-				dh.log.Warnf("Error running multidownloader: %s ", err.Error())
-				time.Sleep(time.Millisecond) // Brief pause before retry
+			return err
+		}
+		for {
+			dh.mutex.Lock()
+			// check if context is done during reorg processing
+			if runCtx.Err() != nil {
+				dh.mutex.Unlock()
+				dh.log.Infof("EVMMultidownloader.Start: context done during reorg processing, exiting...")
+				return runCtx.Err()
+			}
+
+			dh.log.Infof("Processing reorg at block number %d...", reorgErr.OffendingBlockNumber)
+			var firstReorgedBlock uint64
+			firstReorgedBlock, err = dh.reorgProcessor.ProcessReorg(runCtx, *reorgErr, dh.cfg.BlockFinality)
+			if err != nil {
+				dh.mutex.Unlock()
+				dh.retryReorgProcessingAfter(runCtx, reorgBackoff, "Error running reorg multidownloader", err)
 				continue
 			}
-			dh.log.Warnf("Reorg detected: %s", reorgErr.Error())
-			for {
-				dh.mutex.Lock()
-				// check if context is done during reorg processing
-				if runCtx.Err() != nil {
-					dh.mutex.Unlock()
-					dh.log.Infof("EVMMultidownloader.Start: context done during reorg processing, exiting...")
-					return runCtx.Err()
-				}
-
-				dh.log.Infof("Processing reorg at block number %d...", reorgErr.OffendingBlockNumber)
-				err = dh.reorgProcessor.ProcessReorg(runCtx, *reorgErr, dh.cfg.BlockFinality)
-				if err != nil {
-					dh.mutex.Unlock()
-					dh.log.Warnf("Error running reorg multidownloader: %s", err.Error())
-					time.Sleep(1 * time.Second)
-					continue
-				}
-				newState, err := dh.newStateFromStorage(ctx)
-				if err != nil {
-					dh.mutex.Unlock()
-					dh.log.Warnf("Error recreating state after reorg processing: %s", err.Error())
-					time.Sleep(1 * time.Second)
-					continue
-				}
-				dh.state = newState
+			newState, err := dh.newStateFromStorage(ctx)
+			if err != nil {
 				dh.mutex.Unlock()
-				break
+				dh.retryReorgProcessingAfter(runCtx, reorgBackoff,
+					"Error recreating state after reorg processing", err)
+				continue
 			}
+			dh.state = newState
+			// Reorg: rewind the incremental transaction scheduler from the
+			// first reorged block so new canonical logs re-downloaded behind
+			// the cursor are never skipped. Rewinding the cursor (not the
+			// cached rows) is what preserves correctness: unchanged blocks
+			// stay a cache hit and only the reorged region is re-examined.
+			// The rollback boundary (block after the common ancestor) can be
+			// lower than the block where the reorg was detected, so rewind
+			// from whichever is lower.
+			dh.rewindTransactionSchedulerFrom(min(firstReorgedBlock, reorgErr.OffendingBlockNumber))
+			dh.mutex.Unlock()
+			break
 		}
 	}
+}
+
+// retryReorgProcessingAfter logs (rate limited) the error of a reorg processing attempt and waits the backoff
+// delay before the next attempt. If runCtx is done it returns at once: the caller loop checks it and exits
+func (dh *EVMMultidownloader) retryReorgProcessingAfter(runCtx context.Context, backoff *retryBackoff,
+	msg string, err error) {
+	delay, mustLog := backoff.Failed()
+	if mustLog {
+		dh.log.Warnf("%s (consecutive failures: %d, retrying in %s): %s", msg, backoff.Failures(), delay, err.Error())
+	}
+	_ = waitOrDone(runCtx, delay)
 }
 
 // Stop gracefully stops the multidownloader if it's running
@@ -516,8 +697,8 @@ func getBlockNumbers(logs []types.Log) []uint64 {
 	return result
 }
 func (dh *EVMMultidownloader) IsInitialized() bool {
-	dh.mutex.Lock()
-	defer dh.mutex.Unlock()
+	dh.mutex.RLock()
+	defer dh.mutex.RUnlock()
 	return dh.state != nil
 }
 
@@ -526,30 +707,30 @@ func (dh *EVMMultidownloader) isInitializedNoMutex() bool {
 }
 
 func (dh *EVMMultidownloader) IsAvailable(query mdrtypes.LogQuery) bool {
-	dh.mutex.Lock()
-	defer dh.mutex.Unlock()
+	dh.mutex.RLock()
+	defer dh.mutex.RUnlock()
 	return dh.state.IsAvailable(query)
 }
 
 // Check if the given log query is partially available
 func (dh *EVMMultidownloader) IsPartiallyAvailable(query mdrtypes.LogQuery) (bool, *mdrtypes.LogQuery) {
-	dh.mutex.Lock()
-	defer dh.mutex.Unlock()
+	dh.mutex.RLock()
+	defer dh.mutex.RUnlock()
 	return dh.state.IsPartiallyAvailable(query)
 }
 
 // getTotalPendingBlockRange returns the full pending block range without taking in
 // consideration addrs
 func (dh *EVMMultidownloader) getTotalPendingBlockRange() *aggkitcommon.BlockRange {
-	dh.mutex.Lock()
-	defer dh.mutex.Unlock()
+	dh.mutex.RLock()
+	defer dh.mutex.RUnlock()
 	br := dh.state.GetTotalPendingBlockRange()
 	return br
 }
 
 func (dh *EVMMultidownloader) getUnsafeLogQueries(blockHeaders []*aggkittypes.BlockHeader) []mdrtypes.LogQuery {
-	dh.mutex.Lock()
-	defer dh.mutex.Unlock()
+	dh.mutex.RLock()
+	defer dh.mutex.RUnlock()
 	logQueries := make([]mdrtypes.LogQuery, 0, len(blockHeaders))
 	for _, bh := range blockHeaders {
 		logQueries = append(logQueries, mdrtypes.NewLogQueryBlockHash(
@@ -562,9 +743,9 @@ func (dh *EVMMultidownloader) getUnsafeLogQueries(blockHeaders []*aggkittypes.Bl
 }
 
 func (dh *EVMMultidownloader) newStateAftersLogQueries(queries []mdrtypes.LogQuery) (*State, error) {
-	dh.mutex.Lock()
+	dh.mutex.RLock()
 	state := dh.state.Clone()
-	dh.mutex.Unlock()
+	dh.mutex.RUnlock()
 	for _, logQueryData := range queries {
 		err := state.Synced.AddLogQuery(&logQueryData)
 		if err != nil {
@@ -595,39 +776,14 @@ func getContracts(logQueries []mdrtypes.LogQuery) []common.Address {
 	return addresses
 }
 
-// subsetBlockHeadersResult builds a BlockHeadersResult restricted to blockNumbers out of a wider
-// result. Block numbers with neither a header nor a recorded error in full are reported as missing.
-func subsetBlockHeadersResult(
-	full *aggkittypes.BlockHeadersResult, blockNumbers []uint64) *aggkittypes.BlockHeadersResult {
-	subset := aggkittypes.NewBlockHeadersResult()
-	for _, bn := range blockNumbers {
-		if hdr, ok := full.Headers[bn]; ok {
-			subset.AddHeader(bn, hdr)
-			continue
-		}
-		if blockErr, ok := full.Errors[bn]; ok {
-			subset.AddError(bn, blockErr)
-			continue
-		}
-		subset.AddError(bn, fmt.Errorf("block header not present in retrieval result"))
-	}
-	return subset
-}
-
 func (dh *EVMMultidownloader) checkIntegrityNewLogsBlockHeaders(logs []types.Log,
 	blockHeaders aggkittypes.ListBlockHeaders) error {
-	blockMap := blockHeaders.ToMap()
-	for _, lg := range logs {
-		bh, exists := blockMap[lg.BlockNumber]
-		if !exists {
-			return fmt.Errorf("checkIntegrityNewLogsBlockHeaders: "+
-				"block header for log block number %d not found", lg.BlockNumber)
-		}
-		if bh.Hash != lg.BlockHash {
-			return fmt.Errorf("checkIntegrityNewLogsBlockHeaders: "+
-				"log block hash %s does not match block header hash %s for block number %d",
-				lg.BlockHash.String(), bh.Hash.String(), lg.BlockNumber)
-		}
+	// Delegate to the shared helper so the step logic and the storage write
+	// paths apply exactly the same guard, while keeping the historical
+	// "checkIntegrityNewLogsBlockHeaders: " prefix and the original error
+	// substrings.
+	if err := mdrtypes.CheckLogsMatchBlockHeaders(logs, blockHeaders); err != nil {
+		return fmt.Errorf("checkIntegrityNewLogsBlockHeaders: %w", err)
 	}
 	return nil
 }
@@ -668,15 +824,6 @@ func (dh *EVMMultidownloader) StepUnsafe(ctx context.Context) (bool, error) {
 	if err = dh.checkIntegrityNewLogsBlockHeaders(logs, blockHeaders); err != nil {
 		return false, err
 	}
-	// Verify that the logs response is not missing any log for a block whose bloom is positive for
-	// its queried addresses (see logs_completeness.go). Suspicions are arbitrated before ever
-	// producing an error, so a bloom false positive never wedges the syncer in a retry loop.
-	addrsByBlock := dh.getAddrsForBlockNumbers(blocks)
-	if err = dh.verifyLogsCompleteness(ctx, blockHeaders, logs, func(bn uint64) []common.Address {
-		return addrsByBlock[bn]
-	}); err != nil {
-		return false, fmt.Errorf("Unsafe/Step: %w", err)
-	}
 	newState, err := dh.newStateAftersLogQueries(logQueries)
 	if err != nil {
 		return false, fmt.Errorf("Unsafe/Step: failed to create new state: %w", err)
@@ -689,11 +836,16 @@ func (dh *EVMMultidownloader) StepUnsafe(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("Safe/Step: cannot store data: %w", err)
 	}
+	// New canonical logs are committed: wake the transaction backfill worker.
 
 	dh.mutex.Lock()
 	defer dh.mutex.Unlock()
 	dh.log.Debugf("Unsafe/Step: updating state in memory %s", pendingBlockRange.String())
 	dh.state = newState
+	// New canonical logs are committed: wake the transaction backfill worker
+	// AFTER the in-memory state is updated, so an incremental scan resumes at
+	// the new frontier instead of observing a stale (not yet extended) coverage.
+	dh.notifyTransactionWorker()
 	finished := dh.state.IsSyncFinished()
 	totalBlocksPendingToSync := dh.state.TotalBlocksPendingToSync()
 	dh.log.Debugf("Unsafe/Step: elapsed=%s finished br=%s logs=%d blocksHeaders=%d pendingBlocks=%d ETA=%s ",
@@ -724,76 +876,40 @@ func (dh *EVMMultidownloader) StepSafe(ctx context.Context) (bool, error) {
 	dh.log.Debugf("Safe/Step: logs (%d) for blockRange=%s, addrs=%v", len(logs),
 		logQueryData.BlockRange.String(), logQueryData.Addrs)
 	blocks := getBlockNumbers(logs)
-
-	// Headers are fetched for every block number in the queried range, not only the ones that have
-	// logs: the eth_getLogs completeness check below needs the bloom of every block in range to
-	// detect a silently omitted log. Storage volume is intentionally unchanged -- blockHeaders
-	// (used by storeData) is still derived below from only the blocks that have logs.
-	allBlockNumbers := logQueryData.BlockRange.ListBlockNumbers()
-	dh.log.Debugf("Safe/Step: querying blockHeaders for %d blocks in range (verification) / %d blocks with logs (storage)",
-		len(allBlockNumbers), len(blocks))
-	fullRangeHeaders := aggkittypes.NewBlockHeadersResult()
-	if len(allBlockNumbers) > 0 {
-		fullRangeHeaders, err = dh.ethClient.RetrieveBlockHeaders(
-			ctx, allBlockNumbers, dh.cfg.MaxParallelBlockHeaderRetrieval)
-		if err != nil {
-			return false, fmt.Errorf("Safe/Step: failed to retrieve %d block headers: %w", len(allBlockNumbers), err)
-		}
-	}
-
-	// blockHeaders (persisted to storage) only needs the headers of blocks that have logs; the
-	// retrieval-success requirements below apply to those blocks only so that a failure to fetch a
-	// verification-only header (one with no logs) never regresses availability.
+	dh.log.Debugf("Safe/Step: querying blockHeaders for %d blocks", len(blocks))
 	var blockHeaders []*aggkittypes.BlockHeader
 	if len(blocks) > 0 {
-		eventBlocksResult := subsetBlockHeadersResult(fullRangeHeaders, blocks)
+		blockHeadersResult, err := dh.ethClient.RetrieveBlockHeaders(ctx, blocks, dh.cfg.MaxParallelBlockHeaderRetrieval)
+		if err != nil {
+			return false, fmt.Errorf("Safe/Step: failed to retrieve %d block headers: %w", len(blocks), err)
+		}
 		// Check for partial failures
-		if !eventBlocksResult.Success() {
-			for blockNum, blockErr := range eventBlocksResult.Errors {
+		if !blockHeadersResult.Success() {
+			for blockNum, blockErr := range blockHeadersResult.Errors {
 				dh.log.Errorf("Safe/Step: failed to retrieve block %d: %v", blockNum, blockErr)
 			}
-			if !eventBlocksResult.PartialSuccess() {
+			if !blockHeadersResult.PartialSuccess() {
 				return false, fmt.Errorf("Safe/Step: failed to retrieve any block headers")
 			}
 			dh.log.Warnf("Safe/Step: partial success retrieving block headers: %d/%d succeeded",
-				len(eventBlocksResult.Headers), len(blocks))
+				len(blockHeadersResult.Headers), len(blocks))
 		}
-		blockHeaders = eventBlocksResult.GetOrderedHeaders(blocks)
+		blockHeaders = blockHeadersResult.GetOrderedHeaders(blocks)
 	}
 
-	// Blocks in the queried range whose header could not be retrieved are simply excluded from the
-	// completeness check below (nothing to verify without a header); log how many were skipped.
-	eventBlockSet := make(map[uint64]struct{}, len(blocks))
-	for _, bn := range blocks {
-		eventBlockSet[bn] = struct{}{}
-	}
-	missingVerificationHeaders := 0
-	for _, bn := range allBlockNumbers {
-		if _, ok := fullRangeHeaders.Headers[bn]; ok {
-			continue
-		}
-		if _, isEventBlock := eventBlockSet[bn]; isEventBlock {
-			continue // already logged above via eventBlocksResult
-		}
-		missingVerificationHeaders++
-	}
-	if missingVerificationHeaders > 0 {
-		dh.log.Warnf("Safe/Step: skipping eth_getLogs completeness check for %d block(s) in range %s: "+
-			"header retrieval failed", missingVerificationHeaders, logQueryData.BlockRange.String())
-	}
-
-	// Verify that the logs response is not missing any log for a block whose bloom is positive for
-	// the queried addresses (see logs_completeness.go). Suspicions are arbitrated before ever
-	// producing an error, so a bloom false positive never wedges the syncer in a retry loop.
-	if err = dh.verifyLogsCompleteness(ctx, fullRangeHeaders.GetOrderedHeaders(allBlockNumbers), logs,
-		uniformAddrsForBlock(logQueryData.Addrs)); err != nil {
-		return false, fmt.Errorf("Safe/Step: %w", err)
+	// Fail closed before any state/storage mutation: every retrieved log must
+	// match the block header for its block number. A partial header result (a
+	// block whose header failed to retrieve) or a hash mismatch is rejected
+	// here, so an invalid batch never advances the in-memory state or reaches
+	// storage. With no logs the check is a no-op and remains valid.
+	if err := dh.checkIntegrityNewLogsBlockHeaders(logs, aggkittypes.ListBlockHeaders(blockHeaders)); err != nil {
+		return false, err
 	}
 
 	// Calculate new state (not set in memory until commit is successful)
-	dh.mutex.Lock()
+	dh.mutex.RLock()
 	newState := dh.state.Clone()
-	dh.mutex.Unlock()
+	dh.mutex.RUnlock()
 	// Update synced segments
 	err = newState.OnNewSyncedLogQuery(logQueryData)
 	if err != nil {
@@ -811,6 +927,10 @@ func (dh *EVMMultidownloader) StepSafe(ctx context.Context) (bool, error) {
 	dh.mutex.Lock()
 	defer dh.mutex.Unlock()
 	dh.state = newState
+	// New canonical logs are committed: wake the transaction backfill worker
+	// AFTER the in-memory state is updated, so an incremental scan resumes at
+	// the new frontier instead of observing a stale (not yet extended) coverage.
+	dh.notifyTransactionWorker()
 	finished := dh.state.IsSyncFinished()
 	totalBlocksPendingToSync := dh.state.TotalBlocksPendingToSync()
 	dh.log.Debugf("Safe/Step: elapsed=%s finished br=%s logs=%d blocksHeaders=%d pendingBlocks=%d ETA=%s ",

@@ -14,16 +14,22 @@ concurrency:
   group: build-aggkit-image-${{ github.ref }}
   cancel-in-progress: true
 
+permissions: {}
+
 jobs:
   build-aggkit-image:
+    permissions:
+      contents: read
     runs-on: amd-runner-2204
     timeout-minutes: 20
     steps:
       - name: Checkout code
-        uses: actions/checkout@v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
         with:
           go-version: ${{ inputs.go-version }}
 
@@ -45,7 +51,7 @@ jobs:
         run: docker save --output "/tmp/${IMAGE_NAME}.tar" "${IMAGE_NAME}"
 
       - name: Upload Aggkit Archive
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: ${{ inputs.docker-image-name }}
           path: /tmp/${{ inputs.docker-image-name }}.tar

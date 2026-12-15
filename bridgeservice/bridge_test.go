@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	stdsync "sync"
 	"testing"
 	"time"
@@ -73,11 +74,54 @@ func newBridgeWithMocks(t *testing.T, networkID uint32) bridgeWithMocks {
 		WriteTimeout: 0,
 		NetworkID:    networkID,
 	}
+	// by default the finality is unknown, so block_finalized is omitted from responses;
+	// tests covering it override this with expectFinalizedBlock
+	b.bridgeL1.EXPECT().IsBlockFinalized(mock.Anything, mock.Anything, mock.Anything).Return(false, false, nil).Maybe()
+	b.bridgeL2.EXPECT().IsBlockFinalized(mock.Anything, mock.Anything, mock.Anything).Return(false, false, nil).Maybe()
+	b.claimL1.EXPECT().IsBlockFinalized(mock.Anything, mock.Anything, mock.Anything).Return(false, false, nil).Maybe()
+	b.claimL2.EXPECT().IsBlockFinalized(mock.Anything, mock.Anything, mock.Anything).Return(false, false, nil).Maybe()
+	b.injectedGERs.EXPECT().IsBlockFinalized(mock.Anything, mock.Anything, mock.Anything).Return(false, false, nil).Maybe()
+	expectL1BlocksFinalized(b.l1InfoTree, common.Hash{}, nil)
 	b.bridge = New(cfg, b.upgradeQuerier, b.l1InfoTree, b.injectedGERs,
 		b.bridgeL1, b.claimL1, b.bridgeL2, b.claimL2)
 	b.router = gin.New()
 	b.bridge.RegisterRoutes(b.router)
+	b.bridge.RegisterHealthRoutes(b.router)
 	return b
+}
+
+// expectBridgeBlockFinalized replaces any IsBlockFinalized expectation of the bridger: the block with the
+// given hash gets that finality, any other block is unknown (found=false).
+func expectBridgeBlockFinalized(bridger *mocks.Bridger, blockNum uint64, blockHash common.Hash, finalized bool) {
+	clearIsBlockFinalized(bridger)
+	bridger.EXPECT().IsBlockFinalized(mock.Anything, blockNum, blockHash).Return(finalized, true, nil).Maybe()
+	bridger.EXPECT().IsBlockFinalized(mock.Anything, mock.Anything, mock.Anything).Return(false, false, nil).Maybe()
+}
+
+func clearIsBlockFinalized(bridger *mocks.Bridger) {
+	expected := bridger.ExpectedCalls[:0]
+	for _, call := range bridger.ExpectedCalls {
+		if call.Method != "IsBlockFinalized" {
+			expected = append(expected, call)
+		}
+	}
+	bridger.ExpectedCalls = expected
+}
+
+// expectL1BlocksFinalized replaces any IsBlockFinalized expectation of the l1infotreesync mock: the
+// blocks in finality (with the given hash) get that finality, any other block is unknown (found=false).
+func expectL1BlocksFinalized(l1InfoTree *mocks.L1InfoTreeSyncer, blockHash common.Hash, finality map[uint64]bool) {
+	expected := l1InfoTree.ExpectedCalls[:0]
+	for _, call := range l1InfoTree.ExpectedCalls {
+		if call.Method != "IsBlockFinalized" {
+			expected = append(expected, call)
+		}
+	}
+	l1InfoTree.ExpectedCalls = expected
+	for blockNum, finalized := range finality {
+		l1InfoTree.EXPECT().IsBlockFinalized(mock.Anything, blockNum, blockHash).Return(finalized, true, nil).Maybe()
+	}
+	l1InfoTree.EXPECT().IsBlockFinalized(mock.Anything, mock.Anything, mock.Anything).Return(false, false, nil).Maybe()
 }
 
 // newBridgeWithMocksAndHealthCacheTTL is newBridgeWithMocks with an explicit
@@ -108,6 +152,7 @@ func newBridgeWithMocksAndHealthCacheTTL(t *testing.T, networkID uint32, ttl tim
 		b.bridgeL1, b.claimL1, b.bridgeL2, b.claimL2)
 	b.router = gin.New()
 	b.bridge.RegisterRoutes(b.router)
+	b.bridge.RegisterHealthRoutes(b.router)
 	return b
 }
 
@@ -118,7 +163,7 @@ func expectL1BridgeSynced(b bridgeWithMocks, times int) {
 	b.bridgeL1.EXPECT().IsActive(mock.Anything).Return(true).Times(times)
 	b.bridgeL1.EXPECT().GetContractDepositCount(mock.Anything).Return(uint32(100), nil).Times(times)
 	b.bridgeL1.EXPECT().
-		GetBridgesPaged(mock.Anything, uint32(1), uint32(1), (*uint64)(nil), []uint32(nil), "").
+		GetBridgesPaged(mock.Anything, uint32(1), uint32(1), (*uint64)(nil), []uint32(nil), "", "").
 		Return(nil, 100, nil).Times(times)
 }
 
@@ -127,7 +172,7 @@ func expectL2BridgeSynced(b bridgeWithMocks, times int) {
 	b.bridgeL2.EXPECT().IsActive(mock.Anything).Return(true).Times(times)
 	b.bridgeL2.EXPECT().GetContractDepositCount(mock.Anything).Return(uint32(200), nil).Times(times)
 	b.bridgeL2.EXPECT().
-		GetBridgesPaged(mock.Anything, uint32(1), uint32(1), (*uint64)(nil), []uint32(nil), "").
+		GetBridgesPaged(mock.Anything, uint32(1), uint32(1), (*uint64)(nil), []uint32(nil), "", "").
 		Return(nil, 200, nil).Times(times)
 }
 
@@ -705,7 +750,7 @@ func TestGetBridgesHandler(t *testing.T) {
 		}
 
 		bridgeMocks.bridgeL1.EXPECT().
-			GetBridgesPaged(mock.Anything, page, pageSize, mock.Anything, mock.Anything, mock.Anything).
+			GetBridgesPaged(mock.Anything, page, pageSize, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
 			Return(expectedBridges, len(expectedBridges), nil)
 
 		bridgeMocks.upgradeQuerier.EXPECT().
@@ -738,7 +783,7 @@ func TestGetBridgesHandler(t *testing.T) {
 	t.Run("GetBridges for L1 network error", func(t *testing.T) {
 		bridgeMocks := newBridgeWithMocks(t, l2NetworkID)
 		bridgeMocks.bridgeL1.EXPECT().
-			GetBridgesPaged(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+			GetBridgesPaged(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
 			Return(nil, 0, fmt.Errorf("L1 network error"))
 
 		queryParams := url.Values{}
@@ -756,7 +801,7 @@ func TestGetBridgesHandler(t *testing.T) {
 		bridgeMocks := newBridgeWithMocks(t, l2NetworkID)
 
 		bridgeMocks.bridgeL2.EXPECT().
-			GetBridgesPaged(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+			GetBridgesPaged(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
 			Return(nil, 0, fmt.Errorf("L2 network error"))
 
 		queryParams := url.Values{}
@@ -797,7 +842,7 @@ func TestGetBridgesHandler(t *testing.T) {
 
 		bridgeMocks := newBridgeWithMocks(t, l2NetworkID)
 		bridgeMocks.bridgeL2.EXPECT().
-			GetBridgesPaged(mock.Anything, page, pageSize, mock.Anything, mock.Anything, mock.Anything).
+			GetBridgesPaged(mock.Anything, page, pageSize, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
 			Return(expectedBridges, len(expectedBridges), nil)
 
 		bridgeMocks.upgradeQuerier.EXPECT().
@@ -876,6 +921,265 @@ func TestGetBridgesHandler(t *testing.T) {
 		w := performRequest(t, bridgeMocks.router, fmt.Sprintf("%s/bridges?%s", BridgeV1Prefix, queryParams.Encode()))
 		require.Equal(t, http.StatusBadRequest, w.Code)
 		require.Contains(t, w.Body.String(), fmt.Sprintf("invalid %s parameter", networkIDsParam))
+	})
+
+	t.Run("GetBridges invalid from address parameter", func(t *testing.T) {
+		invalidAddresses := []string{
+			"not-an-address",
+			"0x123",
+			"0x",
+			"0x12345678901234567890123456789012345678", // hex, but 19 bytes instead of 20
+			"0xZZZZaF64b29273B7D567FCFc40544c014EEe9970",
+			"0xE34aaF64b29273B7D567FCFc40544c014EEe99700",
+		}
+
+		for _, networkID := range []uint32{mainnetNetworkID, l2NetworkID} {
+			for _, invalidAddress := range invalidAddresses {
+				t.Run(fmt.Sprintf("network %d, from_address %q", networkID, invalidAddress), func(t *testing.T) {
+					bridgeMocks := newBridgeWithMocks(t, l2NetworkID)
+
+					queryParams := url.Values{
+						networkIDParam:   []string{strconv.Itoa(int(networkID))},
+						fromAddressParam: []string{invalidAddress},
+					}
+					w := performRequest(t, bridgeMocks.router,
+						fmt.Sprintf("%s/bridges?%s", BridgeV1Prefix, queryParams.Encode()))
+					require.Equal(t, http.StatusBadRequest, w.Code)
+
+					var response gin.H
+					require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+					require.Contains(t, response["error"], fmt.Sprintf("invalid %s parameter", fromAddressParam))
+
+					bridgeMocks.bridgeL1.AssertNotCalled(t, "GetBridgesPaged",
+						mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything,
+						mock.Anything)
+					bridgeMocks.bridgeL2.AssertNotCalled(t, "GetBridgesPaged",
+						mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything,
+						mock.Anything)
+				})
+			}
+		}
+	})
+
+	t.Run("GetBridges valid from address parameter is forwarded to the syncer", func(t *testing.T) {
+		fromAddresses := []string{
+			"0xE34aaF64b29273B7D567FCFc40544c014EEe9970", // mixed case
+			"0xe34aaf64b29273b7d567fcfc40544c014eee9970", // lower case
+			"E34aaF64b29273B7D567FCFc40544c014EEe9970",   // without the 0x prefix
+		}
+
+		for _, fromAddress := range fromAddresses {
+			t.Run(fromAddress, func(t *testing.T) {
+				bridgeMocks := newBridgeWithMocks(t, l2NetworkID)
+				bridgeMocks.bridgeL1.EXPECT().
+					GetBridgesPaged(mock.Anything, uint32(1), uint32(10), mock.Anything, mock.Anything, fromAddress, "").
+					Return([]*bridgesync.Bridge{}, 0, nil).
+					Once()
+				bridgeMocks.upgradeQuerier.EXPECT().
+					GetUpgradeBlock(mock.Anything, mock.Anything).
+					Return(uint64(0)).
+					Once()
+
+				queryParams := url.Values{
+					networkIDParam:   []string{strconv.Itoa(mainnetNetworkID)},
+					pageNumberParam:  []string{"1"},
+					pageSizeParam:    []string{"10"},
+					fromAddressParam: []string{fromAddress},
+				}
+				w := performRequest(t, bridgeMocks.router,
+					fmt.Sprintf("%s/bridges?%s", BridgeV1Prefix, queryParams.Encode()))
+				require.Equal(t, http.StatusOK, w.Code)
+			})
+		}
+	})
+
+	t.Run("GetBridges omitted or empty from address parameter performs an unfiltered query", func(t *testing.T) {
+		testCases := []struct {
+			name        string
+			queryParams url.Values
+		}{
+			{
+				name: "omitted",
+				queryParams: url.Values{
+					networkIDParam: []string{strconv.Itoa(mainnetNetworkID)},
+				},
+			},
+			{
+				name: "empty",
+				queryParams: url.Values{
+					networkIDParam:   []string{strconv.Itoa(mainnetNetworkID)},
+					fromAddressParam: []string{""},
+				},
+			},
+		}
+
+		for _, tc := range testCases {
+			t.Run(tc.name, func(t *testing.T) {
+				bridgeMocks := newBridgeWithMocks(t, l2NetworkID)
+				bridgeMocks.bridgeL1.EXPECT().
+					GetBridgesPaged(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, "", "").
+					Return([]*bridgesync.Bridge{}, 0, nil).
+					Once()
+				bridgeMocks.upgradeQuerier.EXPECT().
+					GetUpgradeBlock(mock.Anything, mock.Anything).
+					Return(uint64(0)).
+					Once()
+
+				w := performRequest(t, bridgeMocks.router,
+					fmt.Sprintf("%s/bridges?%s", BridgeV1Prefix, tc.queryParams.Encode()))
+				require.Equal(t, http.StatusOK, w.Code)
+			})
+		}
+	})
+
+	t.Run("GetBridges invalid txn_sender parameter", func(t *testing.T) {
+		invalidAddresses := []string{
+			"not-an-address",
+			"0x123",
+			"0x",
+			"0x12345678901234567890123456789012345678", // hex, but 19 bytes instead of 20
+			"0xZZZZaF64b29273B7D567FCFc40544c014EEe9970",
+			"0xE34aaF64b29273B7D567FCFc40544c014EEe99700",
+		}
+
+		for _, networkID := range []uint32{mainnetNetworkID, l2NetworkID} {
+			for _, invalidAddress := range invalidAddresses {
+				t.Run(fmt.Sprintf("network %d, txn_sender %q", networkID, invalidAddress), func(t *testing.T) {
+					bridgeMocks := newBridgeWithMocks(t, l2NetworkID)
+
+					queryParams := url.Values{
+						networkIDParam: []string{strconv.Itoa(int(networkID))},
+						txnSenderParam: []string{invalidAddress},
+						// a valid from_address does not make an invalid txn_sender acceptable
+						fromAddressParam: []string{"0xE34aaF64b29273B7D567FCFc40544c014EEe9970"},
+					}
+					w := performRequest(t, bridgeMocks.router,
+						fmt.Sprintf("%s/bridges?%s", BridgeV1Prefix, queryParams.Encode()))
+					require.Equal(t, http.StatusBadRequest, w.Code)
+
+					var response gin.H
+					require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+					require.Contains(t, response["error"], fmt.Sprintf("invalid %s parameter", txnSenderParam))
+
+					bridgeMocks.bridgeL1.AssertNotCalled(t, "GetBridgesPaged",
+						mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything,
+						mock.Anything)
+					bridgeMocks.bridgeL2.AssertNotCalled(t, "GetBridgesPaged",
+						mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything,
+						mock.Anything)
+				})
+			}
+		}
+	})
+
+	t.Run("GetBridges valid txn_sender parameter is forwarded to the syncer", func(t *testing.T) {
+		txnSenders := []string{
+			"0xE34aaF64b29273B7D567FCFc40544c014EEe9970", // mixed case
+			"0xe34aaf64b29273b7d567fcfc40544c014eee9970", // lower case
+			"E34aaF64b29273B7D567FCFc40544c014EEe9970",   // without the 0x prefix
+		}
+
+		for _, txnSender := range txnSenders {
+			t.Run("L1 "+txnSender, func(t *testing.T) {
+				bridgeMocks := newBridgeWithMocks(t, l2NetworkID)
+				bridgeMocks.bridgeL1.EXPECT().
+					GetBridgesPaged(mock.Anything, uint32(1), uint32(10), mock.Anything, mock.Anything, "", txnSender).
+					Return([]*bridgesync.Bridge{}, 0, nil).
+					Once()
+				bridgeMocks.upgradeQuerier.EXPECT().
+					GetUpgradeBlock(mock.Anything, mock.Anything).
+					Return(uint64(0)).
+					Once()
+
+				queryParams := url.Values{
+					networkIDParam:  []string{strconv.Itoa(mainnetNetworkID)},
+					pageNumberParam: []string{"1"},
+					pageSizeParam:   []string{"10"},
+					txnSenderParam:  []string{txnSender},
+				}
+				w := performRequest(t, bridgeMocks.router,
+					fmt.Sprintf("%s/bridges?%s", BridgeV1Prefix, queryParams.Encode()))
+				require.Equal(t, http.StatusOK, w.Code)
+			})
+		}
+
+		t.Run("L2", func(t *testing.T) {
+			txnSender := txnSenders[0]
+			bridgeMocks := newBridgeWithMocks(t, l2NetworkID)
+			bridgeMocks.bridgeL2.EXPECT().
+				GetBridgesPaged(mock.Anything, uint32(1), uint32(10), mock.Anything, mock.Anything, "", txnSender).
+				Return([]*bridgesync.Bridge{}, 0, nil).
+				Once()
+			bridgeMocks.upgradeQuerier.EXPECT().
+				GetUpgradeBlock(mock.Anything, mock.Anything).
+				Return(uint64(0)).
+				Maybe()
+
+			queryParams := url.Values{
+				networkIDParam:  []string{strconv.Itoa(int(l2NetworkID))},
+				pageNumberParam: []string{"1"},
+				pageSizeParam:   []string{"10"},
+				txnSenderParam:  []string{txnSender},
+			}
+			w := performRequest(t, bridgeMocks.router,
+				fmt.Sprintf("%s/bridges?%s", BridgeV1Prefix, queryParams.Encode()))
+			require.Equal(t, http.StatusOK, w.Code)
+		})
+	})
+
+	t.Run("GetBridges txn_sender combined with the other filters is forwarded to the syncer", func(t *testing.T) {
+		const (
+			txnSender   = "0xE34aaF64b29273B7D567FCFc40544c014EEe9970"
+			fromAddress = "0x5FbDB2315678afecb367f032d93F642f64180aa3"
+		)
+		depositCount := uint64(7)
+
+		bridgeMocks := newBridgeWithMocks(t, l2NetworkID)
+		bridgeMocks.bridgeL1.EXPECT().
+			GetBridgesPaged(mock.Anything, uint32(1), uint32(10), &depositCount, []uint32{10, 20},
+				fromAddress, txnSender).
+			Return([]*bridgesync.Bridge{}, 0, nil).
+			Once()
+		bridgeMocks.upgradeQuerier.EXPECT().
+			GetUpgradeBlock(mock.Anything, mock.Anything).
+			Return(uint64(0)).
+			Once()
+
+		queryParams := url.Values{
+			networkIDParam:    []string{strconv.Itoa(mainnetNetworkID)},
+			pageNumberParam:   []string{"1"},
+			pageSizeParam:     []string{"10"},
+			depositCountParam: []string{"7"},
+			networkIDsParam:   []string{"10", "20"},
+			fromAddressParam:  []string{fromAddress},
+			txnSenderParam:    []string{txnSender},
+		}
+		w := performRequest(t, bridgeMocks.router,
+			fmt.Sprintf("%s/bridges?%s", BridgeV1Prefix, queryParams.Encode()))
+		require.Equal(t, http.StatusOK, w.Code)
+	})
+
+	t.Run("GetBridges omitted or empty txn_sender parameter performs an unfiltered query", func(t *testing.T) {
+		for _, queryParams := range []url.Values{
+			{networkIDParam: []string{strconv.Itoa(mainnetNetworkID)}},
+			{networkIDParam: []string{strconv.Itoa(mainnetNetworkID)}, txnSenderParam: []string{""}},
+		} {
+			t.Run(queryParams.Encode(), func(t *testing.T) {
+				bridgeMocks := newBridgeWithMocks(t, l2NetworkID)
+				bridgeMocks.bridgeL1.EXPECT().
+					GetBridgesPaged(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, "", "").
+					Return([]*bridgesync.Bridge{}, 0, nil).
+					Once()
+				bridgeMocks.upgradeQuerier.EXPECT().
+					GetUpgradeBlock(mock.Anything, mock.Anything).
+					Return(uint64(0)).
+					Once()
+
+				w := performRequest(t, bridgeMocks.router,
+					fmt.Sprintf("%s/bridges?%s", BridgeV1Prefix, queryParams.Encode()))
+				require.Equal(t, http.StatusOK, w.Code)
+			})
+		}
 	})
 
 	t.Run("GetBridges for L1 network with nil L1 syncer", func(t *testing.T) {
@@ -2172,6 +2476,43 @@ func TestGetTokenMappingsHandler(t *testing.T) {
 		bridgeMocks.bridgeL2.AssertExpectations(t)
 	})
 
+	t.Run("GetTokenMappingsHandler invalid origin_token_address parameter", func(t *testing.T) {
+		for _, networkID := range []string{"0", "10"} {
+			t.Run("network "+networkID, func(t *testing.T) {
+				bridgeMocks := newBridgeWithMocks(t, l2NetworkID)
+
+				query := url.Values{}
+				query.Set(networkIDParam, networkID)
+				query.Set(originTokenAddrParam, "not-an-address")
+
+				w := performRequest(t, bridgeMocks.router, fmt.Sprintf("%s/token-mappings?%s", BridgeV1Prefix, query.Encode()))
+				require.Equal(t, http.StatusBadRequest, w.Code)
+				require.Contains(t, w.Body.String(), fmt.Sprintf("invalid %s parameter", originTokenAddrParam))
+
+				bridgeMocks.bridgeL1.AssertNotCalled(t, "GetTokenMappings",
+					mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+				bridgeMocks.bridgeL2.AssertNotCalled(t, "GetTokenMappings",
+					mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+			})
+		}
+	})
+
+	t.Run("GetTokenMappingsHandler empty origin_token_address parameter performs an unfiltered query", func(t *testing.T) {
+		bridgeMocks := newBridgeWithMocks(t, l2NetworkID)
+		bridgeMocks.bridgeL1.EXPECT().GetTokenMappings(mock.Anything, uint32(1), uint32(10), "").
+			Return([]*bridgesync.TokenMapping{}, 0, nil).
+			Once()
+
+		query := url.Values{}
+		query.Set(networkIDParam, "0")
+		query.Set(pageNumberParam, "1")
+		query.Set(pageSizeParam, "10")
+		query.Set(originTokenAddrParam, "")
+
+		w := performRequest(t, bridgeMocks.router, fmt.Sprintf("%s/token-mappings?%s", BridgeV1Prefix, query.Encode()))
+		require.Equal(t, http.StatusOK, w.Code)
+	})
+
 	t.Run("GetTokenMappings for L1 network with nil L1 syncer", func(t *testing.T) {
 		bridgeMocks := newBridgeWithMocks(t, l2NetworkID)
 		bridgeMocks.bridge.bridgeL1 = nil
@@ -3405,7 +3746,7 @@ func TestGetSyncStatusHandler(t *testing.T) {
 				Return(tc.l1ContractCount, nil).
 				Once()
 			b.bridgeL1.EXPECT().
-				GetBridgesPaged(mock.Anything, uint32(1), uint32(1), (*uint64)(nil), []uint32(nil), "").
+				GetBridgesPaged(mock.Anything, uint32(1), uint32(1), (*uint64)(nil), []uint32(nil), "", "").
 				Return(nil, int(tc.l1BridgeCount), nil).
 				Once()
 
@@ -3417,7 +3758,7 @@ func TestGetSyncStatusHandler(t *testing.T) {
 				Return(tc.l2ContractCount, nil).
 				Once()
 			b.bridgeL2.EXPECT().
-				GetBridgesPaged(mock.Anything, uint32(1), uint32(1), (*uint64)(nil), []uint32(nil), "").
+				GetBridgesPaged(mock.Anything, uint32(1), uint32(1), (*uint64)(nil), []uint32(nil), "", "").
 				Return(nil, int(tc.l2BridgeCount), nil).
 				Once()
 
@@ -3538,7 +3879,7 @@ func TestGetSyncStatusHandler(t *testing.T) {
 				b := newBridgeWithMocks(t, l2NetworkID)
 				b.bridgeL1.EXPECT().IsActive(mock.Anything).Return(true).Once()
 				b.bridgeL1.EXPECT().GetContractDepositCount(mock.Anything).Return(uint32(100), nil).Once()
-				b.bridgeL1.EXPECT().GetBridgesPaged(mock.Anything, uint32(1), uint32(1), (*uint64)(nil), []uint32(nil), "").
+				b.bridgeL1.EXPECT().GetBridgesPaged(mock.Anything, uint32(1), uint32(1), (*uint64)(nil), []uint32(nil), "", "").
 					Return(nil, 0, errors.New("L1 database error")).Once()
 				expectL2BridgeSynced(b, 1)
 				expectL2GERSynced(b, 1)
@@ -3590,7 +3931,7 @@ func TestGetSyncStatusHandler(t *testing.T) {
 				expectL1BridgeSynced(b, 1)
 				b.bridgeL2.EXPECT().IsActive(mock.Anything).Return(true).Once()
 				b.bridgeL2.EXPECT().GetContractDepositCount(mock.Anything).Return(uint32(200), nil).Once()
-				b.bridgeL2.EXPECT().GetBridgesPaged(mock.Anything, uint32(1), uint32(1), (*uint64)(nil), []uint32(nil), "").
+				b.bridgeL2.EXPECT().GetBridgesPaged(mock.Anything, uint32(1), uint32(1), (*uint64)(nil), []uint32(nil), "", "").
 					Return(nil, 0, errors.New("L2 database error")).Once()
 				expectL2GERSynced(b, 1)
 				expectL1InfoTreeSynced(b, 1)
@@ -3949,6 +4290,8 @@ func TestHealthCheckHandler(t *testing.T) {
 			require.Equal(t, "ok", response.Status)
 			require.NotEmpty(t, response.Time)
 			require.NotEmpty(t, response.Version)
+			require.Equal(t, CurrentAPIRevision, response.APIRevision)
+			require.Contains(t, w.Body.String(), `"api_revision":`+strconv.Itoa(CurrentAPIRevision))
 
 			require.Equal(t, bridgetypes.HealthSyncStatusDone, response.SyncStatus)
 			require.NotNil(t, response.Details.L1)
@@ -3982,13 +4325,13 @@ func TestHealthCheckHandler_SyncStatusDerivation(t *testing.T) {
 		b.bridgeL1.EXPECT().IsActive(mock.Anything).Return(true).Once()
 		b.bridgeL1.EXPECT().GetContractDepositCount(mock.Anything).Return(uint32(100), nil).Once()
 		b.bridgeL1.EXPECT().
-			GetBridgesPaged(mock.Anything, uint32(1), uint32(1), (*uint64)(nil), []uint32(nil), "").
+			GetBridgesPaged(mock.Anything, uint32(1), uint32(1), (*uint64)(nil), []uint32(nil), "", "").
 			Return(nil, 100, nil).Once()
 
 		b.bridgeL2.EXPECT().IsActive(mock.Anything).Return(true).Once()
 		b.bridgeL2.EXPECT().GetContractDepositCount(mock.Anything).Return(uint32(200), nil).Once()
 		b.bridgeL2.EXPECT().
-			GetBridgesPaged(mock.Anything, uint32(1), uint32(1), (*uint64)(nil), []uint32(nil), "").
+			GetBridgesPaged(mock.Anything, uint32(1), uint32(1), (*uint64)(nil), []uint32(nil), "", "").
 			Return(nil, 150, nil).Once()
 		b.bridgeL2.EXPECT().GetLastProcessedBlock(mock.Anything).Return(uint64(1234), false, nil).Once()
 		b.bridgeL2.EXPECT().GetLatestNetworkBlock(mock.Anything).Return(uint64(2555), nil).Once()
@@ -4003,6 +4346,7 @@ func TestHealthCheckHandler_SyncStatusDerivation(t *testing.T) {
 
 		var response bridgetypes.HealthCheckResponse
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+		require.Equal(t, CurrentAPIRevision, response.APIRevision, "api_revision is present in every sync_status")
 
 		require.Equal(t, bridgetypes.HealthSyncStatusPending, response.SyncStatus)
 		require.NotNil(t, response.Details.L1.IsSynced)
@@ -4030,6 +4374,7 @@ func TestHealthCheckHandler_SyncStatusDerivation(t *testing.T) {
 
 		var response bridgetypes.HealthCheckResponse
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+		require.Equal(t, CurrentAPIRevision, response.APIRevision, "api_revision is present in every sync_status")
 
 		require.Equal(t, bridgetypes.HealthSyncStatusError, response.SyncStatus)
 		require.NotNil(t, response.Details.L1)
@@ -4053,7 +4398,7 @@ func TestHealthCheckHandler_SyncStatusDerivation(t *testing.T) {
 		b.bridgeL2.EXPECT().IsActive(mock.Anything).Return(true).Once()
 		b.bridgeL2.EXPECT().GetContractDepositCount(mock.Anything).Return(uint32(200), nil).Once()
 		b.bridgeL2.EXPECT().
-			GetBridgesPaged(mock.Anything, uint32(1), uint32(1), (*uint64)(nil), []uint32(nil), "").
+			GetBridgesPaged(mock.Anything, uint32(1), uint32(1), (*uint64)(nil), []uint32(nil), "", "").
 			Return(nil, 200, nil).Once()
 
 		b.injectedGERs.EXPECT().GetLastProcessedBlock(mock.Anything).Return(uint64(555), nil).Once()
@@ -4066,6 +4411,7 @@ func TestHealthCheckHandler_SyncStatusDerivation(t *testing.T) {
 
 		var response bridgetypes.HealthCheckResponse
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+		require.Equal(t, CurrentAPIRevision, response.APIRevision, "api_revision is present in every sync_status")
 
 		require.Equal(t, bridgetypes.HealthSyncStatusError, response.SyncStatus)
 		require.NotNil(t, response.Details.L1)
@@ -4088,7 +4434,7 @@ func TestHealthCheckHandler_SyncStatusDerivation(t *testing.T) {
 		b.bridgeL2.EXPECT().IsActive(mock.Anything).Return(true).Once()
 		b.bridgeL2.EXPECT().GetContractDepositCount(mock.Anything).Return(uint32(200), nil).Once()
 		b.bridgeL2.EXPECT().
-			GetBridgesPaged(mock.Anything, uint32(1), uint32(1), (*uint64)(nil), []uint32(nil), "").
+			GetBridgesPaged(mock.Anything, uint32(1), uint32(1), (*uint64)(nil), []uint32(nil), "", "").
 			Return(nil, 200, nil).Once()
 
 		b.injectedGERs.EXPECT().GetLastProcessedBlock(mock.Anything).Return(uint64(555), nil).Once()
@@ -4101,6 +4447,7 @@ func TestHealthCheckHandler_SyncStatusDerivation(t *testing.T) {
 
 		var response bridgetypes.HealthCheckResponse
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+		require.Equal(t, CurrentAPIRevision, response.APIRevision, "api_revision is present in every sync_status")
 
 		require.Equal(t, bridgetypes.HealthSyncStatusDone, response.SyncStatus)
 		require.Nil(t, response.Details.L1, "nil-configured syncer must be omitted, not reported as inactive/error")
@@ -4161,7 +4508,7 @@ func TestHealthCheckHandler_Cache(t *testing.T) {
 			Run(func(context.Context) { <-release }).
 			Return(uint32(100), nil).Once()
 		b.bridgeL1.EXPECT().
-			GetBridgesPaged(mock.Anything, uint32(1), uint32(1), (*uint64)(nil), []uint32(nil), "").
+			GetBridgesPaged(mock.Anything, uint32(1), uint32(1), (*uint64)(nil), []uint32(nil), "", "").
 			Return(nil, 100, nil).Once()
 
 		expectEverythingExceptL1BridgeSynced(b, 1)
@@ -4326,6 +4673,7 @@ func TestHealthCheckHandler_ComputeTimeoutIsConfigurable(t *testing.T) {
 		b.bridgeL1, b.claimL1, b.bridgeL2, b.claimL2)
 	b.router = gin.New()
 	b.bridge.RegisterRoutes(b.router)
+	b.bridge.RegisterHealthRoutes(b.router)
 
 	b.bridgeL1.EXPECT().IsActive(mock.Anything).Return(true).Once()
 	b.bridgeL1.EXPECT().GetContractDepositCount(mock.Anything).
@@ -4672,7 +5020,7 @@ func TestSyncStatusAllSyncers(t *testing.T) {
 				b.bridgeL2.EXPECT().IsActive(mock.Anything).Return(true).Once()
 				b.bridgeL2.EXPECT().GetContractDepositCount(mock.Anything).Return(uint32(200), nil).Once()
 				b.bridgeL2.EXPECT().
-					GetBridgesPaged(mock.Anything, uint32(1), uint32(1), (*uint64)(nil), []uint32(nil), "").
+					GetBridgesPaged(mock.Anything, uint32(1), uint32(1), (*uint64)(nil), []uint32(nil), "", "").
 					Return(nil, 150, nil).Once()
 				b.bridgeL2.EXPECT().GetLastProcessedBlock(mock.Anything).
 					Return(uint64(0), false, aggkitsync.ErrInconsistentState).Once()
@@ -4718,7 +5066,7 @@ func TestSyncStatusAllSyncers(t *testing.T) {
 			setupMocks: func(b bridgeWithMocks) {
 				b.bridgeL1.EXPECT().IsActive(mock.Anything).Return(true).Once()
 				b.bridgeL1.EXPECT().GetContractDepositCount(mock.Anything).Return(uint32(100), nil).Once()
-				b.bridgeL1.EXPECT().GetBridgesPaged(mock.Anything, uint32(1), uint32(1), (*uint64)(nil), []uint32(nil), "").
+				b.bridgeL1.EXPECT().GetBridgesPaged(mock.Anything, uint32(1), uint32(1), (*uint64)(nil), []uint32(nil), "", "").
 					Return(nil, 0, boom).Once()
 				expectL2BridgeSynced(b, 1)
 				expectL2GERSynced(b, 1)
@@ -4755,7 +5103,7 @@ func TestSyncStatusAllSyncers(t *testing.T) {
 				expectL1BridgeSynced(b, 1)
 				b.bridgeL2.EXPECT().IsActive(mock.Anything).Return(true).Once()
 				b.bridgeL2.EXPECT().GetContractDepositCount(mock.Anything).Return(uint32(200), nil).Once()
-				b.bridgeL2.EXPECT().GetBridgesPaged(mock.Anything, uint32(1), uint32(1), (*uint64)(nil), []uint32(nil), "").
+				b.bridgeL2.EXPECT().GetBridgesPaged(mock.Anything, uint32(1), uint32(1), (*uint64)(nil), []uint32(nil), "", "").
 					Return(nil, 0, boom).Once()
 				expectL2GERSynced(b, 1)
 				expectL1InfoTreeSynced(b, 1)
@@ -5064,7 +5412,7 @@ func TestSyncStatusAllSyncers(t *testing.T) {
 			setupMocks: func(b bridgeWithMocks) {
 				b.bridgeL1.EXPECT().IsActive(mock.Anything).Return(true).Once()
 				b.bridgeL1.EXPECT().GetContractDepositCount(mock.Anything).Return(uint32(100), nil).Once()
-				b.bridgeL1.EXPECT().GetBridgesPaged(mock.Anything, uint32(1), uint32(1), (*uint64)(nil), []uint32(nil), "").
+				b.bridgeL1.EXPECT().GetBridgesPaged(mock.Anything, uint32(1), uint32(1), (*uint64)(nil), []uint32(nil), "", "").
 					Return(nil, 90, nil).Once()
 				b.bridgeL1.EXPECT().GetLastProcessedBlock(mock.Anything).Return(uint64(1234), false, nil).Once()
 				b.bridgeL1.EXPECT().GetLatestNetworkBlock(mock.Anything).Return(uint64(2555), nil).Once()
@@ -5096,7 +5444,7 @@ func TestSyncStatusAllSyncers(t *testing.T) {
 				expectL1BridgeSynced(b, 1)
 				b.bridgeL2.EXPECT().IsActive(mock.Anything).Return(true).Once()
 				b.bridgeL2.EXPECT().GetContractDepositCount(mock.Anything).Return(uint32(200), nil).Once()
-				b.bridgeL2.EXPECT().GetBridgesPaged(mock.Anything, uint32(1), uint32(1), (*uint64)(nil), []uint32(nil), "").
+				b.bridgeL2.EXPECT().GetBridgesPaged(mock.Anything, uint32(1), uint32(1), (*uint64)(nil), []uint32(nil), "", "").
 					Return(nil, 150, nil).Once()
 				b.bridgeL2.EXPECT().GetLastProcessedBlock(mock.Anything).Return(uint64(1234), false, nil).Once()
 				b.bridgeL2.EXPECT().GetLatestNetworkBlock(mock.Anything).Return(uint64(2555), nil).Once()
@@ -5126,7 +5474,7 @@ func TestSyncStatusAllSyncers(t *testing.T) {
 			setupMocks: func(b bridgeWithMocks) {
 				b.bridgeL1.EXPECT().IsActive(mock.Anything).Return(true).Once()
 				b.bridgeL1.EXPECT().GetContractDepositCount(mock.Anything).Return(uint32(100), nil).Once()
-				b.bridgeL1.EXPECT().GetBridgesPaged(mock.Anything, uint32(1), uint32(1), (*uint64)(nil), []uint32(nil), "").
+				b.bridgeL1.EXPECT().GetBridgesPaged(mock.Anything, uint32(1), uint32(1), (*uint64)(nil), []uint32(nil), "", "").
 					Return(nil, 90, nil).Once()
 				b.bridgeL1.EXPECT().GetLastProcessedBlock(mock.Anything).Return(uint64(1234), false, nil).Once()
 				b.bridgeL1.EXPECT().GetLatestNetworkBlock(mock.Anything).Return(uint64(2555), nil).Once()
@@ -5366,7 +5714,7 @@ func TestComputeSyncStatus_ComponentsRunConcurrently(t *testing.T) {
 			return uint32(100), nil
 		}).Once()
 	b.bridgeL1.EXPECT().
-		GetBridgesPaged(mock.Anything, uint32(1), uint32(1), (*uint64)(nil), []uint32(nil), "").
+		GetBridgesPaged(mock.Anything, uint32(1), uint32(1), (*uint64)(nil), []uint32(nil), "", "").
 		Return(nil, 100, nil).Once()
 
 	expectL2BridgeSynced(b, 1)
@@ -5698,7 +6046,7 @@ func TestPopulateNetworkSyncInfo(t *testing.T) {
 			b.bridgeL1.EXPECT().GetContractDepositCount(mock.Anything).
 				Return(tc.contractCount, nil).
 				Once()
-			b.bridgeL1.EXPECT().GetBridgesPaged(mock.Anything, uint32(1), uint32(1), (*uint64)(nil), []uint32(nil), "").
+			b.bridgeL1.EXPECT().GetBridgesPaged(mock.Anything, uint32(1), uint32(1), (*uint64)(nil), []uint32(nil), "", "").
 				Return(nil, int(tc.bridgeCount), nil).
 				Once()
 
@@ -5754,7 +6102,7 @@ func TestPopulateNetworkSyncInfo(t *testing.T) {
 				b.bridgeL1.EXPECT().GetContractDepositCount(mock.Anything).
 					Return(uint32(100), nil).
 					Once()
-				b.bridgeL1.EXPECT().GetBridgesPaged(mock.Anything, uint32(1), uint32(1), (*uint64)(nil), []uint32(nil), "").
+				b.bridgeL1.EXPECT().GetBridgesPaged(mock.Anything, uint32(1), uint32(1), (*uint64)(nil), []uint32(nil), "", "").
 					Return(nil, 0, errors.New("database error")).
 					Once()
 			},
@@ -7840,4 +8188,60 @@ func TestGetSettlementsHandler(t *testing.T) {
 		w := performRequest(t, bridgeMocks.router, fmt.Sprintf("%s/settlements", BridgeV1Prefix))
 		require.Equal(t, http.StatusInternalServerError, w.Code)
 	})
+}
+
+// TestOversizedBigIntQueryParamsRejected checks that oversized or malformed
+// global_index and amount query parameters are rejected with 400 before they
+// reach a syncer: decimal big.Int decoding is super-linear in the input length.
+func TestOversizedBigIntQueryParamsRejected(t *testing.T) {
+	thousandNines := strings.Repeat("9", 1000)
+
+	for _, endpoint := range []string{"claims", "unset-claims", "set-claims"} {
+		for name, globalIndex := range map[string]string{
+			"1000 digits":     thousandNines,
+			"negative":        "-1",
+			"hex prefix":      "0x10",
+			"leading zero":    "010",
+			"above max index": "18446744078004518912", // 2^64 + 2^32
+		} {
+			t.Run(endpoint+" global_index "+name, func(t *testing.T) {
+				// Mocks are strict: any call into a syncer fails the test.
+				bridgeMocks := newBridgeWithMocks(t, l2NetworkID)
+
+				queryParams := url.Values{
+					networkIDParam:   []string{fmt.Sprintf("%d", mainnetNetworkID)},
+					globalIndexParam: []string{globalIndex},
+				}
+				w := performRequest(t, bridgeMocks.router,
+					fmt.Sprintf("%s/%s?%s", BridgeV1Prefix, endpoint, queryParams.Encode()))
+				require.Equal(t, http.StatusBadRequest, w.Code)
+				require.Contains(t, w.Body.String(), "invalid global_index parameter")
+			})
+		}
+	}
+
+	for name, amount := range map[string]string{
+		"1000 digits":  thousandNines,
+		"2^256":        new(big.Int).Lsh(big.NewInt(1), 256).String(),
+		"negative":     "-1",
+		"hex prefix":   "0x10",
+		"leading zero": "01",
+	} {
+		t.Run("bridges-by-content amount "+name, func(t *testing.T) {
+			bridgeMocks := newBridgeWithMocks(t, l2NetworkID)
+
+			q := url.Values{}
+			q.Set(networkIDParam, strconv.Itoa(int(l2NetworkID)))
+			q.Set("leaf_type", "0")
+			q.Set("origin_address", "0xAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+			q.Set("destination_network", strconv.Itoa(int(l2NetworkID)))
+			q.Set("destination_address", "0xBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB")
+			q.Set("amount", amount)
+
+			w := performRequest(t, bridgeMocks.router,
+				fmt.Sprintf("%s/bridges-by-content?%s", BridgeV1Prefix, q.Encode()))
+			require.Equal(t, http.StatusBadRequest, w.Code)
+			require.Contains(t, w.Body.String(), "invalid amount parameter")
+		})
+	}
 }

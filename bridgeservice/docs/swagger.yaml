@@ -196,6 +196,15 @@ definitions:
   github_com_agglayer_aggkit_bridgeservice_types.HealthCheckResponse:
     description: Contains basic health‐check information for the bridge service
     properties:
+      api_revision:
+        description: |-
+          APIRevision is the bridge service's wire API contract version (see
+          bridgeservice.CurrentAPIRevision), bumped whenever a change could break an existing client, so a
+          client can tell which contract shape the responding instance speaks. It is independent of the
+          bridge tracker's own api_revision. Purely informational, and always present, whatever the
+          SyncStatus.
+        example: 2
+        type: integer
       details:
         allOf:
         - $ref: '#/definitions/types.HealthCheckDetails'
@@ -225,6 +234,12 @@ definitions:
         description: Amount of tokens being bridged
         example: "1000000000000000000"
         type: string
+      block_finalized:
+        description: |-
+          BlockFinalized reports whether the block of this item is finalized (reorg-safe) on its network.
+          It is omitted when the syncer that served the item cannot determine it.
+        example: true
+        type: boolean
       block_num:
         description: Block number where the bridge event was recorded
         example: 1234
@@ -353,6 +368,12 @@ definitions:
         description: Amount claimed
         example: "1000000000000000000"
         type: string
+      block_finalized:
+        description: |-
+          BlockFinalized reports whether the block of this item is finalized (reorg-safe) on its network.
+          It is omitted when the syncer that served the item cannot determine it.
+        example: true
+        type: boolean
       block_num:
         description: Block number where the claim was processed
         example: 1234
@@ -538,6 +559,14 @@ definitions:
     type: object
   types.L1InfoTreeLeafResponse:
     properties:
+      block_finalized:
+        description: |-
+          BlockFinalized reports whether the block(s) this leaf depends on are finalized (reorg-safe): the L1 block
+          of the leaf and, for an L2 lookup, the L2 block where the GER was injected too. Only set by the
+          injected-l1-info-leaf endpoint; omitted when the syncer that served the leaf cannot determine it (e.g. L2
+          chains synced by l2gersync in Legacy mode, where the injection block is only approximate).
+        example: true
+        type: boolean
       block_num:
         description: Block number where the leaf was recorded
         example: 123456
@@ -821,6 +850,12 @@ definitions:
     description: The deposit-count position of a local exit root in its network's
       local exit tree
     properties:
+      block_finalized:
+        description: |-
+          BlockFinalized reports whether the block of this item is finalized (reorg-safe) on its network.
+          It is omitted when the syncer that served the item cannot determine it.
+        example: true
+        type: boolean
       block_num:
         description: BlockNum is the block in which the leaf that produced this root
           was added
@@ -877,6 +912,12 @@ definitions:
   types.SettlementResponse:
     description: A single L1 settlement event for this network's local exit root
     properties:
+      block_finalized:
+        description: |-
+          BlockFinalized reports whether the block of this item is finalized (reorg-safe) on its network.
+          It is omitted when the syncer that served the item cannot determine it.
+        example: true
+        type: boolean
       block_hash:
         description: L1 block's hash, when available (nil if the block table has no
           recorded hash for it).
@@ -1082,8 +1123,10 @@ paths:
   /:
     get:
       description: |-
-        Returns the health status, version information and summary bridge sync status of
-        the bridge service. Always responds 200 -- see SyncStatus/Details for sync health.
+        Returns the health status, version information, API revision and summary bridge sync
+        status of the bridge service. Always responds 200 -- see SyncStatus/Details for sync
+        health. api_revision is the bridge service wire contract version only, not the bridge
+        tracker's.
       produces:
       - application/json
       responses:
@@ -1142,7 +1185,8 @@ paths:
       description: |-
         Returns the estimated cost of bridgeAsset out of the origin network, covering only
         what the user or sponsor pays: execution gas times the gas price of the origin
-        network (chains served by this endpoint do not charge senders an L1 data fee). It
+        network. A chain served by this endpoint can still charge the sender an L1 data fee,
+        which the estimate does not include: OP-stack destinations do. It
         is coarser than the claim estimate: one estimate per bridging mechanism, with no
         per-token breakdown. The mechanism is native gas token via msg.value
         (token_address 0x0), lock of an origin-native ERC20, or burn of a wrapped token.
@@ -1187,7 +1231,11 @@ paths:
       - fee-estimation
   /bridges:
     get:
-      description: Returns a paginated list of bridge events for the specified network.
+      description: |-
+        Returns a paginated list of bridge events for the specified network.
+        All filters are optional and combined with AND. from_address is the direct caller of the bridge
+        contract and txn_sender the sender of the transaction (tx.from): they differ for bridges made through
+        an intermediate contract (e.g. Vault Bridge deposits), where only txn_sender is the user.
       parameters:
       - description: Origin network ID
         format: int32
@@ -1210,9 +1258,13 @@ paths:
         in: query
         name: deposit_count
         type: integer
-      - description: Filter by from address
+      - description: Filter by from address (direct caller of the bridge contract)
         in: query
         name: from_address
+        type: string
+      - description: Filter by the sender of the bridge transaction (tx.from)
+        in: query
+        name: txn_sender
         type: string
       - collectionFormat: csv
         description: Filter by one or more destination network IDs (maximum 5 allowed)
@@ -1309,7 +1361,9 @@ paths:
       description: |-
         Returns the estimated cost of claimAsset on the destination network, covering only
         what the user or sponsor pays: execution gas times the gas price of the destination
-        network (chains served by this endpoint do not charge senders an L1 data fee). It
+        network. A chain served by this endpoint can still charge the sender an L1 data fee,
+        which the estimate does not include: OP-stack destinations do, and claim receipts on
+        the Bali testnet networks 82 and 85 carried an l1Fee of roughly 1.4k-2.6k wei. It
         gives separate first-claim (wrapper deployment) and repeat-claim estimates; exactly
         one of them applies to the request (chosen by wrapper_exists) and the other is null
         with its reason in unavailable. The estimate fails closed: with no estimator
@@ -1521,8 +1575,10 @@ paths:
   /health:
     get:
       description: |-
-        Returns the health status, version information and summary bridge sync status of
-        the bridge service. Always responds 200 -- see SyncStatus/Details for sync health.
+        Returns the health status, version information, API revision and summary bridge sync
+        status of the bridge service. Always responds 200 -- see SyncStatus/Details for sync
+        health. api_revision is the bridge service wire contract version only, not the bridge
+        tracker's.
       produces:
       - application/json
       responses:

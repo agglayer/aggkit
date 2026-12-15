@@ -220,6 +220,16 @@
 // never succeed, and to guarantee that disabling a network actually stops it from being served,
 // static override included.
 //
+// # Allowing only specific networks (Config.AllowNetworkIDs)
+//
+// Config.AllowNetworkIDs is the whitelist form of the same mechanism: when non-empty, every networkID
+// NOT listed is excluded exactly as if it were in Config.IgnoreNetworkIDs (same enumeration and live
+// discovery skipping, same ErrNetworkDisabled, never recorded as pending). Unlike an ignore list it
+// does not need updating when a new network appears, and combined with
+// Config.AutoRegisterNewNetworks a networkID can be listed before that network is attached to the
+// rollup manager. Network 0 (L1) is a regular entry and must be listed to keep being served. The two
+// lists are mutually exclusive: New returns ErrConflictingNetworkFilters if both are non-empty.
+//
 // # Error handling at Start (fail loudly vs graceful skip)
 //
 // During the initial cache build a per-network outcome is classified as either a hard failure or a
@@ -241,8 +251,10 @@
 //
 // # Health gating (EXACT RULE)
 //
-// /health probing is performed by an injectable HealthChecker (default: HTTP GET on
-// Config.HealthCheckPath with Config.HealthCheckTimeout; healthy iff 2xx).
+// /health probing is performed by an injectable HealthChecker (default: HTTP GET on the network's
+// Config.HealthCheckPaths entry, or Config.HealthCheckPath, with Config.HealthCheckTimeout; healthy
+// iff 2xx). The probe carries the network's Config.BridgeHeaders (see "Authenticated bridge
+// services" below).
 //
 //   - At Start: after building the initial cache, each resolved URL is probed. A failed probe is
 //     recorded (healthy=false) but does not abort startup by itself; whether Start returns an
@@ -266,6 +278,23 @@
 //     In short: a reachable cached URL is only displaced by another reachable URL; an unreachable
 //     cached URL is always displaced by the newest candidate (which may or may not itself be
 //     reachable).
+//
+// # Authenticated bridge services
+//
+// Config.BridgeHeaders gives a network extra HTTP headers (e.g. an API key) for a bridge service that
+// sits behind an authenticating reverse proxy. GetURL returns them in NetworkURLs.BridgeHeaders, and
+// every consumer must set them on each request it sends to NetworkURLs.BridgeURL; the default health
+// checker does so on its probe. Rules:
+//
+//   - The headers of a network are only ever paired with the URL Config.BridgeURLs sets for that
+//     network (New rejects a network with headers and no BridgeURLs entry). A URL resolved on-chain
+//     never gets them: whoever controls the rollup's contracts could point it anywhere.
+//   - The values are secrets: aggkitcommon.HTTPHeaders masks them wherever it is printed or
+//     serialized, and this package only ever logs the header names.
+//   - Such a service usually does not answer 2xx on the default health path: set the network's
+//     Config.HealthCheckPaths entry to a path that does (the probe is authenticated, see above).
+//     An unhealthy probe does not stop GetURL from resolving the network (a BridgeURLs entry is
+//     never replaced either): only Config.RequireAllHealthyOnStart turns it into a failed Start.
 //
 // # Public interface
 //

@@ -13,15 +13,23 @@ type TrackingData struct {
 	// TrackingStatus is the string representation of the bridge's lifecycle status
 	TrackingStatus string `json:"tracking_status"`
 	// ClaimStatus is a simplified claim-readiness summary, one of "pending",
-	// "readyToClaim", "claimed" or "error" — see domain.TrackingData.ClaimStatus for exactly
-	// how it is derived from TrackingStatus and the current step. For most clients this is all
-	// that is needed to know whether the bridge can be claimed; TrackingStatus/AllSteps remain
-	// for anything that needs the full detail
-	ClaimStatus string `json:"claim_status"`
+	// "readyToClaim", "claimed", "claimed_finalized" or "error" — see
+	// domain.TrackingData.ClaimStatus for exactly how it is derived from TrackingStatus and the
+	// current step: "claimed" as soon as the destination bridge contract's isClaimed() reports
+	// the claim (StepClaimed current, even while its claim record is not indexed yet).
+	// "claimed_finalized" is the only final state: "claimed" can still go back to
+	// "readyToClaim" or "pending" if a reorg removes the claim, and TrackingStatus only reads
+	// "finished" once it is "claimed_finalized". For most clients this is all that is needed to
+	// know whether the bridge can be claimed; TrackingStatus/AllSteps remain for anything that
+	// needs the full detail
+	ClaimStatus string `json:"claim_status" enums:"pending,readyToClaim,claimed,claimed_finalized,error"`
 	// NetworkID is the network of the request (0 -> Mainnet)
 	NetworkID uint32 `json:"network_id"`
 	// TxHash is the transaction hash of the request
 	TxHash common.Hash `json:"tx_hash"`
+	// LogIndex is the log index of the BridgeEvent the request selected (?log_index, or the
+	// bridge's own block_pos in activity results); omitted for a tx-only request
+	LogIndex *uint32 `json:"log_index,omitempty"`
 	// BridgeStatus is nil until the tracker resolves the bridge; from then on it carries
 	// the full BridgeStatus. Marshaled explicitly as null while unresolved (no omitempty)
 	// so clients can poll on its presence without an extra field to check
@@ -45,11 +53,17 @@ type TrackingData struct {
 // trackingDataFrom builds the wire TrackingData from a supervised-registry snapshot
 func trackingDataFrom(t *domain.TrackingData) TrackingData {
 	id := t.ID()
+	var logIndex *uint32
+	if id.Log.Set {
+		index := id.Log.Index
+		logIndex = &index
+	}
 	return TrackingData{
 		TrackingStatus: t.TrackingStatus().String(),
 		ClaimStatus:    t.ClaimStatus().String(),
 		NetworkID:      id.NetworkID,
 		TxHash:         id.TxHash,
+		LogIndex:       logIndex,
 		BridgeStatus:   newBridgeStatus(t.Info()),
 		StepIndex:      t.StepIndex(),
 		AllSteps:       newBridgeStepPaths(t.AllSteps()),

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/0xPolygon/cdk-contracts-tooling/contracts/aggchain-multisig/agglayerbridgel2"
 	"github.com/agglayer/aggkit/bridgetracker"
@@ -13,9 +14,10 @@ import (
 )
 
 // claimChecker is the minimal bridge contract surface needed to check a bridge's on-chain claim
-// state; *agglayerbridgel2.Agglayerbridgel2 satisfies it. Shared by ActivitySource (the activity
-// endpoint) and ClaimChecker (the tracker engine's StepWaitingClaim) via contractClaimCheckers —
-// both resolve the exact same isClaimed() call, just off differently-shaped bridge inputs
+// state; *agglayerbridgel2.Agglayerbridgel2 satisfies it. Neither ActivitySource (the activity
+// endpoint) nor ClaimChecker (the tracker engine) calls it directly: both go through the
+// bridgetracker.ClaimStateCache they share (see NewClaimStateCache), whose on-chain call is
+// contractClaimCheckers.isClaimed
 type claimChecker interface {
 	IsClaimed(opts *bind.CallOpts, leafIndex uint32, sourceBridgeNetwork uint32) (bool, error)
 }
@@ -86,23 +88,48 @@ func (c *contractClaimCheckers) claimCheckerFor(ctx context.Context, networkID u
 	return contract, nil
 }
 
-// ClaimChecker implements bridgetracker.ClaimChecker over StepWaitingClaim: whether a bridge has
-// been claimed on its destination network, per isClaimed() on the destination bridge contract —
-// the same on-chain check ActivitySource uses for the activity endpoint, applied here to a
-// resolved bridgetracker.BridgeInfo instead of a domain.ScannedBridge
+// NewClaimStateCache returns the bridgetracker.ClaimStateCache shared by the tracker
+// (ClaimChecker) and the activity endpoint (ActivitySource): its on-chain call is isClaimed() on
+// the destination bridge contract, resolved through finder/ethClients. ttl <= 0 falls back to
+// bridgetracker.DefaultClaimStateTTL
+func NewClaimStateCache(
+	finder NetworkLister, ethClients EthClientResolver, ttl time.Duration,
+) *bridgetracker.ClaimStateCache {
+	return newClaimStateCacheOver(newContractClaimCheckers(finder, ethClients), ttl)
+}
+
+// newClaimStateCacheOver returns a ClaimStateCache whose on-chain call goes through checkers
+func newClaimStateCacheOver(checkers *contractClaimCheckers, ttl time.Duration) *bridgetracker.ClaimStateCache {
+	return bridgetracker.NewClaimStateCache(ttl,
+		func(ctx context.Context, key bridgetracker.ClaimStateKey) (bool, error) {
+			return checkers.isClaimed(ctx, key.DestinationNetwork, key.DepositCount, key.SourceNetwork)
+		})
+}
+
+// ClaimChecker implements bridgetracker.ClaimChecker for the tracker engine (StepWaitingClaim,
+// the claimed-bridge check of ResolveSteps, ReverifySteps): whether a bridge has been claimed on
+// its destination network, per isClaimed() on the destination bridge contract, read through the
+// shared bridgetracker.ClaimStateCache (a value checked less than its TTL ago is reused)
 type ClaimChecker struct {
-	*contractClaimCheckers
+	states *bridgetracker.ClaimStateCache
 }
 
-// NewClaimChecker returns a ClaimChecker resolving bridge contract addresses/clients through
-// finder/ethClients
-func NewClaimChecker(finder NetworkLister, ethClients EthClientResolver) *ClaimChecker {
-	return &ClaimChecker{contractClaimCheckers: newContractClaimCheckers(finder, ethClients)}
+// NewClaimChecker returns a ClaimChecker reading through states (see NewClaimStateCache)
+func NewClaimChecker(states *bridgetracker.ClaimStateCache) *ClaimChecker {
+	return &ClaimChecker{states: states}
 }
 
-// IsClaimed implements bridgetracker.ClaimChecker: it calls isClaimed() on bridge's destination
-// bridge contract. The on-chain sourceBridgeNetwork argument is bridge.NetworkID — the network
-// the bridge-creating tx was actually sent to
+// IsClaimed implements bridgetracker.ClaimChecker through bridgetracker.ClaimStateCache.IsClaimed.
+// The on-chain sourceBridgeNetwork argument is bridge.NetworkID — the network the bridge-creating
+// tx was actually sent to
 func (c *ClaimChecker) IsClaimed(ctx context.Context, bridge *bridgetracker.BridgeInfo) (bool, error) {
-	return c.isClaimed(ctx, bridge.DestinationNetwork, bridge.DepositCount, bridge.NetworkID)
+	return c.states.IsClaimed(ctx, ClaimStateKeyOf(bridge.DestinationNetwork, bridge.NetworkID, bridge.DepositCount))
+}
+
+// ClaimStateKeyOf builds the bridgetracker.ClaimStateKey of the bridge with depositCount in
+// sourceNetwork's exit tree, claimed on destinationNetwork
+func ClaimStateKeyOf(destinationNetwork, sourceNetwork, depositCount uint32) bridgetracker.ClaimStateKey {
+	return bridgetracker.ClaimStateKey{
+		DestinationNetwork: destinationNetwork, SourceNetwork: sourceNetwork, DepositCount: depositCount,
+	}
 }

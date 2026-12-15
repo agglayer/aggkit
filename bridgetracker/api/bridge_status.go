@@ -16,6 +16,12 @@ type BridgeStatus struct {
 	LogIndex uint32 `json:"log_index"`
 	// BlockTimestamp is the timestamp of the block, on the origin network, where the BridgeEvent was emitted
 	BlockTimestamp uint64 `json:"block_timestamp"`
+	// BlockFinalized is whether BlockNumber is final on the origin network, i.e. it can no
+	// longer be removed by a reorg. Always serialized (no omitempty): false means "not final yet
+	// (or not known)" — the client keeps polling until it turns true. The tracker sets it once it
+	// proves the bridge tx final in BlockNumber (finality resolver), or once the claim is final,
+	// which implies it; it never goes back to false
+	BlockFinalized bool `json:"block_finalized"`
 	// Event holds the facts unpacked directly from the on-chain BridgeEvent log
 	Event BridgeEventData `json:"event"`
 }
@@ -53,6 +59,7 @@ func newBridgeStatus(info *domain.BridgeInfo) *BridgeStatus {
 		BlockNumber:    info.BlockNumber,
 		LogIndex:       info.LogIndex,
 		BlockTimestamp: info.BlockTimestamp,
+		BlockFinalized: info.BlockFinalized,
 		Event: BridgeEventData{
 			LeafType:           info.LeafType.String(),
 			OriginNetwork:      info.OriginNetwork,

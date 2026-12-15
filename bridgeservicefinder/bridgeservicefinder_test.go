@@ -62,7 +62,7 @@ func TestStart_RequireAllHealthyOnStart_MockedBranching(t *testing.T) {
 		hc := mocks.NewHealthChecker(t)
 
 		rm.EXPECT().RollupCount(mock.Anything).Return(uint32(0), nil)
-		hc.EXPECT().IsHealthy(mock.Anything, "https://dead.example.com").Return(false)
+		hc.EXPECT().IsHealthy(mock.Anything, mock.Anything, "https://dead.example.com").Return(false)
 
 		lf := mocks.NewLogFilterer(t)
 		lf.EXPECT().CustomHeaderByNumber(mock.Anything, mock.Anything).
@@ -93,7 +93,7 @@ func TestStart_RequireAllHealthyOnStart_MockedBranching(t *testing.T) {
 		hc := mocks.NewHealthChecker(t)
 
 		rm.EXPECT().RollupCount(mock.Anything).Return(uint32(0), nil)
-		hc.EXPECT().IsHealthy(mock.Anything, "https://dead.example.com").Return(false)
+		hc.EXPECT().IsHealthy(mock.Anything, mock.Anything, "https://dead.example.com").Return(false)
 
 		f, err := New(Config{
 			BridgeURLs:               map[uint32]string{1: "https://dead.example.com"},
@@ -115,7 +115,7 @@ func TestStart_RequireAllHealthyOnStart_MockedBranching(t *testing.T) {
 		hc := mocks.NewHealthChecker(t)
 
 		rm.EXPECT().RollupCount(mock.Anything).Return(uint32(0), nil)
-		hc.EXPECT().IsHealthy(mock.Anything, "https://alive.example.com").Return(true)
+		hc.EXPECT().IsHealthy(mock.Anything, mock.Anything, "https://alive.example.com").Return(true)
 
 		lf := mocks.NewLogFilterer(t)
 		lf.EXPECT().CustomHeaderByNumber(mock.Anything, mock.Anything).
@@ -213,7 +213,7 @@ func TestBuildInitialCache_NoSourceSkipsNetworkButContinues(t *testing.T) {
 	resolvedReader.EXPECT().AggchainMetadata(mock.Anything, MetadataBridgeServiceURLKey).
 		Return("https://metadata.example.com:5577", nil)
 
-	hc.EXPECT().IsHealthy(mock.Anything, "https://metadata.example.com:5577").Return(true)
+	hc.EXPECT().IsHealthy(mock.Anything, mock.Anything, "https://metadata.example.com:5577").Return(true)
 
 	lf := mocks.NewLogFilterer(t)
 	lf.EXPECT().CustomHeaderByNumber(mock.Anything, mock.Anything).

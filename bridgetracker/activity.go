@@ -7,27 +7,34 @@ import (
 	"time"
 
 	"github.com/agglayer/aggkit/bridgetracker/domain"
+	"github.com/agglayer/aggkit/bridgetracker/finality"
 	"github.com/agglayer/aggkit/bridgetracker/types"
 	aggkitcommon "github.com/agglayer/aggkit/common"
-	"github.com/ethereum/go-ethereum/common"
 )
 
 // compile-time check: ActivityCache fulfils ActivityRegistry
 var _ ActivityRegistry = (*ActivityCache)(nil)
 
-// DefaultMaxActivityAddresses bounds how many distinct from_addresses ActivityCache accepts
-// before refusing new ones (see ActivityCache.register), mirroring DefaultMaxTrackedBridges'
+// compile-time check: ActivityCache serves the per-owner revision
+var _ domain.ActivityRevisionReader = (*ActivityCache)(nil)
+
+// DefaultMaxActivityAddresses bounds how many distinct owners (see domain.ActivityOwner: lookup
+// kind + address, so one address looked up through both activity endpoints counts twice)
+// ActivityCache accepts before refusing new ones (see ActivityCache.register), mirroring DefaultMaxTrackedBridges'
 // DoS-protection reasoning for the tracker's own registry
 const DefaultMaxActivityAddresses = 100_000
 
-// activityAddrCache is the per-from_address state ActivityCache keeps: every bridge found for
-// it so far, when it was last accessed, whether tracking enrichment has been requested for it,
+// activityAddrCache is the per-owner state ActivityCache keeps (see domain.ActivityOwner — the
+// same address under the two lookup kinds has two of these, sharing nothing): every bridge found
+// for it so far, when it was last accessed, whether tracking enrichment has been requested for it,
 // the warnings from its last background refresh, and whoever is currently blocked in
 // RegisterAndAwait waiting for that refresh to complete.
 type activityAddrCache struct {
-	entries map[string]*domain.ActivityEntry // key: string(bridge.GlobalIndex)
-	// lastAccess is when this address was last requested (RegisterAndAwait/GetActivity);
-	// addresses idle past idleTimeout are forgotten (see ActivityCache.PruneIdle, the same
+	// entries is keyed by domain.BridgeKey (emitting network + deposit count), never by the
+	// bridge's GlobalIndex, which two different bridges can share (see domain.BridgeKey)
+	entries map[domain.BridgeKey]*domain.ActivityEntry
+	// lastAccess is when this owner was last requested (RegisterAndAwait/GetActivity);
+	// owners idle past idleTimeout are forgotten (see ActivityCache.PruneIdle, the same
 	// lastAccess/PruneIdle idea memoryRegistry uses for tracking, see registry.go's bridgeEntry)
 	lastAccess time.Time
 	// wantsTracking is set once any caller has asked for includeTracking; from then on every
@@ -38,24 +45,32 @@ type activityAddrCache struct {
 	// overwritten every call rather than accumulated, so a recovered network's warning clears
 	// promptly
 	warnings []domain.ActivityWarning
-	// waiters holds one channel per RegisterAndAwait call currently blocked on this address's
+	// revision accumulates the hash of every entry in entries (see domain.ActivityRevision,
+	// domain.HashActivityEntry, domain.ActivityRevisionReader): every write to entries goes
+	// through storeEntry/removeEntry, which keep it in step (Remove(old hash).Add(new hash)). Its
+	// zero value is the empty activity
+	revision domain.ActivityRevision
+	// waiters holds one channel per RegisterAndAwait call currently blocked on this owner's
 	// next refresh; closed and cleared by RefreshAddress once it completes
 	waiters map[chan struct{}]struct{}
-	// refreshed is set once RefreshAddress has completed at least once for this address
+	// refreshed is set once RefreshAddress has completed at least once for this owner
 	// (successful or not) — RegisterAndAwait's ready return value, so a caller with nothing
-	// meaningful to show yet can be told apart from one whose address genuinely has no activity
+	// meaningful to show yet can be told apart from one whose owner genuinely has no activity
 	refreshed bool
 }
 
-// ActivityCache implements domain.ActivityRegistry: for a given from_address it scans every
-// configured bridge service (via ActivityBridgeScanner) for bridges it has not already cached,
-// and keeps a running per-address cache of the resulting bridges, so:
-//   - a bridge already known is never re-scanned from the bridge service again (see
-//     ActivityBridgeScanner.BridgesFrom's known parameter);
-//   - once a bridge is confirmed claimed, isClaimed() is never asked again for it, even if its
-//     claim record has not been fetched yet;
-//   - once a bridge's claim record has been fetched, it is never asked for again;
-//   - an address nobody has asked about in idleTimeout is forgotten entirely, freeing everything
+// ActivityCache implements domain.ActivityRegistry: for a given owner (a from_address or a
+// txn_sender lookup, see domain.ActivityOwner) it scans every configured bridge service (via
+// ActivityBridgeScanner) and keeps a running per-owner cache of
+// the resulting bridges, so:
+//   - a bridge already known and final is never re-read from the bridge service again, while
+//     the non-final ones are re-read on every refresh and corrected or removed when a reorg
+//     moved or dropped them (see ActivityBridgeScanner.BridgesFrom's known parameter,
+//     PlanActivityRefresh);
+//   - isClaimed() and the claim record are re-checked on every refresh until the entry is
+//     settled — claimed, claim record fetched, bridge and claim blocks final (see
+//     ActivityEntrySettled) — and never again after that;
+//   - an owner nobody has asked about in idleTimeout is forgotten entirely, freeing everything
 //     cached for it (see PruneIdle, mirroring SupervisedStore.PruneIdle, driven by
 //     ActivityEngine's poll tick instead of a sweep-on-every-request).
 //
@@ -65,65 +80,64 @@ type activityAddrCache struct {
 //
 // Safe for concurrent use.
 type ActivityCache struct {
-	scanner    ActivityBridgeScanner
-	claims     ActivityClaimChecker
-	supervised SupervisedStore
-	logger     aggkitcommon.Logger
+	scanner   ActivityBridgeScanner
+	refresher *ActivityEntryRefresher
+	logger    aggkitcommon.Logger
 
 	// now is the clock lastAccess is stamped with and the idle sweep compares against,
 	// injectable for tests (mirrors memoryRegistry.now, registry.go)
 	now func() time.Time
 
-	mu     sync.Mutex
-	byAddr map[common.Address]*activityAddrCache
-	// trigger carries the addresses of freshly registered entries out to ActivityEngine (see
+	mu      sync.Mutex
+	byOwner map[domain.ActivityOwner]*activityAddrCache
+	// trigger carries the owners of freshly registered entries out to ActivityEngine (see
 	// Triggers), which refreshes them immediately instead of waiting for its next poll tick
-	trigger chan common.Address
+	trigger chan domain.ActivityOwner
 }
 
 // NewActivityCache returns an ActivityCache resolving bridges through scanner, claim state
-// through claims, and (when asked) tracker registration through supervised. Idle eviction is
-// entirely driven by whoever wires an ActivityEngine over the returned cache (see
-// ActivityEngineConfig.IdleTimeout, PruneIdle) — this constructor has no idleTimeout of its own
-// to fall back to
+// through claims, (when asked) tracker registration through supervised, and whether a bridge or
+// claim served by a bridge service is final through resolver (nil: nothing is ever final, so no
+// entry ever settles). Idle eviction is entirely driven by whoever wires an ActivityEngine over
+// the returned cache (see ActivityEngineConfig.IdleTimeout, PruneIdle) — this constructor has no
+// idleTimeout of its own to fall back to
 func NewActivityCache(
 	scanner ActivityBridgeScanner, claims ActivityClaimChecker, supervised SupervisedStore,
-	logger aggkitcommon.Logger,
+	resolver finality.Resolver, logger aggkitcommon.Logger,
 ) *ActivityCache {
 	return &ActivityCache{
-		scanner:    scanner,
-		claims:     claims,
-		supervised: supervised,
-		logger:     logger,
-		now:        time.Now,
-		byAddr:     make(map[common.Address]*activityAddrCache),
-		trigger:    make(chan common.Address, triggerBufferSize),
+		scanner:   scanner,
+		refresher: NewActivityEntryRefresher(claims, supervised, resolver, logger),
+		logger:    logger,
+		now:       time.Now,
+		byOwner:   make(map[domain.ActivityOwner]*activityAddrCache),
+		trigger:   make(chan domain.ActivityOwner, triggerBufferSize),
 	}
 }
 
-// RegisterAndAwait implements domain.ActivitySupervisedStore. On an already-registered address
+// RegisterAndAwait implements domain.ActivitySupervisedStore. On an already-registered owner
 // it behaves like a plain touch: no trigger, no wait, ready reports its current refreshed
-// state. On a newly registered address it wakes ActivityEngine (see signalTrigger/Triggers) and
+// state. On a newly registered owner it wakes ActivityEngine (see signalTrigger/Triggers) and
 // waits up to timeout for that first refresh to complete, reporting whether it actually did
 // (ready) or timeout elapsed first with nothing to show yet. includeTracking, when true, sets
 // the sticky wantsTracking flag immediately — not just on a later GetActivity call — so even the
 // very first triggered refresh (the one a caller with timeout > 0 blocks on) already enriches
 // tracking, instead of the flag only taking effect on the refresh after that
 func (a *ActivityCache) RegisterAndAwait(
-	fromAddress common.Address, includeTracking bool, timeout time.Duration,
+	owner domain.ActivityOwner, includeTracking bool, timeout time.Duration,
 ) (bool, error) {
 	a.mu.Lock()
-	cache, existed := a.byAddr[fromAddress]
+	cache, existed := a.byOwner[owner]
 	if !existed {
-		if len(a.byAddr) >= DefaultMaxActivityAddresses {
+		if len(a.byOwner) >= DefaultMaxActivityAddresses {
 			a.mu.Unlock()
 			return false, domain.ErrActivityRegistryFull
 		}
 		cache = &activityAddrCache{
-			entries: make(map[string]*domain.ActivityEntry),
+			entries: make(map[domain.BridgeKey]*domain.ActivityEntry),
 			waiters: make(map[chan struct{}]struct{}),
 		}
-		a.byAddr[fromAddress] = cache
+		a.byOwner[owner] = cache
 	}
 	cache.lastAccess = a.now()
 	if includeTracking {
@@ -134,7 +148,7 @@ func (a *ActivityCache) RegisterAndAwait(
 		ready := cache.refreshed
 		a.mu.Unlock()
 		if !existed {
-			a.signalTrigger(fromAddress)
+			a.signalTrigger(owner)
 		}
 		return ready, nil
 	}
@@ -143,7 +157,7 @@ func (a *ActivityCache) RegisterAndAwait(
 	cache.waiters[ch] = struct{}{}
 	a.mu.Unlock()
 
-	a.signalTrigger(fromAddress)
+	a.signalTrigger(owner)
 
 	defer func() {
 		a.mu.Lock()
@@ -165,19 +179,19 @@ func (a *ActivityCache) RegisterAndAwait(
 }
 
 // GetActiveAddresses implements domain.ActivitySupervisedStore: every currently supervised
-// from_address, for ActivityEngine's poll tick to iterate
-func (a *ActivityCache) GetActiveAddresses() ([]common.Address, error) {
+// owner, of both lookup kinds, for ActivityEngine's poll tick to iterate
+func (a *ActivityCache) GetActiveAddresses() ([]domain.ActivityOwner, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	addrs := make([]common.Address, 0, len(a.byAddr))
-	for addr := range a.byAddr {
-		addrs = append(addrs, addr)
+	owners := make([]domain.ActivityOwner, 0, len(a.byOwner))
+	for owner := range a.byOwner {
+		owners = append(owners, owner)
 	}
-	return addrs, nil
+	return owners, nil
 }
 
-// PruneIdle implements domain.ActivitySupervisedStore: it forgets every address with no
+// PruneIdle implements domain.ActivitySupervisedStore: it forgets every owner with no
 // in-flight RegisterAndAwait call that was last accessed before olderThan, returning how many
 // were forgotten. Mirrors memoryRegistry.PruneIdle
 func (a *ActivityCache) PruneIdle(olderThan time.Time) (int, error) {
@@ -185,81 +199,77 @@ func (a *ActivityCache) PruneIdle(olderThan time.Time) (int, error) {
 	defer a.mu.Unlock()
 
 	pruned := 0
-	for addr, cache := range a.byAddr {
+	for owner, cache := range a.byOwner {
 		if len(cache.waiters) == 0 && cache.lastAccess.Before(olderThan) {
-			delete(a.byAddr, addr)
+			delete(a.byOwner, owner)
 			pruned++
 		}
 	}
 	return pruned, nil
 }
 
-// signalTrigger notifies ActivityEngine that fromAddress was just registered. It never blocks:
-// a full buffer just means this address waits for the next regular poll tick like before
-func (a *ActivityCache) signalTrigger(fromAddress common.Address) {
+// signalTrigger notifies ActivityEngine that owner was just registered. It never blocks:
+// a full buffer just means this owner waits for the next regular poll tick like before
+func (a *ActivityCache) signalTrigger(owner domain.ActivityOwner) {
 	select {
-	case a.trigger <- fromAddress:
+	case a.trigger <- owner:
 	default:
 	}
 }
 
 // Triggers implements domain.ActivityTriggerable
-func (a *ActivityCache) Triggers() <-chan common.Address {
+func (a *ActivityCache) Triggers() <-chan domain.ActivityOwner {
 	return a.trigger
 }
 
-// RefreshAddress implements domain.ActivitySupervisedStore: it rechecks every bridge already
-// cached for fromAddress that is not yet settled (see settled), scans for bridges not seen
-// before (see ActivityBridgeScanner.BridgesFrom), forgets whatever the scan reports as
-// invalidated, records the scan's warnings, and finally wakes every RegisterAndAwait call
-// currently blocked on fromAddress. This is what used to run inline inside GetActivity; it is
-// now only ever called by ActivityEngine. A missing cache (address not currently registered) is
-// a silent no-op — the regular tick already only iterates GetActiveAddresses
-func (a *ActivityCache) RefreshAddress(ctx context.Context, fromAddress common.Address) error {
+// RefreshAddress implements domain.ActivitySupervisedStore: it scans owner's bridges
+// (see ActivityBridgeScanner.BridgesFrom: new bridges plus a fresh read of every non-final one),
+// merges the result into the cache (see PlanActivityRefresh: corrections overwrite, invalidated
+// non-final entries are forgotten, every entry not settled yet is rechecked through
+// ActivityEntryRefresher), keeps the owner's revision in step with every change, records the
+// scan's warnings, and finally wakes every RegisterAndAwait call currently blocked on
+// owner. A failed scan still rechecks the cached entries (keeping them all) before the
+// error is returned. Only ever called by ActivityEngine. A missing cache (owner not currently
+// registered) is a silent no-op — the regular tick already only iterates GetActiveAddresses
+func (a *ActivityCache) RefreshAddress(ctx context.Context, owner domain.ActivityOwner) error {
 	a.mu.Lock()
-	cache, ok := a.byAddr[fromAddress]
+	cache, ok := a.byOwner[owner]
 	if !ok {
 		a.mu.Unlock()
 		return nil
 	}
 	includeTracking := cache.wantsTracking
-	known := make(map[string]domain.KnownBridge, len(cache.entries))
-	cached := make([]*domain.ActivityEntry, 0, len(cache.entries))
+	known := make(map[domain.BridgeKey]domain.KnownBridge, len(cache.entries))
+	cached := make(map[domain.BridgeKey]*domain.ActivityEntry, len(cache.entries))
 	for key, entry := range cache.entries {
-		known[key] = domain.KnownBridge{
-			TxHash: entry.Bridge.TxHash, BlockNum: entry.Bridge.BlockNum,
-			Source: entry.Source, NetworkID: entry.BridgeNetworkID,
-		}
-		cached = append(cached, entry)
+		known[key] = KnownBridgeOf(entry)
+		cached[key] = entry
 	}
 	a.mu.Unlock()
 
-	for _, entry := range cached {
-		// Source is carried forward from the cached entry, not rediscovered — this is a claim/
-		// tracking recheck of data already cached, not a new scan result, so it must not reset an
-		// entry's Source back to its zero value
-		scanned := &domain.ScannedBridge{Bridge: entry.Bridge, NetworkID: entry.BridgeNetworkID, Source: entry.Source}
-		a.upsert(ctx, cache, scanned, includeTracking)
+	found, invalidated, warnings, scanErr := a.scanner.BridgesFrom(ctx, owner, known)
+	if scanErr != nil {
+		// nothing the failed scan returned can be trusted: keep every entry, just recheck them
+		found, invalidated = nil, nil
 	}
+	plan := PlanActivityRefresh(cached, found, invalidated)
 
-	newItems, invalidated, warnings, err := a.scanner.BridgesFrom(ctx, fromAddress, known)
-	if err != nil {
-		a.finishRefresh(cache)
-		return fmt.Errorf("scanning bridges from %s: %w", fromAddress, err)
+	a.mu.Lock()
+	for _, key := range plan.Removed {
+		cache.removeEntry(key)
 	}
-	if len(invalidated) > 0 {
-		// forget these before upserting newItems (not after): a GlobalIndex the scanner reports
-		// as both found and invalidated in the very same call (it should never, but this way a
-		// bug in that regard fails toward losing a stale entry rather than a fresh one) must end
-		// up cached, not forgotten
+	a.mu.Unlock()
+
+	for _, work := range plan.Items {
+		entry := a.refresher.Refresh(ctx, work.Item, work.Existing, includeTracking, a.now())
 		a.mu.Lock()
-		for _, key := range invalidated {
-			delete(cache.entries, key)
-		}
+		cache.storeEntry(work.Item.Key(), entry)
 		a.mu.Unlock()
 	}
-	for _, item := range newItems {
-		a.upsert(ctx, cache, item, includeTracking)
+
+	if scanErr != nil {
+		a.finishRefresh(cache)
+		return fmt.Errorf("scanning bridges of %s: %w", owner, scanErr)
 	}
 
 	a.mu.Lock()
@@ -270,11 +280,32 @@ func (a *ActivityCache) RefreshAddress(ctx context.Context, fromAddress common.A
 	return nil
 }
 
+// storeEntry stores entry under key, keeping revision in step: the hash of the entry it replaces
+// (if any) is removed and entry's is added. Callers must hold ActivityCache.mu
+func (c *activityAddrCache) storeEntry(key domain.BridgeKey, entry *domain.ActivityEntry) {
+	if old, ok := c.entries[key]; ok {
+		c.revision = c.revision.Remove(domain.HashActivityEntry(old))
+	}
+	c.revision = c.revision.Add(domain.HashActivityEntry(entry))
+	c.entries[key] = entry
+}
+
+// removeEntry forgets the entry under key, if any, taking its hash out of revision. Callers must
+// hold ActivityCache.mu
+func (c *activityAddrCache) removeEntry(key domain.BridgeKey) {
+	old, ok := c.entries[key]
+	if !ok {
+		return
+	}
+	c.revision = c.revision.Remove(domain.HashActivityEntry(old))
+	delete(c.entries, key)
+}
+
 // finishRefresh marks cache as having completed at least one refresh (see activityAddrCache.
 // refreshed, RegisterAndAwait's ready return value) and wakes every RegisterAndAwait call
 // currently blocked on it, clearing the waiter set; safe to call even when nobody is waiting.
 // cache is whatever *activityAddrCache RefreshAddress captured at the start of its run — a
-// flush_cache + re-register racing with a slow refresh replaces a.byAddr's entry with a brand
+// flush_cache + re-register racing with a slow refresh replaces a.byOwner's entry with a brand
 // new struct, detaching this one, but that is harmless: cache.refreshed/cache.waiters live on
 // the struct itself, not the map slot, so this still only ever affects the registration it
 // actually belongs to; the new registration's own waiters were added to the new struct, and get
@@ -290,81 +321,83 @@ func (a *ActivityCache) finishRefresh(cache *activityAddrCache) {
 	cache.waiters = make(map[chan struct{}]struct{})
 }
 
-// GetActivity implements domain.ActivityQuerier: a cache-only read of whatever the last
-// background refresh (see RefreshAddress) computed for fromAddress, filtered per filter.
-// includeTracking additionally marks fromAddress as wanting tracking enrichment for future
-// refreshes (see activityAddrCache.wantsTracking) — it does not itself fetch anything. An
-// address with no cache yet (never registered, or registered but not refreshed even once)
-// returns an empty result, not an error
+// GetActivity implements domain.ActivityQuerier: a cache-only read of page of whatever the last
+// background refresh (see RefreshAddress) computed for owner, filtered per filter, plus the
+// total number of matching entries. The page is picked with a bounded selection
+// (domain.ActivityPageSelector) instead of copying and sorting every entry. includeTracking
+// additionally marks owner as wanting tracking enrichment for future refreshes (see
+// activityAddrCache.wantsTracking) — it does not itself fetch anything. An owner with no cache
+// yet (never registered, or registered but not refreshed even once) returns an empty result, not
+// an error; a cancelled ctx returns its error
 func (a *ActivityCache) GetActivity(
-	_ context.Context, fromAddress common.Address, includeTracking bool, filter types.ActivityFilter,
-) ([]*domain.ActivityEntry, []domain.ActivityWarning, error) {
+	ctx context.Context, owner domain.ActivityOwner, includeTracking bool, filter types.ActivityFilter,
+	page domain.ActivityPage,
+) ([]*domain.ActivityEntry, int, []domain.ActivityWarning, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, nil, err
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	cache, ok := a.byAddr[fromAddress]
+	cache, ok := a.byOwner[owner]
 	if !ok {
-		return nil, nil, nil
+		return []*domain.ActivityEntry{}, 0, nil, nil
 	}
 	cache.lastAccess = a.now()
 	if includeTracking {
 		cache.wantsTracking = true
 	}
 
-	out := make([]*domain.ActivityEntry, 0, len(cache.entries))
+	selector := domain.NewActivityPageSelector(page, len(cache.entries))
 	for _, entry := range cache.entries {
-		if matchesFilter(entry, filter) {
-			out = append(out, entry)
+		if MatchesActivityFilter(entry, filter) {
+			selector.Offer(entry)
 		}
 	}
-	return out, cache.warnings, nil
+	entries, total := selector.Page()
+	return entries, total, cache.warnings, nil
 }
 
-// FlushActivity implements domain.ActivityQuerier: it discards fromAddress's whole per-address
-// cache, if any — every cached bridge (settled or not) is forgotten, so the next background
-// refresh for fromAddress rescans and rechecks everything from scratch, exactly as if it had
-// never been requested before. Safe to call for an address with nothing cached (no-op)
-func (a *ActivityCache) FlushActivity(fromAddress common.Address) {
+// GetActivityRevision implements domain.ActivityRevisionReader: the owner's current revision
+// (activityAddrCache.revision), domain.EmptyActivityRevision for an owner with nothing cached.
+// It does not count as an access (unlike GetActivity, it does not touch lastAccess): the HTTP
+// command has already counted one through RegisterAndAwait, and may not call GetActivity at all
+// (a 304 Not Modified)
+func (a *ActivityCache) GetActivityRevision(_ context.Context, owner domain.ActivityOwner) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	delete(a.byAddr, fromAddress)
-}
-
-// upsert (re)computes item's entry via refresh and stores it, unless it is already cached and
-// settled — in which case it is left untouched. Safe to call with an item the caller cannot be
-// sure is genuinely new (e.g. a defensive re-check, or a pagination-boundary duplicate): settled
-// entries are never redundantly refreshed regardless of where item came from
-func (a *ActivityCache) upsert(
-	ctx context.Context, addrCache *activityAddrCache, item *domain.ScannedBridge, includeTracking bool,
-) {
-	key := string(item.Bridge.GlobalIndex)
-
-	a.mu.Lock()
-	existing := addrCache.entries[key]
-	a.mu.Unlock()
-
-	if existing != nil && settled(existing) {
-		return
+	cache, ok := a.byOwner[owner]
+	if !ok {
+		return domain.EmptyActivityRevision, nil
 	}
-
-	entry := a.refresh(ctx, item, existing, includeTracking)
-
-	a.mu.Lock()
-	addrCache.entries[key] = entry
-	a.mu.Unlock()
+	return cache.revision.String(), nil
 }
 
-// matchesFilter reports whether entry belongs in a GetActivity result under filter:
-// ActivityFilterAll always matches; the other filters match exactly one TrackerClaimStatus each
-// — see ActivityFilter's doc for what each one means. TrackerClaimStatus (rather than the
+// FlushActivity implements domain.ActivityQuerier: it discards owner's whole per-owner
+// cache, if any — every cached bridge (settled or not) is forgotten, so the next background
+// refresh for owner rescans and rechecks everything from scratch, exactly as if it had never been
+// requested before. The same address under the other lookup kind is not touched. Safe to call
+// for an owner with nothing cached (no-op)
+func (a *ActivityCache) FlushActivity(owner domain.ActivityOwner) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	delete(a.byOwner, owner)
+}
+
+// MatchesActivityFilter reports whether entry belongs in a GetActivity result under filter:
+// ActivityFilterAll always matches, ActivityFilterClaimed matches both "claimed" and
+// "claimed_finalized" (see types.TrackerClaimStatus.IsClaimed), and the other filters match
+// exactly one TrackerClaimStatus each — see ActivityFilter's doc for what each one means. Shared
+// by both activity stores (ActivityCache and the SQLite one). TrackerClaimStatus (rather than the
 // coarser ClaimStatus) is what distinguishes ActivityFilterPending from
 // ActivityFilterReadyToClaim; it mirrors ClaimStatus directly for the claimed/error cases (see
 // domain.ActivityEntry.TrackerClaimStatus)
-func matchesFilter(entry *domain.ActivityEntry, filter types.ActivityFilter) bool {
+func MatchesActivityFilter(entry *domain.ActivityEntry, filter types.ActivityFilter) bool {
 	switch filter {
 	case types.ActivityFilterClaimed:
-		return entry.TrackerClaimStatus == types.TrackerClaimStatusClaimed
+		return entry.TrackerClaimStatus.IsClaimed()
 	case types.ActivityFilterPending:
 		return entry.TrackerClaimStatus == types.TrackerClaimStatusPending
 	case types.ActivityFilterReadyToClaim:
@@ -376,119 +409,4 @@ func matchesFilter(entry *domain.ActivityEntry, filter types.ActivityFilter) boo
 	default:
 		return true
 	}
-}
-
-// settled reports whether entry is done being rechecked: claimed, with the claim record
-// already fetched. Anything else (unclaimed, the isClaimed() check itself having failed, or
-// claimed but the destination bridge service has not indexed the claim yet) is re-verified on
-// every background refresh
-func settled(entry *domain.ActivityEntry) bool {
-	return entry.ClaimStatus == types.ClaimStatusClaimed && entry.Claim != nil
-}
-
-// BlockTimeOrNow converts ts, a block's unix-second timestamp, to a UTC time.Time, or returns
-// now when ts is zero — the sentinel BridgeResponse.BlockTimestamp effectively uses for "not
-// resolved yet" (a real on-chain block at exactly the unix epoch does not happen in practice).
-// Exported so bridgetracker/db.sqliteActivityStore.refresh, a deliberate byte-for-byte mirror of
-// ActivityCache.refresh below (see its own doc), stamps ActivityEntry.CreatedAt the same way
-func BlockTimeOrNow(ts uint64, now time.Time) time.Time {
-	if ts == 0 {
-		return now
-	}
-	return time.Unix(int64(ts), 0).UTC()
-}
-
-// refresh (re)computes the claim/tracking state of a single bridge item, stamping
-// ActivityEntry.CreatedAt (carried forward from existing, or item.Bridge's own origin deposit
-// block timestamp — falling back to now only if the bridge service has not populated that yet,
-// see BlockTimeOrNow — the first time this bridge is seen) and UpdatedAt (always now — every
-// call to refresh counts as an update, whether or not anything about the entry actually changed;
-// deliberately not a deterministic fact like CreatedAt, since it reports the last time the
-// tracker checked the network, not the last time this bridge's own state actually changed — see
-// ActivityEntry.UpdatedAt's own doc, agglayer/aggkit#1840). existing is the previously cached
-// entry for this same bridge, or nil if it has never been seen before:
-//   - if existing is already confirmed claimed, isClaimed() is not asked again — that result
-//     never reverts — and refresh goes straight to the claim-record step;
-//   - otherwise the on-chain isClaimed() call runs as usual (unclaimed and error states must
-//     keep being re-verified, since only a confirmed claim is permanent).
-//
-// Once claimed, the destination bridge service's claim record is always fetched: unlike before
-// RefreshAddress ran independently of any particular request's filter, there is no longer a
-// per-call filter to skip it for — a background refresh must fetch it eventually regardless of
-// which filter happens to be requested next (see settled) — or, only if includeTracking, the
-// tracker's current snapshot is attached for the still-unclaimed tx. A failure at any step is
-// logged and left for the next call to retry; it never fails the whole RefreshAddress call,
-// since one bad network should not hide every other bridge found
-func (a *ActivityCache) refresh(
-	ctx context.Context, item *domain.ScannedBridge, existing *domain.ActivityEntry, includeTracking bool,
-) *domain.ActivityEntry {
-	entry := &domain.ActivityEntry{Bridge: item.Bridge, BridgeNetworkID: item.NetworkID, Source: item.Source}
-	if existing != nil {
-		entry.CreatedAt = existing.CreatedAt
-	} else {
-		entry.CreatedAt = BlockTimeOrNow(item.Bridge.BlockTimestamp, a.now())
-	}
-	entry.UpdatedAt = a.now()
-
-	if existing != nil && existing.ClaimStatus == types.ClaimStatusClaimed {
-		entry.ClaimStatus = types.ClaimStatusClaimed
-	} else {
-		claimed, err := a.claims.IsClaimed(ctx, item)
-		if err != nil {
-			a.logger.Warnf("activity: checking claim state of bridge tx=%s (network=%d, deposit=%d): %v",
-				item.Bridge.TxHash, item.NetworkID, item.Bridge.DepositCount, err)
-			entry.ClaimStatus = types.ClaimStatusError
-			entry.TrackerClaimStatus = types.TrackerClaimStatusError
-			entry.Errors = map[string]string{"claim": err.Error()}
-			return entry
-		}
-		if claimed {
-			entry.ClaimStatus = types.ClaimStatusClaimed
-		} else {
-			entry.ClaimStatus = types.ClaimStatusUnclaimed
-		}
-	}
-
-	if entry.ClaimStatus == types.ClaimStatusClaimed {
-		entry.TrackerClaimStatus = types.TrackerClaimStatusClaimed
-		claim, err := a.claims.ClaimInfo(ctx, item)
-		if err != nil {
-			a.logger.Warnf("activity: fetching claim record of bridge tx=%s: %v", item.Bridge.TxHash, err)
-		}
-		entry.Claim = claim
-		return entry
-	}
-
-	// Unclaimed: conservatively "pending" until proven otherwise, either by the tracker's own
-	// snapshot (includeTracking) or the direct readiness check below
-	entry.TrackerClaimStatus = types.TrackerClaimStatusPending
-
-	if includeTracking {
-		id := domain.TrackingID{NetworkID: item.NetworkID, TxHash: common.HexToHash(string(item.Bridge.TxHash))}
-		tracking, err := a.supervised.Get(id, true)
-		if err != nil {
-			a.logger.Warnf("activity: registering bridge tx=%s with the tracker: %v", item.Bridge.TxHash, err)
-		} else {
-			entry.Tracking = tracking
-			entry.TrackerClaimStatus = tracking.ClaimStatus()
-			return entry
-		}
-	}
-
-	// includeTracking was not requested, or registering with the tracker failed: fall back to
-	// asking the bridge-service endpoints directly whether the bridge is already ready to claim
-	// (see ActivityClaimChecker.IsReadyToClaim), without the cost of registering it with the
-	// tracker
-	ready, err := a.claims.IsReadyToClaim(ctx, item)
-	if err != nil {
-		a.logger.Warnf("activity: checking claim readiness of bridge tx=%s (network=%d, deposit=%d): %v",
-			item.Bridge.TxHash, item.NetworkID, item.Bridge.DepositCount, err)
-		if entry.Errors == nil {
-			entry.Errors = make(map[string]string)
-		}
-		entry.Errors["readiness"] = err.Error()
-	} else if ready {
-		entry.TrackerClaimStatus = types.TrackerClaimStatusReadyToClaim
-	}
-	return entry
 }

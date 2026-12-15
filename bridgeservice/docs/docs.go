@@ -24,7 +24,7 @@ const docTemplate = `{
     "paths": {
         "/": {
             "get": {
-                "description": "Returns the health status, version information and summary bridge sync status of\nthe bridge service. Always responds 200 -- see SyncStatus/Details for sync health.",
+                "description": "Returns the health status, version information, API revision and summary bridge sync\nstatus of the bridge service. Always responds 200 -- see SyncStatus/Details for sync\nhealth. api_revision is the bridge service wire contract version only, not the bridge\ntracker's.",
                 "produces": [
                     "application/json"
                 ],
@@ -106,7 +106,7 @@ const docTemplate = `{
         },
         "/bridge-fee-estimate": {
             "get": {
-                "description": "Returns the estimated cost of bridgeAsset out of the origin network, covering only\nwhat the user or sponsor pays: execution gas times the gas price of the origin\nnetwork (chains served by this endpoint do not charge senders an L1 data fee). It\nis coarser than the claim estimate: one estimate per bridging mechanism, with no\nper-token breakdown. The mechanism is native gas token via msg.value\n(token_address 0x0), lock of an origin-native ERC20, or burn of a wrapped token.\nThe estimate fails closed: with no estimator configured for the network, a required\nRPC call failing or no samples for the resolved mechanism it answers 503, never a\ndefault value. No server-side margin is added: callers buffer for gas-price\nmovement themselves. Message bridges (bridgeMessage) are not estimated.",
+                "description": "Returns the estimated cost of bridgeAsset out of the origin network, covering only\nwhat the user or sponsor pays: execution gas times the gas price of the origin\nnetwork. A chain served by this endpoint can still charge the sender an L1 data fee,\nwhich the estimate does not include: OP-stack destinations do. It\nis coarser than the claim estimate: one estimate per bridging mechanism, with no\nper-token breakdown. The mechanism is native gas token via msg.value\n(token_address 0x0), lock of an origin-native ERC20, or burn of a wrapped token.\nThe estimate fails closed: with no estimator configured for the network, a required\nRPC call failing or no samples for the resolved mechanism it answers 503, never a\ndefault value. No server-side margin is added: callers buffer for gas-price\nmovement themselves. Message bridges (bridgeMessage) are not estimated.",
                 "produces": [
                     "application/json"
                 ],
@@ -161,7 +161,7 @@ const docTemplate = `{
         },
         "/bridges": {
             "get": {
-                "description": "Returns a paginated list of bridge events for the specified network.",
+                "description": "Returns a paginated list of bridge events for the specified network.\nAll filters are optional and combined with AND. from_address is the direct caller of the bridge\ncontract and txn_sender the sender of the transaction (tx.from): they differ for bridges made through\nan intermediate contract (e.g. Vault Bridge deposits), where only txn_sender is the user.",
                 "produces": [
                     "application/json"
                 ],
@@ -201,8 +201,14 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
-                        "description": "Filter by from address",
+                        "description": "Filter by from address (direct caller of the bridge contract)",
                         "name": "from_address",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Filter by the sender of the bridge transaction (tx.from)",
+                        "name": "txn_sender",
                         "in": "query"
                     },
                     {
@@ -332,7 +338,7 @@ const docTemplate = `{
         },
         "/claim-fee-estimate": {
             "get": {
-                "description": "Returns the estimated cost of claimAsset on the destination network, covering only\nwhat the user or sponsor pays: execution gas times the gas price of the destination\nnetwork (chains served by this endpoint do not charge senders an L1 data fee). It\ngives separate first-claim (wrapper deployment) and repeat-claim estimates; exactly\none of them applies to the request (chosen by wrapper_exists) and the other is null\nwith its reason in unavailable. The estimate fails closed: with no estimator\nconfigured for the network, a required RPC call failing or no samples for the\napplicable bucket it answers 503, never a default value. No server-side margin is\nadded: callers buffer for gas-price movement themselves. Message claims\n(claimMessage) are not estimated. A request whose origin_network equals the\ndestination network while origin_token_address is 0x0 (the destination's own\nnative gas token, which no bridge deposit can deliver) answers 400.",
+                "description": "Returns the estimated cost of claimAsset on the destination network, covering only\nwhat the user or sponsor pays: execution gas times the gas price of the destination\nnetwork. A chain served by this endpoint can still charge the sender an L1 data fee,\nwhich the estimate does not include: OP-stack destinations do, and claim receipts on\nthe Bali testnet networks 82 and 85 carried an l1Fee of roughly 1.4k-2.6k wei. It\ngives separate first-claim (wrapper deployment) and repeat-claim estimates; exactly\none of them applies to the request (chosen by wrapper_exists) and the other is null\nwith its reason in unavailable. The estimate fails closed: with no estimator\nconfigured for the network, a required RPC call failing or no samples for the\napplicable bucket it answers 503, never a default value. No server-side margin is\nadded: callers buffer for gas-price movement themselves. Message claims\n(claimMessage) are not estimated. A request whose origin_network equals the\ndestination network while origin_token_address is 0x0 (the destination's own\nnative gas token, which no bridge deposit can deliver) answers 400.",
                 "produces": [
                     "application/json"
                 ],
@@ -620,7 +626,7 @@ const docTemplate = `{
         },
         "/health": {
             "get": {
-                "description": "Returns the health status, version information and summary bridge sync status of\nthe bridge service. Always responds 200 -- see SyncStatus/Details for sync health.",
+                "description": "Returns the health status, version information, API revision and summary bridge sync\nstatus of the bridge service. Always responds 200 -- see SyncStatus/Details for sync\nhealth. api_revision is the bridge service wire contract version only, not the bridge\ntracker's.",
                 "produces": [
                     "application/json"
                 ],
@@ -1506,6 +1512,11 @@ const docTemplate = `{
             "description": "Contains basic health‐check information for the bridge service",
             "type": "object",
             "properties": {
+                "api_revision": {
+                    "description": "APIRevision is the bridge service's wire API contract version (see\nbridgeservice.CurrentAPIRevision), bumped whenever a change could break an existing client, so a\nclient can tell which contract shape the responding instance speaks. It is independent of the\nbridge tracker's own api_revision. Purely informational, and always present, whatever the\nSyncStatus.",
+                    "type": "integer",
+                    "example": 2
+                },
                 "details": {
                     "description": "Details gives a compact per-component breakdown backing SyncStatus. It intentionally\ndoes not duplicate the full SyncStatus (deposit counts, block numbers) payload -- callers\nwanting that detail should use GET /bridge/v1/sync-status.",
                     "allOf": [
@@ -1541,6 +1552,11 @@ const docTemplate = `{
                     "description": "Amount of tokens being bridged",
                     "type": "string",
                     "example": "1000000000000000000"
+                },
+                "block_finalized": {
+                    "description": "BlockFinalized reports whether the block of this item is finalized (reorg-safe) on its network.\nIt is omitted when the syncer that served the item cannot determine it.",
+                    "type": "boolean",
+                    "example": true
                 },
                 "block_num": {
                     "description": "Block number where the bridge event was recorded",
@@ -1706,6 +1722,11 @@ const docTemplate = `{
                     "description": "Amount claimed",
                     "type": "string",
                     "example": "1000000000000000000"
+                },
+                "block_finalized": {
+                    "description": "BlockFinalized reports whether the block of this item is finalized (reorg-safe) on its network.\nIt is omitted when the syncer that served the item cannot determine it.",
+                    "type": "boolean",
+                    "example": true
                 },
                 "block_num": {
                     "description": "Block number where the claim was processed",
@@ -1936,6 +1957,11 @@ const docTemplate = `{
         "types.L1InfoTreeLeafResponse": {
             "type": "object",
             "properties": {
+                "block_finalized": {
+                    "description": "BlockFinalized reports whether the block(s) this leaf depends on are finalized (reorg-safe): the L1 block\nof the leaf and, for an L2 lookup, the L2 block where the GER was injected too. Only set by the\ninjected-l1-info-leaf endpoint; omitted when the syncer that served the leaf cannot determine it (e.g. L2\nchains synced by l2gersync in Legacy mode, where the injection block is only approximate).",
+                    "type": "boolean",
+                    "example": true
+                },
                 "block_num": {
                     "description": "Block number where the leaf was recorded",
                     "type": "integer",
@@ -2273,6 +2299,11 @@ const docTemplate = `{
             "description": "The deposit-count position of a local exit root in its network's local exit tree",
             "type": "object",
             "properties": {
+                "block_finalized": {
+                    "description": "BlockFinalized reports whether the block of this item is finalized (reorg-safe) on its network.\nIt is omitted when the syncer that served the item cannot determine it.",
+                    "type": "boolean",
+                    "example": true
+                },
                 "block_num": {
                     "description": "BlockNum is the block in which the leaf that produced this root was added",
                     "type": "integer",
@@ -2343,6 +2374,11 @@ const docTemplate = `{
             "description": "A single L1 settlement event for this network's local exit root",
             "type": "object",
             "properties": {
+                "block_finalized": {
+                    "description": "BlockFinalized reports whether the block of this item is finalized (reorg-safe) on its network.\nIt is omitted when the syncer that served the item cannot determine it.",
+                    "type": "boolean",
+                    "example": true
+                },
                 "block_hash": {
                     "description": "L1 block's hash, when available (nil if the block table has no recorded hash for it).",
                     "type": "string",

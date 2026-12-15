@@ -4,6 +4,9 @@ on:
     types: [created]
   pull_request_review_comment:
     types: [created]
+
+permissions: {}
+
 jobs:
   claude:
     if: contains(github.event.comment.body, '@claude')
@@ -17,10 +20,11 @@ jobs:
       statuses: write
       actions: write
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
-      - uses: anthropics/claude-code-action@cfc3eb22bfed5c26ef66e3223c982af27e4524de # v1.0.231
+      - uses: anthropics/claude-code-action@f3b070c88125d33dbae5653df5f143101d4ea9dc # v1.0.276
         with:
           anthropic_api_key: ${{ secrets.CLAUDE_API_KEY }}
           track_progress: true

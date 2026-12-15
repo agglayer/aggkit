@@ -41,7 +41,8 @@ func New(cfg *Config) *BridgeTracker {
 	// a caller can plug in a persisted implementation (see bridgetracker/db.NewSQLiteActivityStore)
 	activity := cfg.Activity
 	if activity == nil && cfg.ActivityScanner != nil && cfg.ActivityClaims != nil {
-		activity = NewActivityCache(cfg.ActivityScanner, cfg.ActivityClaims, supervised, cfg.Logger)
+		activity = NewActivityCache(
+			cfg.ActivityScanner, cfg.ActivityClaims, supervised, cfg.ActivityFinality, cfg.Logger)
 	}
 
 	// The actual value ActivityEngine will poll at once started (see NewActivityEngine's own
@@ -58,7 +59,7 @@ func New(cfg *Config) *BridgeTracker {
 		api: api.NewAPI(
 			cfg.Logger, cfg.ConfigSHA1, supervised, activity, cfg.BridgeAddressResolver,
 			cfg.RegisterResolveTimeout.Duration, cfg.ActivityRegisterResolveTimeout.Duration,
-			activityPollInterval, cfg.CORS, cfg.PendingNetworksLister),
+			activityPollInterval, cfg.CORS, cfg.PendingNetworksLister, cfg.DeveloperMode, claimStateInvalidator(cfg)),
 	}
 }
 
@@ -95,10 +96,9 @@ func (b *BridgeTracker) PublishError(id TrackingID, errStep *types.ErrorStep) {
 	}
 }
 
-// publishStatus upserts the bridge's resolved facts and expected path through the store's
-// fine-grained update methods: the steps first (UpdateTrackingStep, silent), then the tx
-// last (UpdateTrackingBridgeTx, which notifies) so subscribers see exactly one consistent,
-// fully-merged snapshot instead of one partial notification per step. It is a no-op
+// publishStatus upserts the bridge's resolved facts and expected path through one atomic
+// UpdateTracking call, so subscribers and concurrent readers see exactly one consistent,
+// fully-merged snapshot instead of one partial state per step. It is a no-op
 // (ErrTrackingNotFound) if the bridge is not in the supervised list
 func publishStatus(
 	store SupervisedStore, id TrackingID, info *BridgeInfo, allSteps []BridgeStepPath,
@@ -108,15 +108,9 @@ func publishStatus(
 		return err
 	}
 
-	for i, step := range allSteps {
-		if err := store.UpdateTrackingStep(id, uint(i), step); err != nil {
-			return err
-		}
-	}
-
 	tx := tracking.BridgeTx()
 	tx.Info = info
-	return store.UpdateTrackingBridgeTx(id, tx)
+	return store.UpdateTracking(id, tx, allSteps)
 }
 
 // publishError marks the bridge as terminally failed to resolve at all through the store. It
@@ -141,4 +135,13 @@ func Dependencies() []proxytypes.Component {
 		proxytypes.ComponentLog,
 		proxytypes.ComponentREST,
 	}
+}
+
+// claimStateInvalidator returns cfg.ClaimStates as the API's port, or a nil interface (never a
+// nil *ClaimStateCache wrapped in one) when it is not set
+func claimStateInvalidator(cfg *Config) api.ClaimStateInvalidator {
+	if cfg.ClaimStates == nil {
+		return nil
+	}
+	return cfg.ClaimStates
 }

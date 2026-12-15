@@ -44,6 +44,17 @@ type ConfigStandalone struct {
 	//   - "false": does not start automatically; requires manual start
 	//   - "auto": automatically decides based on which component is active
 	AutoStart types.TrueFalseAutoMode `jsonschema:"enum=true, enum=false, enum=auto" mapstructure:"AutoStart"`
+	// APIMaxBlockRange is the maximum number of blocks the claims endpoint accepts in a single request
+	// (zero means the default, 10000)
+	APIMaxBlockRange uint64 `mapstructure:"APIMaxBlockRange"`
+	// APIMaxClaims is the maximum number of claims the claims endpoint returns in a single response
+	// (zero means the default, 1000)
+	APIMaxClaims uint64 `mapstructure:"APIMaxClaims"`
+	// Downloader selects the block download backend: "legacy" or "multidownloader". The default
+	// configuration selects "multidownloader" for the L1 syncers and "legacy" for the L2 ones.
+	// The zero value behaves as "legacy". Only the L1 syncers can use the multidownloader; the L2
+	// restriction is enforced by the startup code, since this struct is shared by both.
+	Downloader types.Downloader `jsonschema:"enum=legacy, enum=multidownloader" mapstructure:"Downloader"`
 }
 
 func (c ConfigEmbedded) Validate() error {
@@ -59,6 +70,12 @@ func (c ConfigStandalone) Validate() error {
 	}
 	if err := c.AutoStart.Validate("AutoStart"); err != nil {
 		return err
+	}
+	// Validate Downloader (empty is allowed — means legacy). Whether the multidownloader is allowed
+	// depends on the section (L1 vs L2) and is enforced by the startup code, since this struct is
+	// shared by the L1 and L2 claim syncers.
+	if err := c.Downloader.Validate(); err != nil {
+		return fmt.Errorf("invalid Downloader value: %w", err)
 	}
 	return nil
 }

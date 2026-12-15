@@ -39,17 +39,28 @@ func NewRPCClientModeOp(ctx context.Context,
 	if err != nil {
 		opNodeURL, err = cfg.GetString(strings.ToLower(ExtraParamFieldName))
 		if err != nil {
-			return nil, fmt.Errorf("field %s not found in extra params (%+v). Err: %w", ExtraParamFieldName, cfg, err)
+			return nil, fmt.Errorf("field %s not found in extra params of RPC client %s. Err: %w",
+				ExtraParamFieldName, aggkitcommon.URLSchemeHost(cfg.URL), err)
 		}
 	}
 
-	log.Debugf("Creating OPNode RPC client with URL %s %s:%s", cfg.URL, ExtraParamFieldName, opNodeURL)
+	log.Debugf("Creating OPNode RPC client with URL %s %s:%s", aggkitcommon.URLSchemeHost(cfg.URL),
+		ExtraParamFieldName, aggkitcommon.URLSchemeHost(opNodeURL))
 	ethClient, err := DialWithRetry(ctx, logger, &cfg)
 	if err != nil {
 		return nil, fmt.Errorf("fails to create RPC client. Err: %w", err)
 	}
 	opNodeClient := opnode.NewOpNodeClient(opNodeURL)
 	return NewRPCOpNodeDecorator(ethClient, opNodeClient), nil
+}
+
+// SupportNonEthereumWithMaxGapsInBlocks forwards the setting of the decorated client (0 if it doesn't have it),
+// so wrapping the client doesn't hide it (see GapsInBlocksSupporter)
+func (d *RPCOpNodeDecorator) SupportNonEthereumWithMaxGapsInBlocks() uint64 {
+	if c, ok := d.EthClienter.(GapsInBlocksSupporter); ok {
+		return c.SupportNonEthereumWithMaxGapsInBlocks()
+	}
+	return 0
 }
 
 func NewRPCOpNodeDecorator(client aggkittypes.EthClienter, opNodeClient OpNodeClienter) *RPCOpNodeDecorator {

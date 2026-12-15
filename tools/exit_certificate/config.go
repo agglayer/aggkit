@@ -11,6 +11,7 @@ import (
 
 	"github.com/agglayer/aggkit/agglayer"
 	aggkitgrpc "github.com/agglayer/aggkit/grpc"
+	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive"
 	aggkittypes "github.com/agglayer/aggkit/types"
 	signertypes "github.com/agglayer/go_signer/signer/types"
 	"github.com/ethereum/go-ethereum/common"
@@ -68,6 +69,11 @@ type Options struct {
 	// IgnoreUnclaimed skips adding unclaimed L1→L2 deposits to the certificate in Step E.
 	// The step still detects and warns about any unclaimed deposits, but the certificate is left unchanged.
 	IgnoreUnclaimed bool `json:"ignoreUnclaimed"`
+	// PendingClaimMessages, when true, makes Step PENDING_CLAIMS also list the unclaimed L2→L1 message
+	// bridges (leaf_type=1, claimed with claimMessage) emitted before the certificate, along with the
+	// assets. Defaults to false: assets only, as in the first mainnet run. The --pending-claim-messages
+	// CLI flag overrides it.
+	PendingClaimMessages bool `json:"pendingClaimMessages"`
 	// ExtraERC20Contracts is an optional list of ERC-20 contract addresses whose token holders
 	// are decomposed in Step B3. Step A includes these contracts in its Transfer-log scan so even
 	// passive holders (no ETH/nonce/code) are discovered; Step B3 then queries each contract with
@@ -93,7 +99,8 @@ type Options struct {
 	// does not match the agglayer's settled LER. The resulting certificate chains from a
 	// PrevLocalExitRoot that does not cover every emitted bridge exit, so the agglayer will most
 	// likely reject it — enable only to inspect such a snapshot knowingly. It does not affect
-	// Step H's pending-certificate guard. Defaults to false.
+	// Step H's pending-certificate guard. Defaults to false. Rejected with DeltaMode: a delta chains on
+	// PreviousRun by construction, so ignoring a mismatch would only yield a certificate that cannot chain.
 	IgnoreLERMismatch bool `json:"ignoreLERMismatch"`
 	// VerifyNewLocalExitRootUsingShadowFork, when true (the default), makes Step G2 spin up the Anvil
 	// shadow-fork, replay every bridge exit against the real bridge contract, and verify the computed
@@ -122,6 +129,55 @@ type Options struct {
 	// the detected genesis ETH preload total. Empty means 0. Typical testnet value:
 	// 100000 ETH = "100000000000000000000000".
 	GenesisPrefundETHWei string `json:"genesisPrefundETHWei"`
+	// DeltaMode, when true, makes the tool build a certificate that only carries NEW bridge exits
+	// (options.deltaExitsFile) chained on top of the previous run (options.previousRun) instead of
+	// scanning the L2: the L2 scan steps are skipped and the tree of the previous run is continued.
+	// Defaults to false (full pipeline).
+	DeltaMode bool `json:"deltaMode"`
+	// PreviousRun is the output directory of the previous (settled) run the delta certificate is chained
+	// on. Required with DeltaMode. Relative paths resolve from the config file directory. It can also be
+	// the archive of that run (gs://<bucket>/<prefix>, uploaded by --step upload): the files a delta needs
+	// are then downloaded into ArchiveCacheDir and verified against the archive manifest.
+	PreviousRun string `json:"previousRun"`
+	// DryRun is set by the --dry-run CLI flag (never read from the config file): the steps make no remote
+	// write. Step UPLOAD plans the upload without creating any object nor touching the output dir, and Step
+	// SUBMIT fails with ErrDryRun instead of sending the certificate. Reads still happen.
+	DryRun bool `json:"-"`
+	// Permissive is set by the --permissive CLI flag (never read from the config file): the explicit opt-in
+	// to go ahead past a safety check that is knowingly skipped. For now it only affects the delta Step F:
+	// with UseAgglayerAdminToStepFCheck=false the agglayer balance check is skipped instead of failing. It
+	// never disables a check that is enabled.
+	Permissive bool `json:"-"`
+	// PreviousRunArchive / PreviousRunArchiveManifestSHA256 are set at run time when PreviousRun was an
+	// archive URI: the URI and the SHA-256 of its manifest (recorded in the delta manifest).
+	PreviousRunArchive               string `json:"-"`
+	PreviousRunArchiveManifestSHA256 string `json:"-"`
+	// ArchiveURI is the archive base --step upload uses, gs://<bucket>/<prefix> (e.g.
+	// gs://polygonlabs-zkevm-prod-let-archive/runs): the run goes to <ArchiveURI>/<networkID>/<height>,
+	// zero-padded, from the certificate it settled. Optional; only the upload step needs it.
+	ArchiveURI string `json:"archiveURI"`
+	// ArchiveCacheDir is the base directory archived runs are downloaded into (one subdirectory per
+	// bucket/prefix). Defaults to "archive-cache" next to OutputDir. Relative paths resolve from the
+	// config file directory.
+	ArchiveCacheDir string `json:"archiveCacheDir"`
+	// ArchiveMetaFiles are extra files that document the run (the config, notes, the inputs it was built
+	// from...) that --step upload archives with the run: it copies them, as they are, into
+	// <OutputDir>/metafiles/<basename> right before uploading, and they are stored zstd-compressed like every
+	// other file of the run. Basenames must be unique. Relative paths resolve from the config file directory.
+	// Never list files holding secrets.
+	ArchiveMetaFiles []string `json:"archiveMetaFiles"`
+	// DeltaExitsFile is the JSON file with the new bridge exits (see DeltaExitsFile). Required with
+	// DeltaMode. Relative paths resolve from the config file directory.
+	DeltaExitsFile string `json:"deltaExitsFile"`
+	// RecoveriesPath is the input of the delta-mode step `recoveries`: the recovery-verify.json of one case
+	// verified by the zkevm-proof-of-ownership-kit, as the file itself (any name) or as the directory that holds
+	// it (only <dir>/recovery-verify.json is read, no recursion). Optional; only the recoveries step needs it.
+	// Relative paths resolve from the config file directory.
+	RecoveriesPath string `json:"recoveriesPath"`
+	// AllowDeltaExitsWithoutLedger lets the delta-mode Step G2 run when no recoveries-applied.json (the ledger
+	// --step recoveries writes) is found next to DeltaExitsFile or in <OutputDir>/recoveries: the delta exits
+	// are then not cross-checked against a ledger. Only for a delta exits file written by hand. Default false.
+	AllowDeltaExitsWithoutLedger bool `json:"allowDeltaExitsWithoutLedger"`
 }
 
 // Cap modes for Options.CapMode (how Step F trims exits when capping a certificate).
@@ -240,7 +296,12 @@ func validateRawConfig(raw *rawConfig) error {
 	// exitAddress only receives the SC-locked funds (Step D), so with skipSCLockedValue enabled it is
 	// no longer required (nor meaningful): the presence and zero-address checks are skipped. The hex
 	// format check still runs on any non-empty value to catch typos early.
-	skipSCLocked := skipSCLockedValueEnabled(raw.Options)
+	// The delta mode builds no SC-locked exits either (it only carries the exits of the delta file).
+	deltaMode := deltaModeEnabled(raw.Options)
+	if err := validateDeltaOptions(raw.Options, deltaMode); err != nil {
+		return err
+	}
+	skipSCLocked := skipSCLockedValueEnabled(raw.Options) || deltaMode
 	if raw.ExitAddress == "" && !skipSCLocked {
 		return fmt.Errorf("missing required parameter: exitAddress " +
 			"(only optional with options.skipSCLockedValue=true)")
@@ -254,6 +315,16 @@ func validateRawConfig(raw *rawConfig) error {
 	if !skipSCLocked && common.HexToAddress(raw.ExitAddress) == (common.Address{}) {
 		return fmt.Errorf("invalid exitAddress: the zero address (0x00...00) is not allowed; " +
 			"set an address whose private key you control so the SC-locked funds can be recovered")
+	}
+	if raw.Options != nil && raw.Options.ArchiveURI != "" {
+		if _, err := runarchive.ParseURI(raw.Options.ArchiveURI); err != nil {
+			return fmt.Errorf("invalid options.archiveURI: %w", err)
+		}
+	}
+	if raw.Options != nil {
+		if err := validateArchiveMetaFiles(raw.Options.ArchiveMetaFiles); err != nil {
+			return err
+		}
 	}
 	// capMode, when set, must be one of the known modes.
 	if raw.Options != nil && raw.Options.CapMode != "" &&
@@ -281,6 +352,46 @@ func validateRawConfig(raw *rawConfig) error {
 		(raw.Options == nil || raw.Options.AgglayerAdminURL == "") {
 		return fmt.Errorf("options.agglayerAdminURL is required when options.useAgglayerAdminToStepFCheck " +
 			"is true (the default); set agglayerAdminURL, or set useAgglayerAdminToStepFCheck=false to skip Step F")
+	}
+	return nil
+}
+
+// deltaModeEnabled reports the effective value of options.deltaMode (false when absent).
+func deltaModeEnabled(raw *rawOpts) bool {
+	return raw != nil && raw.DeltaMode != nil && *raw.DeltaMode
+}
+
+// validateDeltaOptions checks the delta-mode options: with deltaMode enabled previousRun and
+// deltaExitsFile are required; without it they would be silently ignored, so setting them is an error.
+func validateDeltaOptions(raw *rawOpts, deltaMode bool) error {
+	if raw == nil {
+		return nil
+	}
+	if !deltaMode {
+		if raw.PreviousRun != "" || raw.DeltaExitsFile != "" || raw.RecoveriesPath != "" ||
+			raw.AllowDeltaExitsWithoutLedger != nil {
+			return fmt.Errorf("options.previousRun / options.deltaExitsFile / options.recoveriesPath / " +
+				"options.allowDeltaExitsWithoutLedger are only valid with options.deltaMode=true")
+		}
+		return nil
+	}
+	if raw.PreviousRun == "" {
+		return fmt.Errorf("missing required parameter: options.previousRun (required by options.deltaMode)")
+	}
+	if runarchive.IsURI(raw.PreviousRun) {
+		if _, err := runarchive.ParseURI(raw.PreviousRun); err != nil {
+			return fmt.Errorf("invalid options.previousRun: %w", err)
+		}
+	}
+	if raw.DeltaExitsFile == "" {
+		return fmt.Errorf("missing required parameter: options.deltaExitsFile (required by options.deltaMode)")
+	}
+	// A delta chains on the previous certificate by construction (prev_local_exit_root and height come from
+	// it), so ignoring the settled-LER/height mismatch would only yield a certificate that cannot chain.
+	if raw.IgnoreLERMismatch != nil && *raw.IgnoreLERMismatch {
+		return fmt.Errorf("options.ignoreLERMismatch is not supported with options.deltaMode: the delta is " +
+			"chained on options.previousRun, so a mismatch with the agglayer's settled certificate cannot be ignored " +
+			"(point options.previousRun at the latest settled run instead)")
 	}
 	return nil
 }
@@ -428,7 +539,7 @@ func mergeOptions(raw *rawOpts, configDir string) Options {
 	mergeScalarOptions(&opts, raw, configDir)
 	mergeFlagOptions(&opts, raw)
 	if raw.AgglayerClient != nil {
-		opts.AgglayerClient = mergeAgglayerClient(raw.AgglayerClient)
+		opts.AgglayerClient = MergeAgglayerClient(raw.AgglayerClient)
 	}
 	return opts
 }
@@ -484,6 +595,30 @@ func mergeScalarOptions(opts *Options, raw *rawOpts, configDir string) {
 	if raw.GenesisPrefundETHWei != "" {
 		opts.GenesisPrefundETHWei = raw.GenesisPrefundETHWei
 	}
+	if raw.PreviousRun != "" {
+		opts.PreviousRun = raw.PreviousRun
+		if !runarchive.IsURI(raw.PreviousRun) {
+			opts.PreviousRun = resolvePath(configDir, raw.PreviousRun)
+		}
+	}
+	if raw.ArchiveURI != "" {
+		opts.ArchiveURI = raw.ArchiveURI
+	}
+	if raw.ArchiveCacheDir != "" {
+		opts.ArchiveCacheDir = resolvePath(configDir, raw.ArchiveCacheDir)
+	}
+	if len(raw.ArchiveMetaFiles) > 0 {
+		opts.ArchiveMetaFiles = make([]string, 0, len(raw.ArchiveMetaFiles))
+		for _, f := range raw.ArchiveMetaFiles {
+			opts.ArchiveMetaFiles = append(opts.ArchiveMetaFiles, resolvePath(configDir, f))
+		}
+	}
+	if raw.DeltaExitsFile != "" {
+		opts.DeltaExitsFile = resolvePath(configDir, raw.DeltaExitsFile)
+	}
+	if raw.RecoveriesPath != "" {
+		opts.RecoveriesPath = resolvePath(configDir, raw.RecoveriesPath)
+	}
 }
 
 // mergeFlagOptions overrides the boolean (tri-state *bool) option flags that were explicitly set.
@@ -506,20 +641,29 @@ func mergeFlagOptions(opts *Options, raw *rawOpts) {
 	if raw.IgnoreUnclaimed != nil {
 		opts.IgnoreUnclaimed = *raw.IgnoreUnclaimed
 	}
+	if raw.PendingClaimMessages != nil {
+		opts.PendingClaimMessages = *raw.PendingClaimMessages
+	}
 	if raw.IgnoreUnsupportedL2Events != nil {
 		opts.IgnoreUnsupportedL2Events = *raw.IgnoreUnsupportedL2Events
 	}
 	if raw.IgnoreLERMismatch != nil {
 		opts.IgnoreLERMismatch = *raw.IgnoreLERMismatch
 	}
+	if raw.AllowDeltaExitsWithoutLedger != nil {
+		opts.AllowDeltaExitsWithoutLedger = *raw.AllowDeltaExitsWithoutLedger
+	}
 	if raw.VerifyNewLocalExitRootUsingShadowFork != nil {
 		opts.VerifyNewLocalExitRootUsingShadowFork = *raw.VerifyNewLocalExitRootUsingShadowFork
 	}
+	if raw.DeltaMode != nil {
+		opts.DeltaMode = *raw.DeltaMode
+	}
 }
 
-// mergeAgglayerClient overlays the raw agglayer client config onto the gRPC defaults, keeping each
+// MergeAgglayerClient overlays the raw agglayer client config onto the gRPC defaults, keeping each
 // default when its corresponding raw field is unset.
-func mergeAgglayerClient(raw *agglayer.ClientConfig) agglayer.ClientConfig {
+func MergeAgglayerClient(raw *agglayer.ClientConfig) agglayer.ClientConfig {
 	clientCfg := *raw
 	grpcDefaults := aggkitgrpc.DefaultConfig()
 	if g := clientCfg.GRPC; g != nil {
@@ -578,6 +722,7 @@ type rawOpts struct {
 	SkipSCLockedValue                     *bool                  `json:"skipSCLockedValue"`
 	IgnoreBalanceMismatch                 *bool                  `json:"ignoreBalanceMismatch"`
 	IgnoreUnclaimed                       *bool                  `json:"ignoreUnclaimed"`
+	PendingClaimMessages                  *bool                  `json:"pendingClaimMessages"`
 	ExtraERC20Contracts                   []string               `json:"extraErc20Contracts"`
 	CapMode                               string                 `json:"capMode"`
 	GenesisPrefundETHWei                  string                 `json:"genesisPrefundETHWei"`
@@ -586,6 +731,14 @@ type rawOpts struct {
 	IgnoreUnsupportedL2Events             *bool                  `json:"ignoreUnsupportedL2Events"`
 	IgnoreLERMismatch                     *bool                  `json:"ignoreLERMismatch"`
 	VerifyNewLocalExitRootUsingShadowFork *bool                  `json:"verifyNewLocalExitRootUsingShadowFork"`
+	DeltaMode                             *bool                  `json:"deltaMode"`
+	PreviousRun                           string                 `json:"previousRun"`
+	DeltaExitsFile                        string                 `json:"deltaExitsFile"`
+	RecoveriesPath                        string                 `json:"recoveriesPath"`
+	AllowDeltaExitsWithoutLedger          *bool                  `json:"allowDeltaExitsWithoutLedger"`
+	ArchiveURI                            string                 `json:"archiveURI"`
+	ArchiveCacheDir                       string                 `json:"archiveCacheDir"`
+	ArchiveMetaFiles                      []string               `json:"archiveMetaFiles"`
 }
 
 // --- LBT file parsing ---

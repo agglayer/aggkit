@@ -179,7 +179,8 @@ func (r *memoryRegistry) UpdateTrackingBridgeTx(id TrackingID, tx domain.Trackin
 		return domain.ErrTrackingNotFound
 	}
 	if entry.tracking.TrackingBridgeTx().String() != tx.String() {
-		entry.tracking = domain.NewTrackingData(id, tx, entry.tracking.AllSteps())
+		// a tx without Info has no path: its steps are dropped (see domain.ResetBridgeTx)
+		entry.tracking = domain.NewTrackingData(id, tx, domain.StepsForTx(tx, entry.tracking.AllSteps()))
 	}
 	// every batch of changes ends in this call (see UpdateTrackingStep), so this is the single
 	// place where an entry can be seen turning terminal, whichever field did it
@@ -217,8 +218,31 @@ func (r *memoryRegistry) UpdateTrackingStep(id TrackingID, stepIndex uint, step 
 	return nil
 }
 
+// UpdateTracking implements SupervisedStore: the steps and tx are swapped in under one lock
+// hold and subscribers are notified once, so no reader ever sees them half-written
+func (r *memoryRegistry) UpdateTracking(id TrackingID, tx domain.TrackingBridgeTx, allSteps []BridgeStepPath) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	entry, ok := r.bridges[id]
+	if !ok {
+		return domain.ErrTrackingNotFound
+	}
+	steps := entry.tracking.AllSteps()
+	if !entry.tracking.TerminallyFailed() {
+		steps = domain.MergeSteps(steps, allSteps)
+	}
+	entry.tracking = domain.NewTrackingData(id, tx, domain.StepsForTx(tx, steps))
+	if entry.terminalSince.IsZero() && entry.tracking.IsTerminal() {
+		entry.terminalSince = r.now()
+	}
+	entry.notify(entry.tracking)
+	return nil
+}
+
 // GetTrackerActives implements SupervisedStore: snapshots of the entries that never failed
-// to resolve whose TrackingStatus is not yet Finished, optionally filtered to one network
+// to resolve whose TrackingStatus is not yet Finished, optionally filtered to one network. A
+// claimed bridge whose claim is not final yet is still active (see domain.TrackingData.IsFinal)
 func (r *memoryRegistry) GetTrackerActives(networkID *uint32) ([]*domain.TrackingData, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

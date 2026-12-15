@@ -231,6 +231,31 @@ func TestEVMMultidownloader_NewEVMMultidownloader(t *testing.T) {
 	require.NotNil(t, sut.storage)
 }
 
+type nullBlockLookbackClient struct {
+	aggkittypes.BaseEthereumClienter
+	lookback uint64
+}
+
+func (c nullBlockLookbackClient) SupportNonEthereumWithMaxGapsInBlocks() uint64 { return c.lookback }
+
+func TestEVMMultidownloader_NewEVMMultidownloader_SupportNonEthereumWithMaxGapsInBlocks(t *testing.T) {
+	logger := log.WithFields("test", "evm_multidownloader_test")
+
+	t.Run("client with SupportNonEthereumWithMaxGapsInBlocks enabled is rejected", func(t *testing.T) {
+		cfg := NewConfigDefault("test.sqlite", t.TempDir())
+		sut, err := NewEVMMultidownloader(logger, cfg, "test", nullBlockLookbackClient{lookback: 10}, nil, nil, nil, nil)
+		require.ErrorContains(t, err, "SupportNonEthereumWithMaxGapsInBlocks")
+		require.Nil(t, sut)
+	})
+
+	t.Run("client with SupportNonEthereumWithMaxGapsInBlocks disabled is accepted", func(t *testing.T) {
+		cfg := NewConfigDefault("test.sqlite", t.TempDir())
+		sut, err := NewEVMMultidownloader(logger, cfg, "test", nullBlockLookbackClient{lookback: 0}, nil, nil, nil, nil)
+		require.NoError(t, err)
+		require.NotNil(t, sut)
+	})
+}
+
 func TestEVMMultidownloaderExtractSuggestedBlockRangeFromErrorMsg(t *testing.T) {
 	br := extractSuggestedBlockRangeFromErrorMsg("Query returned more than 20000 results. Try with this block range [0x852c16, 0x853273].")
 	require.NotNil(t, br)
@@ -265,46 +290,6 @@ func TestEVMMultidownloader_RegisterSyncer(t *testing.T) {
 			SyncerID: "syncer2",
 		})
 		require.Error(t, err)
-	})
-}
-
-func TestEVMMultidownloader_GetRPCServices(t *testing.T) {
-	t.Run("returns correct RPC service", func(t *testing.T) {
-		testData := newEVMMultidownloaderTestData(t, false)
-
-		services := testData.mdr.GetRPCServices()
-
-		require.Len(t, services, 1)
-		require.Equal(t, "multidownloader-test", services[0].Name)
-		require.NotNil(t, services[0].Service)
-
-		// Verify the service is of the correct type
-		_, ok := services[0].Service.(*EVMMultidownloaderRPC)
-		require.True(t, ok, "Service should be of type *EVMMultidownloaderRPC")
-	})
-
-	t.Run("service name includes multidownloader name", func(t *testing.T) {
-		logger := log.WithFields("test", "evm_multidownloader_test")
-		cfg := Config{
-			BlockChunkSize:                  5000,
-			MaxParallelBlockHeaderRetrieval: 50,
-			BlockFinality:                   aggkittypes.FinalizedBlock,
-			WaitPeriodToCheckCatchUp:        types.NewDuration(time.Second),
-		}
-		ethClient := mocktypes.NewBaseEthereumClienter(t)
-		db, err := storage.NewMultidownloaderStorage(logger, storage.MultidownloaderStorageConfig{
-			DBPath: cfg.StoragePath,
-		})
-		require.NoError(t, err)
-
-		customName := "custom-name"
-		mdr, err := NewEVMMultidownloader(logger, cfg, customName, ethClient, nil, db, nil, nil)
-		require.NoError(t, err)
-
-		services := mdr.GetRPCServices()
-
-		require.Len(t, services, 1)
-		require.Equal(t, "multidownloader-"+customName, services[0].Name)
 	})
 }
 
@@ -351,10 +336,6 @@ func TestEVMMultidownloader_StepSafe(t *testing.T) {
 	testData.mockBlockNotifierManager.EXPECT().GetCurrentBlockNumber(mock.Anything, aggkittypes.FinalizedBlock).
 		Return(uint64(150), nil).Maybe()
 	testData.mockEthClient.EXPECT().FilterLogs(mock.Anything, mock.Anything).Return([]ethtypes.Log{}, nil).Maybe()
-	// StepSafe fetches headers for the whole queried range (not only blocks with logs) to run the
-	// eth_getLogs completeness check; an empty result means no bloom is positive, so no suspicion.
-	testData.mockEthClient.EXPECT().RetrieveBlockHeaders(mock.Anything, mock.Anything, mock.Anything).
-		Return(aggkittypes.NewBlockHeadersResult(), nil).Maybe()
 	err = testData.mdr.Initialize(t.Context())
 	require.NoError(t, err)
 
@@ -388,14 +369,11 @@ func TestEVMMultidownloader_StepSafe_TotalHeaderFailure(t *testing.T) {
 	data.mockEthClient.EXPECT().FilterLogs(mock.Anything, mock.Anything).
 		Return([]ethtypes.Log{testLog}, nil).Once()
 
-	// Headers are now fetched for the whole queried range, not just the blocks with logs, to run
-	// the eth_getLogs completeness check. Block 120 (the only block with a log) fails to retrieve
-	// — no partial success for the event blocks — while the rest of the range is absent from the
-	// result too, which is treated as skipped verification, not an error.
+	// All headers fail — no partial success
 	rpcResult := aggkittypes.NewBlockHeadersResult()
 	rpcResult.AddError(120, fmt.Errorf("rpc error"))
 	data.mockEthClient.EXPECT().
-		RetrieveBlockHeaders(mock.Anything, mock.Anything, data.mdr.cfg.MaxParallelBlockHeaderRetrieval).
+		RetrieveBlockHeaders(mock.Anything, []uint64{120}, data.mdr.cfg.MaxParallelBlockHeaderRetrieval).
 		Return(rpcResult, nil).Once()
 
 	_, err = data.mdr.StepSafe(t.Context())
@@ -435,11 +413,42 @@ func TestEVMMultidownloader_Start(t *testing.T) {
 		ctx := context.Background()
 		testData.mdr.debug.ForceReorg(1234)
 
-		testData.mockReorgProcessor.EXPECT().ProcessReorg(mock.Anything, mock.Anything, mock.Anything).Return(nil).Once()
+		testData.mockReorgProcessor.EXPECT().ProcessReorg(mock.Anything, mock.Anything, mock.Anything).
+			Return(uint64(1234), nil).Once()
 		// It starts, execute 1 loop that do a reorg and then return
 		err := testData.mdr.startNumLoops(ctx, 1)
 		// Should return no error
 		require.NoError(t, err)
+	})
+
+	t.Run("reorg rewinds the transaction scheduler to the rollback boundary", func(t *testing.T) {
+		testData := newEVMMultidownloaderTestData(t, false)
+		testData.mdr.debug = &EVMMultidownloaderDebug{}
+		testData.mdr.state = NewEmptyState()
+		ctx := context.Background()
+
+		// An already advanced schedule: blocks below 200 were scanned.
+		demand := incrDemand()
+		testData.mdr.transactionDemands = []transactionDemand{demand}
+		testData.mdr.txScheduler.syncDemands(testData.mdr.transactionDemands)
+		sched := testData.mdr.txScheduler.schedules[transactionDemandSignature(demand)]
+		require.NotNil(t, sched)
+		sched.initialized = true
+		sched.frontier = 200
+
+		// The reorg is detected at block 100, but the common ancestor is 89:
+		// blocks 90..100 were replaced, so the scheduler must resume at 90.
+		const detectedAt, firstReorgedBlock = uint64(100), uint64(90)
+		testData.mdr.debug.ForceReorg(detectedAt)
+		testData.mockReorgProcessor.EXPECT().ProcessReorg(mock.Anything, mock.Anything, mock.Anything).
+			Return(firstReorgedBlock, nil).Once()
+
+		require.NoError(t, testData.mdr.startNumLoops(ctx, 1))
+
+		testData.mdr.txScheduler.mu.Lock()
+		defer testData.mdr.txScheduler.mu.Unlock()
+		require.Equal(t, firstReorgedBlock, sched.frontier,
+			"replacement logs below the detection block must be re-scanned")
 	})
 }
 

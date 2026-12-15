@@ -14,8 +14,6 @@ service AggsenderValidator {
     rpc HealthCheck(google.protobuf.Empty) returns (HealthCheckResponse);
     // Method to validate a new certificate
     rpc ValidateCertificate(ValidateCertificateRequest) returns (ValidateCertificateResponse);
-    // Method to validate a Global Exit Root
-    rpc ValidateGER(ValidateGERRequest) returns (ValidateGERResponse);
 }
 
 // Response Status() 
@@ -33,6 +31,14 @@ message ValidateCertificateRequest {
   agglayer.node.types.v1.Certificate certificate = 2;
   // Last L2 block number included in the certificate
   uint64 last_l2_block_in_cert = 3;
+  // Signature by the aggsender that proposes the certificate of the request digest:
+  // keccak256(domain tag || certificate hash || previous certificate id || last L2 block ||
+  // validator address || request timestamp). See ProposerRequestDigest. The validator only
+  // serves the chain's proposer, and the digest binds the signature to this request, this
+  // validator and a short time window.
+  agglayer.interop.types.v1.FixedBytes65 proposer_signature = 4;
+  // Unix time, in seconds, at which the proposer signed the request
+  uint64 request_timestamp = 5;
 }
 
 // Type used as response to a certificate validation request.
@@ -40,16 +46,4 @@ message ValidateCertificateResponse {
   // The signature provided by the aggsender validator.
    agglayer.interop.types.v1.FixedBytes65 signature = 1;
 }
-
- // Request to validate a GER.
- message ValidateGERRequest {
-   // GER to be validated
-   bytes ger = 1;
- }
-
-  // Response to a GER validation request.
- message ValidateGERResponse {
-   // The signature provided by the aggsender validator.
-   agglayer.interop.types.v1.FixedBytes65 signature = 1;
- }
  

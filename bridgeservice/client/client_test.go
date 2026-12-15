@@ -49,9 +49,10 @@ func TestNew(t *testing.T) {
 func TestHealthCheck(t *testing.T) {
 	t.Run("successful health check", func(t *testing.T) {
 		expectedResp := &types.HealthCheckResponse{
-			Status:  "OK",
-			Time:    time.Now(),
-			Version: "1.0.0",
+			Status:      "OK",
+			Time:        time.Now(),
+			Version:     "1.0.0",
+			APIRevision: 3,
 		}
 
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -70,6 +71,7 @@ func TestHealthCheck(t *testing.T) {
 		require.NotNil(t, resp)
 		require.Equal(t, expectedResp.Status, resp.Status)
 		require.Equal(t, expectedResp.Version, resp.Version)
+		require.Equal(t, expectedResp.APIRevision, resp.APIRevision)
 	})
 
 	t.Run("handles server error", func(t *testing.T) {
@@ -142,6 +144,7 @@ func TestGetBridges(t *testing.T) {
 		pageSize := uint32(50)
 		depositCount := uint64(10)
 		fromAddr := "0x1234567890123456789012345678901234567890"
+		txnSender := "0xabcdefabcdefabcdefabcdefabcdefabcdefabcd"
 
 		expectedResp := &types.BridgesResult{
 			Bridges: []*types.BridgeResponse{},
@@ -154,6 +157,7 @@ func TestGetBridges(t *testing.T) {
 			require.Equal(t, "50", r.URL.Query().Get("page_size"))
 			require.Equal(t, "10", r.URL.Query().Get("deposit_count"))
 			require.Equal(t, fromAddr, r.URL.Query().Get("from_address"))
+			require.Equal(t, txnSender, r.URL.Query().Get("txn_sender"))
 			require.Equal(t, "2,3", r.URL.Query().Get("network_ids"))
 
 			w.WriteHeader(http.StatusOK)
@@ -168,6 +172,7 @@ func TestGetBridges(t *testing.T) {
 			PageSize:     &pageSize,
 			DepositCount: &depositCount,
 			FromAddress:  &fromAddr,
+			TxnSender:    &txnSender,
 			NetworkIDs:   []uint32{2, 3},
 		})
 

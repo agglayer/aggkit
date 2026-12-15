@@ -203,6 +203,30 @@ It interacts with the L2 or L1 execution layer (via RPC) in order to:
 - Build the local exit tree
 - Generate merkle proofs
 
+## Listing bridges (`GET /bridge/v1/bridges`)
+
+Returns the bridges indexed for `network_id` (`0` for L1, or the instance's own L2 network id), newest
+first (by `deposit_count`), paged with `page_number` (default `1`) and `page_size` (default `100`). The
+optional filters below are combined with AND:
+
+| Query parameter | Filters by |
+| --------------- | ---------- |
+| `deposit_count` | the deposit count of the bridge |
+| `network_ids`   | the destination network; repeat it for several (`network_ids=1&network_ids=2`, at most 5) |
+| `from_address`  | `from_address`: the direct caller of `bridgeAsset`/`bridgeMessage` on the bridge contract. Bridges whose `from_address` is unknown (`null`) never match |
+| `txn_sender`    | `txn_sender`: the sender of the bridge transaction (`tx.from`) |
+
+`from_address` and `txn_sender` are the same address for a bridge sent straight to the bridge contract
+from an EOA. They differ for bridges made through an intermediate contract (e.g. Vault Bridge deposits:
+the user calls the vault token, which calls `bridgeAsset`): `from_address` is that contract and
+`txn_sender` is the user. To list the bridges a user made, whatever the path, filter by `txn_sender`.
+
+Both address filters are case-insensitive (lower case, upper case and EIP-55 checksummed inputs all match).
+An empty value means no filter, and a value that is not a hex address is answered with `400 Bad Request`
+naming the parameter, instead of being ignored. `txn_sender` is available from bridge service API revision
+`2` (see [API revisions](../bridgeservice/docs/API_REVISIONS.md)): an older instance ignores it and serves
+the unfiltered page, so check `api_revision` before relying on it.
+
 ## Health check
 
 `GET /` and `GET /health` (an explicit alias of the same handler, issue #1689) both return a
@@ -213,6 +237,7 @@ It interacts with the L2 or L1 execution layer (via RPC) in order to:
   "status": "ok",
   "time": "2025-06-05T07:30:00Z",
   "version": "v0.11.0",
+  "api_revision": 2,
   "sync_status": "pending",
   "details": {
     "l1": { "is_active": true, "is_synced": false, "is_halted": false },
@@ -224,6 +249,18 @@ It interacts with the L2 or L1 execution layer (via RPC) in order to:
   }
 }
 ```
+
+`api_revision` is the bridge service's wire API contract version (`bridgeservice.CurrentAPIRevision`, in
+`bridgeservice/revision.go`, which also holds the revision history). It starts at `1` and is bumped by one
+whenever a change could break an existing client — a field added/removed/renamed, an enum's value set
+changed, a query parameter whose absence changes the response shape, or any behaviour change an existing
+client could trip over — so a client can tell which contract an instance speaks without diffing response
+bodies. It is purely informational (the service never rejects or alters its behaviour based on it) and is
+always present, whatever the `sync_status`. It refers to the **bridge service contract only**: the bridge
+tracker has its own, independent `api_revision` in `GET /tracker/v1/health`, and the two counters are
+unrelated. The revision of an environment's instance can be read with `GET /health | jq .api_revision`.
+The changes of each revision are detailed in
+[bridgeservice/docs/API_REVISIONS.md](../bridgeservice/docs/API_REVISIONS.md), which also states when a bump is required.
 
 `sync_status` (`types.HealthSyncStatus`) is one of:
 
@@ -470,12 +507,12 @@ value. Response shape (`types.PublicConfigResponse`):
       "sync_block_chunk_size": 100
     },
     "BridgeL2Sync": {
-      "block_finality": "LatestBlock",
+      "block_finality": "FinalizedBlock",
       "initial_block": 0,
       "sync_block_chunk_size": 100
     },
     "L2GERSync": {
-      "block_finality": "LatestBlock",
+      "block_finality": "FinalizedBlock",
       "initial_block": 0,
       "sync_block_chunk_size": 100,
       "sync_mode": "SovereignChain"
@@ -615,10 +652,12 @@ Both endpoints work the same through the proxy: like every `/bridge/v1/*` route,
 the request to the bridge service of the network selected by the `network_id` query parameter, so no
 proxy change is needed.
 
-**What the estimates cover.** Chains served by these endpoints do not charge senders an L1 data fee
-(the sequencer or operator absorbs it), so the estimate covers only what the user or sponsor pays:
-execution gas × gas price. Every wei value in a response is a decimal string (`types.BigIntString`),
-as wei exceeds `float64` precision.
+**What the estimates cover.** The estimate covers only what the user or sponsor pays in execution
+gas × gas price. Chains served by these endpoints can still charge the sender an L1 data fee on top
+of that, and the estimate does not include it: OP-stack destinations do, and on the Bali testnet
+claim receipts on networks 82 and 85 carried an `l1Fee` of roughly 1.4k–2.6k wei. Budget for it
+separately on those destinations. Every wei value in a response is a decimal string
+(`types.BigIntString`), as wei exceeds `float64` precision.
 
 ### Claim fee estimate
 

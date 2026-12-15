@@ -1,7 +1,7 @@
 # ================================
 # STAGE 1: Build binary
 # ================================
-FROM golang:1.26.9-alpine AS builder
+FROM golang:1.27.4-alpine AS builder
 
 # Install build dependencies
 RUN apk add --no-cache gcc musl-dev make sqlite-dev git
@@ -68,6 +68,6 @@ COPY --from=builder /app/target/force_ger_update /usr/local/bin/force_ger_update
 # Composes and resolves an aggkit config file (defaults + vars + config).
 COPY --from=builder /app/target/config_render /usr/local/bin/config_render
 
-EXPOSE 5576/tcp
+EXPOSE 5577/tcp
 
 ENTRYPOINT ["/usr/local/bin/aggkit"]

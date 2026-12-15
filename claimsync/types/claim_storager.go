@@ -23,6 +23,9 @@ type ClaimStorager interface {
 	InsertSetClaim(ctx context.Context, tx dbtypes.Querier, s SetClaim) error
 	// GetClaims returns claims in [fromBlock, toBlock] using compaction logic
 	GetClaims(ctx context.Context, tx dbtypes.Querier, fromBlock, toBlock uint64) ([]Claim, error)
+	// GetClaimsWithLimit behaves like GetClaims but returns at most limit claims (the oldest ones);
+	// a limit of zero means no limit
+	GetClaimsWithLimit(ctx context.Context, tx dbtypes.Querier, fromBlock, toBlock, limit uint64) ([]Claim, error)
 	// GetClaimsByGlobalIndex returns claims for the given global index using compaction logic
 	GetClaimsByGlobalIndex(ctx context.Context, tx dbtypes.Querier, globalIndex *big.Int) ([]Claim, error)
 	// GetFirstProcessedBlock returns the lowest block number stored if any.
@@ -38,6 +41,9 @@ type ClaimStorager interface {
 	DeleteBlocksFrom(ctx context.Context, tx dbtypes.Querier, firstBlock uint64) (int64, error)
 	// GetClaimsByGER returns all DetailedClaimEvent claims with the given global exit root
 	GetClaimsByGER(ctx context.Context, tx dbtypes.Querier, globalExitRoot common.Hash) ([]*Claim, error)
+	// GetBlockHash returns the hash stored for the block. found is false if the block is not stored
+	// or has no hash
+	GetBlockHash(ctx context.Context, tx dbtypes.Querier, blockNum uint64) (hash common.Hash, found bool, err error)
 	// GetClaimsPaged returns claims for the given page parameters and filters,
 	// it returns:
 	// - the list of claims for the requested page

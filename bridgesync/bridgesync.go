@@ -10,9 +10,11 @@ import (
 	"github.com/0xPolygon/cdk-contracts-tooling/contracts/aggchain-multisig/agglayerbridge"
 	"github.com/0xPolygon/cdk-contracts-tooling/contracts/aggchain-multisig/agglayerbridgel2"
 	bridgesynctypes "github.com/agglayer/aggkit/bridgesync/types"
+	claimsynctypes "github.com/agglayer/aggkit/claimsync/types"
 	aggkitcommon "github.com/agglayer/aggkit/common"
 	"github.com/agglayer/aggkit/db/compatibility"
 	"github.com/agglayer/aggkit/log"
+	mdrsync "github.com/agglayer/aggkit/multidownloader/sync"
 	"github.com/agglayer/aggkit/reorgdetector"
 	"github.com/agglayer/aggkit/sync"
 	tree "github.com/agglayer/aggkit/tree/types"
@@ -48,6 +50,15 @@ func (b BridgeSyncerID) String() string {
 	return [...]string{"L1BridgeSyncer", "L2BridgeSyncer"}[b]
 }
 
+// claimReorgDetectorID returns the id used in the reorg detector by the standalone claim syncer of the same
+// network as the bridge syncer syncerID
+func claimReorgDetectorID(syncerID BridgeSyncerID) string {
+	if syncerID == L1BridgeSyncer {
+		return claimsynctypes.L1ClaimSyncer.String()
+	}
+	return claimsynctypes.L2ClaimSyncer.String()
+}
+
 const (
 	downloadBufferSize = 1000
 )
@@ -58,27 +69,56 @@ var (
 
 	// ErrInvalidPageNumber indicates that the page number is invalid
 	ErrInvalidPageNumber = errors.New("page number must be greater than 0")
+
+	// ErrMultidownloaderDepsMissing indicates that the multidownloader backend is selected but the
+	// explicit downloader/transaction dependencies were not provided to the constructor.
+	ErrMultidownloaderDepsMissing = errors.New(
+		"multidownloader selected but explicit downloader/transaction dependencies are missing")
 )
 
 type ReorgDetector interface {
 	sync.ReorgDetector
-	GetLastReorgEvent(ctx context.Context) (reorgdetector.ReorgEvent, error)
+	GetLastReorgEventBySubscribers(ctx context.Context, subscriberIDs ...string) (reorgdetector.ReorgEvent, error)
+}
+
+// syncDriver is the driver that runs the synchronization loop
+type syncDriver interface {
+	Sync(ctx context.Context, firstBlockNumber *uint64)
+}
+
+// blockSubscriber allows to subscribe to the blocks that the syncer processes
+type blockSubscriber interface {
+	SubscribeToNewBlocks(subscriberName string) <-chan sync.Block
 }
 
 // BridgeSync manages the state of the exit tree for the bridge contract by processing Ethereum blockchain events.
 type BridgeSync struct {
-	processor  *processor
-	driver     *sync.EVMDriver
+	processor *processor
+	driver    syncDriver
+	// blockSubscriber notifies the blocks once they are processed
+	blockSubscriber blockSubscriber
+	// downloader is only set for the legacy syncer
 	downloader *sync.EVMDownloader
 
-	originNetwork  uint32
-	reorgDetector  ReorgDetector
-	ethClient      aggkittypes.EthClienter
-	agglayerBridge *agglayerbridge.Agglayerbridge
-	cfg            Config
+	originNetwork uint32
+	// reorgDetector is only set for the legacy syncer
+	reorgDetector ReorgDetector
+	// reorgDetectorID is the id this syncer is subscribed with in the reorg detector
+	reorgDetectorID string
+	// claimReorgDetectorID is the id the claim syncer of the same network is subscribed with in the reorg detector
+	claimReorgDetectorID string
+	// multidownloader is only set when synced through the multidownloader, which is the one that
+	// detects the reorgs and tracks the finality of the blocks
+	multidownloader MultidownloaderBackend
+	ethClient       aggkittypes.EthClienter
+	agglayerBridge  *agglayerbridge.Agglayerbridge
+	cfg             Config
 }
 
-// NewL1 creates a bridge syncer that synchronizes the mainnet exit tree
+// NewL1 creates a bridge syncer that synchronizes the mainnet exit tree using the legacy downloader.
+//
+// If cfg selects the multidownloader this constructor fails: the multidownloader requires explicit
+// downloader and transaction dependencies, so callers must use NewL1WithDownloader instead.
 func NewL1(
 	ctx context.Context,
 	cfg Config,
@@ -86,6 +126,13 @@ func NewL1(
 	ethClient aggkittypes.EthClienter,
 	originNetwork uint32,
 ) (*BridgeSync, error) {
+	if err := cfg.Downloader.Validate(); err != nil {
+		return nil, fmt.Errorf("bridgesync: invalid Downloader configuration: %w", err)
+	}
+	if cfg.Downloader.IsMultidownloader() {
+		return nil, fmt.Errorf("bridgesync: %w: Downloader=%s requires NewL1WithDownloader",
+			ErrMultidownloaderDepsMissing, cfg.Downloader)
+	}
 	syncFromInBridges := cfg.SyncFromInBridges.Resolved != nil && *cfg.SyncFromInBridges.Resolved
 	return newBridgeSync(
 		ctx,
@@ -102,6 +149,9 @@ func NewL1(
 }
 
 // NewL2 creates a bridge syncer that synchronizes the local exit tree.
+//
+// The multidownloader is not supported for the L2 bridge syncer, so a config selecting it is
+// rejected explicitly instead of being silently ignored.
 func NewL2(
 	ctx context.Context,
 	cfg Config,
@@ -111,6 +161,13 @@ func NewL2(
 	syncFullClaims bool,
 	initialLER common.Hash,
 ) (*BridgeSync, error) {
+	if err := cfg.Downloader.Validate(); err != nil {
+		return nil, fmt.Errorf("bridgesync: invalid Downloader configuration: %w", err)
+	}
+	if cfg.Downloader.IsMultidownloader() {
+		return nil, fmt.Errorf("bridgesync: multidownloader is not supported for the L2 bridge syncer (Downloader=%s)",
+			cfg.Downloader)
+	}
 	syncFromInBridges := cfg.SyncFromInBridges.Resolved != nil && *cfg.SyncFromInBridges.Resolved
 	return newBridgeSync(
 		ctx,
@@ -139,31 +196,18 @@ func newBridgeSync(
 	initialLER common.Hash,
 ) (*BridgeSync, error) {
 	logger := log.WithFields("module", syncerID.String())
-
-	agglayerBridge, err := agglayerbridge.NewAgglayerbridge(cfg.BridgeAddr, ethClient)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create binding for AgglayerBridge contract: %w", err)
-	}
+	// the same id is used by the driver and the downloader to track blocks and by IsBlockFinalized to query them
+	reorgDetectorID := syncerID.String()
 
 	logger.Infof("Bridge sync %s, syncing full claims: %t, syncFromInBridges: %t",
 		syncerID.String(), syncFullClaims, syncFromInBridges)
 
-	err = sanityCheckContract(logger, cfg.BridgeAddr, agglayerBridge)
+	agglayerBridge, processor, err := newBridgeContractAndProcessor(cfg, ethClient, syncerID, initialLER, logger)
 	if err != nil {
-		logger.Errorf("bridge contract on %s address fails sanity check. Err: %w",
-			cfg.BridgeAddr.String(), err)
 		return nil, err
-	}
-	database, err := newSqliteDB(cfg.DBPath)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create sqlite database  %s: %w", cfg.DBPath, err)
 	}
 
-	processor, err := newProcessor(database, "bridge_sync_"+syncerID.String(), logger, cfg.DBQueryTimeout.Duration)
-	if err != nil {
-		return nil, err
-	}
-	processor.initialLER = initialLER
+	mdBackend := sync.NewAdapterEthClientToMultidownloader(ethClient)
 
 	rh := &sync.RetryHandler{
 		MaxRetryAttemptsAfterError: cfg.MaxRetryAttemptsAfterError,
@@ -181,7 +225,7 @@ func newBridgeSync(
 	}
 	downloader, err := sync.NewEVMDownloader(
 		syncerID.String(),
-		sync.NewAdapterEthClientToMultidownloader(ethClient),
+		mdBackend,
 		cfg.SyncBlockChunkSize,
 		blockFinality,
 		cfg.WaitForNewBlocksPeriod.Duration,
@@ -189,11 +233,18 @@ func newBridgeSync(
 		[]common.Address{cfg.BridgeAddr},
 		rh,
 		rd.GetFinalizedBlockType(),
-		rd,                // reorgDetector
-		syncerID.String(), // reorgDetectorID
+		rd,              // reorgDetector
+		reorgDetectorID, // reorgDetectorID
 	)
 	if err != nil {
 		return nil, err
+	}
+	// Install the context-aware appender for the Bridge event so its RPCs (transaction lookup and
+	// debug trace) run with the active download context: a cancelled download generation, which the
+	// driver joins before a rollback, must never stay blocked on a stalled RPC.
+	if !downloader.InstallContextualLogAppenders(buildContextualAppender(
+		cfg.BridgeAddr, ethClient, syncFromInBridges, bridgeDeployment, logger, nil)) {
+		return nil, errors.New("bridgesync: the downloader does not support contextual log appenders")
 	}
 	compatibilityChecker := compatibility.NewCompatibilityCheck(
 		cfg.RequireStorageContentCompatibility,
@@ -212,7 +263,9 @@ func newBridgeSync(
 		},
 		processor)
 
-	driver, err := sync.NewEVMDriver(rd, processor, downloader, syncerID.String(),
+	// The legacy downloader keeps the exact one-block-at-a-time behaviour: the processor is passed
+	// straight to the driver without the optional batch wrapper.
+	driver, err := sync.NewEVMDriver(rd, processor, downloader, reorgDetectorID,
 		downloadBufferSize, rh, compatibilityChecker)
 	if err != nil {
 		return nil, err
@@ -246,15 +299,51 @@ func newBridgeSync(
 	)
 
 	return &BridgeSync{
-		processor:      processor,
-		driver:         driver,
-		downloader:     downloader,
-		originNetwork:  networkID,
-		reorgDetector:  rd,
-		ethClient:      ethClient,
-		agglayerBridge: agglayerBridge,
-		cfg:            cfg,
+		processor:            processor,
+		driver:               driver,
+		blockSubscriber:      driver,
+		downloader:           downloader,
+		originNetwork:        networkID,
+		reorgDetector:        rd,
+		reorgDetectorID:      reorgDetectorID,
+		claimReorgDetectorID: claimReorgDetectorID(syncerID),
+		ethClient:            ethClient,
+		agglayerBridge:       agglayerBridge,
+		cfg:                  cfg,
 	}, nil
+}
+
+// newBridgeContractAndProcessor creates the binding of the bridge contract (checking that it is the
+// expected contract) and the processor of the syncer over its database.
+func newBridgeContractAndProcessor(
+	cfg Config,
+	ethClient aggkittypes.EthClienter,
+	syncerID BridgeSyncerID,
+	initialLER common.Hash,
+	logger *log.Logger,
+) (*agglayerbridge.Agglayerbridge, *processor, error) {
+	agglayerBridge, err := agglayerbridge.NewAgglayerbridge(cfg.BridgeAddr, ethClient)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to create binding for AgglayerBridge contract: %w", err)
+	}
+
+	err = sanityCheckContract(logger, cfg.BridgeAddr, agglayerBridge)
+	if err != nil {
+		logger.Errorf("bridge contract on %s address fails sanity check. Err: %w",
+			cfg.BridgeAddr.String(), err)
+		return nil, nil, err
+	}
+	database, err := newSqliteDB(cfg.DBPath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to create sqlite database  %s: %w", cfg.DBPath, err)
+	}
+
+	processor, err := newProcessor(database, "bridge_sync_"+syncerID.String(), logger, cfg.DBQueryTimeout.Duration)
+	if err != nil {
+		return nil, nil, err
+	}
+	processor.initialLER = initialLER
+	return agglayerBridge, processor, nil
 }
 
 type bridgeDeployment struct {
@@ -311,14 +400,19 @@ func (s *BridgeSync) Start(ctx context.Context) {
 	s.driver.Sync(ctx, &s.cfg.InitialBlockNum)
 }
 
+// GetBridgesPaged returns a page of bridges, newest first, and the total number of bridges matching the filters.
+// Every filter is optional (nil, empty slice or empty string means no filter) and they are combined with AND.
+// fromAddress is the direct caller of the bridge contract; txnSender is the sender of the transaction
+// (tx.from), which differs from fromAddress for bridges made through an intermediate contract.
+// A non-empty address filter that is not a hex address is an error.
 func (s *BridgeSync) GetBridgesPaged(
 	ctx context.Context,
 	page, pageSize uint32,
-	depositCount *uint64, networkIDs []uint32, fromAddress string) ([]*Bridge, int, error) {
+	depositCount *uint64, networkIDs []uint32, fromAddress, txnSender string) ([]*Bridge, int, error) {
 	if s.processor.isHalted() {
 		return nil, 0, sync.ErrInconsistentState
 	}
-	return s.processor.GetBridgesPaged(ctx, page, pageSize, depositCount, networkIDs, fromAddress)
+	return s.processor.GetBridgesPaged(ctx, page, pageSize, depositCount, networkIDs, fromAddress, txnSender)
 }
 
 func (s *BridgeSync) GetLastProcessedBlock(ctx context.Context) (uint64, bool, error) {
@@ -410,11 +504,30 @@ func (s *BridgeSync) GetRootByLER(ctx context.Context, ler common.Hash) (*tree.R
 	if s.processor.isHalted() {
 		return nil, sync.ErrInconsistentState
 	}
-	root, err := s.processor.exitTree.GetRootByHash(ctx, ler)
-	if err != nil {
-		return root, err
+	// the root and the hash of its block are read in the same statement, so the hash can't be the one
+	// of a block that replaced the root's block after a reorg
+	return s.processor.getExitTreeRootByHash(ctx, ler)
+}
+
+// IsBlockFinalized reports whether the block with the given number and hash, as read from this syncer,
+// is finalized, i.e. it can no longer be reorged.
+// With the multidownloader, it is the IsFinal flag the multidownloader stores for the block with that hash.
+// The legacy syncer doesn't store a finality flag, but the reorg detector tracks every block that was
+// not final when processed and only stops tracking it once its hash was checked against the canonical
+// chain and it is below the finalized block. So a processed block that is not tracked anymore is a
+// finalized one.
+// found is false when it can't be determined: no hash was given, or the block is not stored with that
+// same hash (unknown, no hash stored for it, or it was replaced after the caller read it).
+func (s *BridgeSync) IsBlockFinalized(ctx context.Context, blockNum uint64,
+	blockHash common.Hash) (finalized, found bool, err error) {
+	if s.processor.isHalted() {
+		return false, false, sync.ErrInconsistentState
 	}
-	return root, nil
+	if s.multidownloader != nil {
+		return mdrsync.IsBlockFinalized(ctx, s.multidownloader, blockNum, blockHash)
+	}
+	return reorgdetector.IsBlockFinalized(ctx, s.reorgDetector, s.reorgDetectorID, blockNum, blockHash,
+		s.processor.getBlockHash)
 }
 
 // GetExitRootByIndex returns the root of the exit tree at the moment the leaf with the given index was added
@@ -432,7 +545,7 @@ func (s *BridgeSync) OriginNetwork() uint32 {
 
 // SubscribeToSync allows a subscriber to receive block notifications
 func (s *BridgeSync) SubscribeToSync(subscriberID string) <-chan sync.Block {
-	return s.driver.SubscribeToNewBlocks(subscriberID)
+	return s.blockSubscriber.SubscribeToNewBlocks(subscriberID)
 }
 
 // SubscribeToNewBridge allows a subscriber to receive block number notifications when new bridge events occur
@@ -446,8 +559,16 @@ type LastReorg struct {
 	ToBlock    uint64 `json:"to_block"`
 }
 
+// GetLastReorgEvent returns the reorg of the last detection pass of the reorg detector in which this syncer or
+// the claim syncer of the same network has an event (and not the ones of the other syncers that share the
+// reorg detector). If both have an event in that pass, the range returned covers both: FromBlock is the lowest
+// and ToBlock the highest. When synced through the multidownloader it is the last reorg the multidownloader
+// detected, which is shared by the bridge and the claim syncers of the network.
 func (s *BridgeSync) GetLastReorgEvent(ctx context.Context) (*LastReorg, error) {
-	rEvent, err := s.reorgDetector.GetLastReorgEvent(ctx)
+	if s.multidownloader != nil {
+		return s.getLastReorgEventFromMultidownloader(ctx)
+	}
+	rEvent, err := s.reorgDetector.GetLastReorgEventBySubscribers(ctx, s.reorgDetectorID, s.claimReorgDetectorID)
 	if err != nil {
 		s.processor.log.Errorf("failed to get last reorg event: %v", err)
 		return nil, err

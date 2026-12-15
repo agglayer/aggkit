@@ -13,6 +13,7 @@ import (
 	aggkit "github.com/agglayer/aggkit"
 	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
 	"github.com/agglayer/aggkit/log"
+	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/urfave/cli/v2"
 )
@@ -40,6 +41,14 @@ func printStartupBanner(cfg *Config) {
 	log.Infof("OS/Arch:      %s/%s", v.OS, v.Arch)
 	log.Infof("Config file:  %s (sha256: %s)", cfg.ConfigPath, cfg.ConfigSHA256)
 	log.Infof("Command line: %s", shellQuoteArgs(os.Args))
+}
+
+// logDryRunBanner tells, at start, that --dry-run is on (info level: a warning carries a stack trace).
+func logDryRunBanner() {
+	log.Info("╔═══════════════════════════════════════════╗")
+	log.Info("║   DRY RUN: no remote writes               ║")
+	log.Info("╚═══════════════════════════════════════════╝")
+	log.Info("--dry-run: nothing is uploaded to the archive and no certificate is sent to the agglayer")
 }
 
 // shellQuoteArgs joins argv into a single, copy-pasteable command line,
@@ -72,6 +81,48 @@ func isShellSafeRune(r rune) bool {
 		(r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')
 }
 
+// FlagPendingClaimMessages is the CLI flag that overrides options.pendingClaimMessages (Step
+// PENDING_CLAIMS also lists the unclaimed pre-certificate L2→L1 messages).
+const FlagPendingClaimMessages = "pending-claim-messages"
+
+// FlagDryRun is the global CLI flag that turns every remote write off: Step UPLOAD plans the upload without
+// creating any object in the archive nor touching the output dir, and Step SUBMIT fails (ErrDryRun) instead
+// of sending the certificate to the agglayer. Reads (RPC, agglayer queries, archive reads) still happen.
+const FlagDryRun = "dry-run"
+
+// ErrDryRunInconclusive is returned by the dry run of a step when it cannot work out what the real step
+// would do, so it gives no verdict (Step UPLOAD: a database with a WAL that could not be checkpointed in a
+// copy).
+var ErrDryRunInconclusive = errors.New("dry-run inconclusive")
+
+// ErrDryRun is returned by a step that, with --dry-run, stopped right before a remote write the steps
+// after it depend on (Step SUBMIT: the certificate was not sent, so wait cannot run).
+var ErrDryRun = errors.New("dry-run")
+
+// FlagPermissive is the global CLI flag that lets the run go ahead past a safety check the config knowingly
+// skips. For now it only affects the delta Step F: with options.useAgglayerAdminToStepFCheck=false the
+// agglayer balance check is skipped (without the flag, that is an error). It never disables an enabled check.
+const FlagPermissive = "permissive"
+
+// permissiveHasEffect tells whether --permissive changes anything in this run: only a delta run whose
+// agglayer balance check is disabled in the config.
+func permissiveHasEffect(cfg *Config) bool {
+	return cfg.Options.DeltaMode && deltaStepFCheckSkipped(cfg)
+}
+
+// applyCLIOverrides applies the CLI flags that override config options, only when they are given.
+func applyCLIOverrides(c *cli.Context, cfg *Config) {
+	if c.Bool(FlagDryRun) {
+		cfg.Options.DryRun = true
+	}
+	if c.Bool(FlagPermissive) {
+		cfg.Options.Permissive = true
+	}
+	if c.IsSet(FlagPendingClaimMessages) {
+		cfg.Options.PendingClaimMessages = c.Bool(FlagPendingClaimMessages)
+	}
+}
+
 // Run is the CLI entry point.
 func Run(c *cli.Context) error {
 	ctx := context.Background()
@@ -90,14 +141,30 @@ func Run(c *cli.Context) error {
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
+	applyCLIOverrides(c, cfg)
 
 	printStartupBanner(cfg)
-
-	if err := os.MkdirAll(cfg.Options.OutputDir, dirPermissions); err != nil {
-		return fmt.Errorf("create output dir: %w", err)
+	if cfg.Options.DryRun {
+		logDryRunBanner()
+	}
+	if cfg.Options.Permissive && !permissiveHasEffect(cfg) {
+		log.Info("--" + FlagPermissive + " has no effect on this run: it only skips the delta Step F agglayer " +
+			"balance check when options.useAgglayerAdminToStepFCheck=false")
 	}
 
 	step := c.String("step")
+	if cfg.Options.DeltaMode {
+		// Before the output dir is created: a refused run leaves nothing behind.
+		if err := checkDeltaRunAllowed(cfg, step); err != nil {
+			return err
+		}
+	}
+	if err := ensureOutputDir(cfg, step); err != nil {
+		return err
+	}
+	if cfg.Options.DeltaMode {
+		return runDeltaSteps(ctx, cfg, step)
+	}
 	if step == "" || step == "all" {
 		return runAll(ctx, cfg)
 	}
@@ -106,27 +173,172 @@ func Run(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
+	return runStepList(ctx, cfg, step, steps)
+}
+
+// ensureOutputDir creates options.outputDir before the steps of the --step value raw run, unless this is a
+// dry run that writes nothing there (dryRunWritesNoOutput): a --dry-run upload must not leave an empty
+// directory behind when the path does not exist.
+func ensureOutputDir(cfg *Config, raw string) error {
+	if cfg.Options.DryRun && dryRunWritesNoOutput(cfg, raw) {
+		return nil
+	}
+	if err := os.MkdirAll(cfg.Options.OutputDir, dirPermissions); err != nil {
+		return fmt.Errorf("create output dir: %w", err)
+	}
+	return nil
+}
+
+// dryRunWritesNoOutput reports whether, with --dry-run, the steps of the --step value raw write nothing in
+// the output dir: only upload steps (which plan), optionally up to a submit, which fails with ErrDryRun so
+// nothing listed after it runs. Anything else (all, another step, a value that does not parse) writes there
+// or fails on its own, so the directory is created as usual.
+func dryRunWritesNoOutput(cfg *Config, raw string) bool {
+	parse := parseStepList
+	if cfg.Options.DeltaMode {
+		parse = deltaStepList
+	}
+	steps, err := parse(raw)
+	if err != nil {
+		return false
+	}
 	for _, s := range steps {
+		switch s {
+		case stepSubmit:
+			return true
+		case stepUpload:
+		default:
+			return false
+		}
+	}
+	return len(steps) > 0
+}
+
+// runStepList runs the steps parsed from the --step value raw in order, stopping at the first failure.
+// When the failed step is resumable (upload: everything before it already happened, e.g. the certificate
+// was submitted and settled, so re-running those steps is wrong), it logs the command line that resumes
+// the run from that step.
+func runStepList(ctx context.Context, cfg *Config, raw string, steps []string) error {
+	for i, s := range steps {
 		if err := runSingleStep(ctx, s, cfg); err != nil {
+			if s == stepUpload {
+				logResumeHint(raw, i, s)
+			}
 			return err
 		}
 	}
 	return nil
 }
 
-// orderedSteps is the canonical pipeline order used for range expansion.
-// "b" and "g" are aliases for their sub-steps and are handled in parseStepList; not listed here.
-var orderedSteps = []string{
-	"check", "0", "a", "b1", "b2", "b3", "c", "d", "e", "f", "g1", "g2", "h", "i", "sign", "submit", "wait",
+// logResumeHint logs the remaining steps and the command line to relaunch from the step at index failedIdx
+// of the expansion of raw.
+func logResumeHint(raw string, failedIdx int, failed string) {
+	resume, err := resumeStepArg(raw, failedIdx)
+	if err != nil {
+		log.Warnf("Step %s failed; could not compute the resume command: %v", failed, err)
+		return
+	}
+	remaining, err := parseStepList(resume)
+	if err != nil {
+		log.Warnf("Step %s failed; could not compute the resume command: %v", failed, err)
+		return
+	}
+	log.Warnf("Step %s failed. The previous steps completed; do not re-run them. Remaining steps: %s",
+		failed, strings.Join(remaining, ", "))
+	log.Warnf("Fix the cause and resume from %s with: %s", failed,
+		shellQuoteArgs(withStepArg(os.Args, resume)))
 }
 
-// lastAutoStep is the implicit end for open ranges (X-).
-// "submit" and "wait" must always be specified explicitly.
+// resumeStepArg rewrites the --step value raw so that it starts at the step at index failedIdx of its
+// expansion (parseStepList), keeping everything after it as written: the tokens before the one that
+// produced that step are dropped, and that token is cut there. A range keeps its end, so an open range
+// stays open and still reaches whatever steps follow in the pipeline:
+//
+//	"submit-"             (failed upload) → "upload-"
+//	"upload-"                             → "upload-"
+//	"submit,wait,upload"                  → "upload"
+//	"sign-upload"                         → "upload"
+//	"submit-upload,x"                     → "upload,x"
+func resumeStepArg(raw string, failedIdx int) (string, error) {
+	var tokens []string
+	for _, token := range strings.Split(raw, ",") {
+		if token = strings.TrimSpace(token); token != "" {
+			tokens = append(tokens, token)
+		}
+	}
+	pos := 0
+	for t, token := range tokens {
+		expanded, err := parseStepList(token)
+		if err != nil {
+			return "", err
+		}
+		if failedIdx >= pos+len(expanded) {
+			pos += len(expanded)
+			continue
+		}
+		failed := expanded[failedIdx-pos]
+		head := failed
+		if strings.Contains(token, "-") {
+			to := strings.TrimSpace(strings.SplitN(token, "-", splitInTwo)[1])
+			switch {
+			case to == "":
+				head = failed + "-"
+			case aliasRangeEnd(to) != failed:
+				head = failed + "-" + to
+			}
+		}
+		return strings.Join(append([]string{head}, tokens[t+1:]...), ","), nil
+	}
+	return "", fmt.Errorf("step index %d out of range for --step %q", failedIdx, raw)
+}
+
+// withStepArg returns a copy of args with the --step value replaced by step (appended when absent).
+// It accepts the forms urfave/cli does: --step v, --step=v, -step v, -step=v.
+func withStepArg(args []string, step string) []string {
+	out := append([]string(nil), args...)
+	for i, a := range out {
+		switch a {
+		case "--step", "-step":
+			if i+1 < len(out) {
+				out[i+1] = step
+				return out
+			}
+		}
+		for _, prefix := range []string{"--step=", "-step="} {
+			if strings.HasPrefix(a, prefix) {
+				out[i] = prefix + step
+				return out
+			}
+		}
+	}
+	return append(out, "--step", step)
+}
+
+// orderedSteps is the canonical pipeline order used for range expansion.
+// "b" and "g" are aliases for their sub-steps and are handled in parseStepList; not listed here.
+// "pending_claims" is deliberately absent too: it is standalone (it needs the Step G2 output but nothing
+// depends on it), so it cannot be part of a range and `--step pending_claims` runs it alone.
+var orderedSteps = []string{
+	"check", "0", "a", "b1", "b2", "b3", "c", "d", "e", "f", "g1", "g2", "h", "i", "sign", stepSubmit, stepWait,
+	stepUpload,
+}
+
+// lastAutoStep is the implicit end of an open range (X-) that starts at or before it, so `f-` never submits
+// by surprise. An open range that starts at a post-submission step (submit, wait, upload) runs to the end of
+// orderedSteps instead: `submit-` = submit, wait, upload.
 const lastAutoStep = "sign"
 
+// stepSubmit is the explicit-only step that sends the certificate to the agglayer.
+const stepSubmit = "submit"
+
+// stepWait is the explicit-only step that waits for the certificate to settle.
+const stepWait = "wait"
+
 // parseStepList splits a comma-separated step list, expanding range notation.
-// "f-i"  → ["f", "g", "h", "i"]
-// "f-"   → ["f", "g", "h", "i", "sign", "submit", "wait"]
+// "f-i"  → ["f", "g1", "g2", "h", "i"]
+// "f-"   → ["f", "g1", "g2", "h", "i", "sign"] (an open range starting before submit stops at sign)
+// "submit-" → ["submit", "wait", "upload"] (one starting at submit, wait or upload runs to the end)
+// "submit-upload", "sign-upload" → explicit ends may include the post-submission steps
 // "h, i, sign" → ["h", "i", "sign"]
 // "b"    → ["b1", "b2", "b3"] (alias for all three sub-steps)
 // "g"    → ["g1", "g2"] (alias for both sub-steps)
@@ -195,7 +407,7 @@ func expandStepRange(token string) ([]string, error) {
 		return nil, fmt.Errorf("unknown step in range %q: %q", token, from)
 	}
 
-	// Open range: stop at lastAutoStep (submit/wait require explicit opt-in).
+	// Open range: stop at lastAutoStep (the post-submission steps require explicit opt-in).
 	toIdx := -1
 	for i, s := range orderedSteps {
 		if s == lastAutoStep {
@@ -203,8 +415,8 @@ func expandStepRange(token string) ([]string, error) {
 			break
 		}
 	}
-	// When the range starts at or after submit/wait (i.e. past lastAutoStep), the user has
-	// explicitly opted into those steps, so an open range extends to the last step instead.
+	// When the range starts at a post-submission step (past lastAutoStep: submit, wait, upload), the user has
+	// explicitly opted into them, so an open range extends to the last step (upload) instead.
 	if fromIdx > toIdx {
 		toIdx = len(orderedSteps) - 1
 	}
@@ -591,8 +803,11 @@ func logPipelineConfig(cfg *Config) {
 
 func runSingleStep(ctx context.Context, step string, cfg *Config) error {
 	dir := cfg.Options.OutputDir
-	if err := os.MkdirAll(dir, dirPermissions); err != nil {
-		return fmt.Errorf("create output dir: %w", err)
+	// A dry run of submit or upload writes nothing, not even an empty output dir.
+	if !cfg.Options.DryRun || (step != stepSubmit && step != stepUpload) {
+		if err := os.MkdirAll(dir, dirPermissions); err != nil {
+			return fmt.Errorf("create output dir: %w", err)
+		}
 	}
 
 	switch step {
@@ -630,13 +845,18 @@ func runSingleStep(ctx context.Context, step string, cfg *Config) error {
 		return runSingleI(ctx, cfg, dir)
 	case "sign":
 		return runSingleSign(ctx, cfg, dir)
-	case "submit":
+	case stepSubmit:
 		return runSingleSubmit(ctx, cfg, dir)
-	case "wait":
+	case stepWait:
 		return runSingleWait(ctx, cfg, dir)
+	case "pending_claims":
+		return runSinglePending(ctx, cfg, dir)
+	case stepUpload:
+		return runUpload(ctx, cfg, runarchive.Open)
 	default:
 		return fmt.Errorf(
-			"unknown step: %s (use check, 0, a, b, b1, b2, b3, c, d, e, f, g, g1, g2, h, i, sign, submit, wait, or all)",
+			"unknown step: %s (use check, 0, a, b, b1, b2, b3, c, d, e, f, g, g1, g2, h, i, sign, submit, wait, "+
+				"pending_claims, upload, or all)",
 			step,
 		)
 	}
@@ -914,6 +1134,25 @@ func runSingleWait(ctx context.Context, cfg *Config, dir string) error {
 		return err
 	}
 	return saveJSON(dir, fileStepWaitResult, result)
+}
+
+// runSinglePending runs Step PENDING_CLAIMS and writes step-pending-l2-bridges.json. It needs the local exit
+// tree DB and the bridge exit count Step G2 wrote; it is not part of runAll.
+func runSinglePending(ctx context.Context, cfg *Config, dir string) error {
+	var gResult StepGResult
+	if err := loadJSON(dir, fileStepGNewLocalExitRoot, &gResult); err != nil {
+		return fmt.Errorf("load step G result (run step g first): %w", err)
+	}
+	pending, err := RunStepPending(ctx, cfg, pendingDBPath(dir), &gResult)
+	if err != nil {
+		return err
+	}
+	if fileExists(filepath.Join(dir, runarchive.ManifestFile)) {
+		log.Warnf("⚠️  %s was already archived (--step %s): %s is NOT in that archive, which cannot be changed "+
+			"(the run's prefix is fixed by its certificate height); run pending_claims before uploading",
+			dir, stepUpload, FileStepPendingBridges)
+	}
+	return saveJSON(dir, FileStepPendingBridges, pending)
 }
 
 func runSingleF(ctx context.Context, cfg *Config, dir string) error {

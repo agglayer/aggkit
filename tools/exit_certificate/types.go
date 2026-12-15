@@ -117,6 +117,10 @@ type SCLockedValue struct {
 	// PendingSCLockedBalance is the net SC-locked value that requires a bridge exit to
 	// exitAddress: TotalSCLockedBalance − ERC20HoldersCovered.
 	PendingSCLockedBalance string `json:"pendingSCLockedBalance"`
+	// RecoveredSCLockedBalance is the part of the SC-locked value already released to its rightful owners by
+	// the recoveries step (delta mode), which has been subtracted from PendingSCLockedBalance. Empty until a
+	// recovery is applied.
+	RecoveredSCLockedBalance string `json:"recoveredSCLockedBalance,omitempty"`
 }
 
 // StepAResult holds the output of Step A (address discovery via state dump + Transfer logs).
@@ -274,6 +278,10 @@ type TokenBalanceCheck struct {
 	// (options.skipSCLockedValue) and discounted from this token's LBT/agglayer amounts before the
 	// comparison (see discountSkippedSCLocked). Empty when no discount was applied.
 	SkippedSCLockedAmount string `json:"skippedSCLockedAmount,omitempty"`
+	// AgglayerBalanceCheckSkipped is true when this token was NOT compared against the agglayer balance
+	// (delta mode, options.useAgglayerAdminToStepFCheck=false with --permissive): AgglayerAmount is empty
+	// and Match is false because nothing was compared. Absent otherwise.
+	AgglayerBalanceCheckSkipped bool `json:"agglayerBalanceCheckSkipped,omitempty"`
 	// RemainingBalance is the cap budget for this token: min(LBT, agglayer), minus the omitted
 	// SC-locked amount when options.skipSCLockedValue discounts it.
 	// Not persisted to JSON; used internally by capCertificateExits.
@@ -289,6 +297,9 @@ type StepFResult struct {
 	// Bridge exits are trimmed so their per-token sum equals min(agglayer, lbt); the allocation
 	// order is controlled by Options.CapMode (see capCertificateExits).
 	CappedCertificate *agglayertypes.Certificate `json:"cappedCertificate,omitempty"`
+	// AgglayerBalanceCheckSkipped is true when the delta Step F did not query the agglayer
+	// (options.useAgglayerAdminToStepFCheck=false with --permissive): Checks only carry the exits' sums.
+	AgglayerBalanceCheckSkipped bool `json:"agglayerBalanceCheckSkipped,omitempty"`
 }
 
 // StepCheckResult holds the output of Step CHECK (prerequisite verification).
@@ -341,6 +352,9 @@ type StepGResult struct {
 	// BridgeEvent the replay emitted for the exit). Step I applies these values to each
 	// BridgeExit.Metadata before finalising the certificate.
 	BridgeExitMetadata [][]byte `json:"bridgeExitMetadata,omitempty"`
+	// FirstDepositCount is the leaf index of the first bridge exit the delta mode appended to the
+	// previous run's tree (delta mode only; zero otherwise).
+	FirstDepositCount uint32 `json:"firstDepositCount,omitempty"`
 }
 
 // StepHResult holds the output of Step H (PreviousLocalExitRoot and next height from agglayer).

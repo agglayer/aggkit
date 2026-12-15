@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/agglayer/aggkit/aggoracle"
 	aggsendertypes "github.com/agglayer/aggkit/aggsender/types"
 	aggkitcommon "github.com/agglayer/aggkit/common"
 	"github.com/agglayer/aggkit/config/types"
@@ -39,6 +40,16 @@ func TestLoadDefaultConfig(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, cfg)
 	require.Equal(t, aggkittypes.FinalizedBlock, cfg.ReorgDetectorL1.FinalizedBlock)
+	require.Equal(t, aggkittypes.FinalizedBlock, cfg.BridgeL2Sync.BlockFinality)
+	require.Equal(t, aggkittypes.FinalizedBlock, cfg.ClaimL2Sync.BlockFinality)
+	require.Equal(t, "127.0.0.1", cfg.AdminREST.Host)
+	require.Equal(t, int64(1024*1024), cfg.PublicREST.MaxRequestBodyBytes)
+	require.Equal(t, int64(1024*1024), cfg.AdminREST.MaxRequestBodyBytes)
+	require.Equal(t, uint64(10000), cfg.ClaimL1Sync.APIMaxBlockRange)
+	require.Equal(t, uint64(1000), cfg.ClaimL1Sync.APIMaxClaims)
+	require.Equal(t, uint64(10000), cfg.ClaimL2Sync.APIMaxBlockRange)
+	require.Equal(t, uint64(1000), cfg.ClaimL2Sync.APIMaxClaims)
+	require.Equal(t, aggkittypes.FinalizedBlock, cfg.L2GERSync.BlockFinality)
 	require.Equal(t, AggsenderrollupAddr, cfg.AggSender.RollupManagerAddr.String())
 	require.Equal(t, cfg.AggSender.AgglayerClient.Cached, false)
 	require.Equal(t, cfg.AggSender.AgglayerClient.GRPC.RequestTimeout.Duration, 300*time.Second)
@@ -67,7 +78,16 @@ func TestLoadDefaultConfig(t *testing.T) {
 	require.Equal(t, cfg.Profiling.ProfilingHost, "localhost")
 	require.Equal(t, cfg.Profiling.ProfilingPort, 6060)
 	require.Equal(t, cfg.Validator.EnableRPC, false)
-	require.Equal(t, cfg.Validator.ServerConfig.EnableReflection, true)
+	require.Equal(t, "127.0.0.1", cfg.Validator.ServerConfig.Host,
+		"the validator gRPC server must only listen on loopback by default")
+	require.Equal(t, false, cfg.Validator.ServerConfig.EnableReflection,
+		"gRPC reflection must be disabled by default")
+	require.Equal(t, 9437184, cfg.Validator.ServerConfig.MaxDecodingMessageSize)
+	require.Equal(t, 8, cfg.Validator.ServerConfig.MaxConcurrentRequests)
+	require.Equal(t, uint32(100), cfg.Validator.ServerConfig.MaxConcurrentStreams)
+	require.Equal(t, 5.0, cfg.Validator.ServerConfig.MaxRequestsPerSecondPerPeer)
+	require.Equal(t, 20, cfg.Validator.ServerConfig.MaxRequestsBurstPerPeer)
+	require.Equal(t, time.Minute, cfg.Validator.ProposerRequestMaxClockSkew.Duration)
 	require.Equal(t, cfg.Validator.AgglayerClient.Cached, true)
 	require.Equal(t, cfg.Validator.AgglayerClient.ConfigurationCache.Capacity, uint64(100))
 	require.Equal(t,
@@ -87,7 +107,67 @@ func TestLoadDefaultConfig(t *testing.T) {
 	cfgL2Multidownloader.BlockFinality = aggkittypes.LatestBlock
 	cfgL2Multidownloader.Enabled = false
 	require.Equal(t, cfgL2Multidownloader, cfg.L2Multidownloader)
+	// Downloader defaults to the multidownloader in the L1 synchronizers and to legacy in the L2
+	// ones (the only one they support), independently per section
+	require.Equal(t, types.Multidownloader, cfg.BridgeL1Sync.Downloader)
+	require.Equal(t, types.Multidownloader, cfg.ClaimL1Sync.Downloader)
+	require.Equal(t, types.LegacyDownloader, cfg.BridgeL2Sync.Downloader)
+	require.Equal(t, types.LegacyDownloader, cfg.ClaimL2Sync.Downloader)
 	require.Nil(t, cfg.L2NetworkConfig.InitialLER)
+	// AggOracle defaults: auto mode and a valid committee v2 section
+	require.Equal(t, aggoracle.ModeAuto, cfg.AggOracle.Mode)
+	require.Equal(t, 5*time.Second, cfg.AggOracle.CommitteeV2.RequestTimeout.Duration)
+	require.Equal(t, 5*time.Second, cfg.AggOracle.CommitteeV2.CollectRetryInterval.Duration)
+	require.Equal(t, 3, cfg.AggOracle.CommitteeV2.MaxInjectAttempts)
+	require.Equal(t, time.Duration(0), cfg.AggOracle.CommitteeV2.PendingGERTimeout.Duration)
+	require.Empty(t, cfg.AggOracle.CommitteeV2.ValidatorURLOverrides)
+	require.NoError(t, cfg.AggOracle.Validate())
+}
+
+func TestLoadConfigDownloaderSelector(t *testing.T) {
+	t.Run("defaults to legacy when the selector is missing", func(t *testing.T) {
+		cfg, err := LoadFileFromString("[BridgeL1Sync]\n", ConfigType)
+		require.NoError(t, err)
+		require.Empty(t, cfg.BridgeL1Sync.Downloader)
+		require.True(t, cfg.BridgeL1Sync.Downloader.IsLegacy())
+		require.True(t, cfg.ClaimL1Sync.Downloader.IsLegacy())
+	})
+
+	t.Run("bridge and claim selectors are independent", func(t *testing.T) {
+		cfg, err := LoadFileFromString(`
+[BridgeL1Sync]
+Downloader = "multidownloader"
+[ClaimL1Sync]
+Downloader = "legacy"
+[BridgeL2Sync]
+Downloader = "legacy"
+[ClaimL2Sync]
+Downloader = "legacy"
+`, ConfigType)
+		require.NoError(t, err)
+		require.Equal(t, types.Multidownloader, cfg.BridgeL1Sync.Downloader)
+		require.Equal(t, types.LegacyDownloader, cfg.ClaimL1Sync.Downloader)
+		require.Equal(t, types.LegacyDownloader, cfg.BridgeL2Sync.Downloader)
+		require.Equal(t, types.LegacyDownloader, cfg.ClaimL2Sync.Downloader)
+	})
+
+	t.Run("case-insensitive and trimmed", func(t *testing.T) {
+		cfg, err := LoadFileFromString(`
+[BridgeL1Sync]
+Downloader = " MultiDownloader "
+`, ConfigType)
+		require.NoError(t, err)
+		require.Equal(t, types.Multidownloader, cfg.BridgeL1Sync.Downloader)
+	})
+
+	t.Run("invalid value is rejected while decoding", func(t *testing.T) {
+		_, err := LoadFileFromString(`
+[BridgeL1Sync]
+Downloader = "bogus"
+`, ConfigType)
+		require.Error(t, err)
+		require.ErrorContains(t, err, "invalid Downloader")
+	})
 }
 
 func TestLoadConfigWithSaveConfigFile(t *testing.T) {
@@ -199,6 +279,50 @@ StoragePath = "/tmp/aggkit/autoclaim.sqlite"
 	cfg, err = LoadFile(filesData, "", true, true)
 	require.NoError(t, err)
 	require.NotNil(t, cfg)
+}
+
+func TestLoadConfigWithRemovedRPCSection(t *testing.T) {
+	// A config that still carries the removed [RPC] section loads, and the section is ignored.
+	filesData := []FileData{{Name: "rpc.toml", Content: `
+[RPC]
+Host = "0.0.0.0"
+Port = 5576
+ReadTimeout = "2s"
+WriteTimeout = "2s"
+MaxRequestsPerIPAndSecond = 10
+`}}
+	cfg, err := LoadFile(filesData, "", true, false)
+	require.NoError(t, err)
+	require.NotNil(t, cfg)
+	require.Equal(t, "127.0.0.1", cfg.AdminREST.Host)
+
+	keys := []string{"rpc.host", "rpc.port", "rpc.readtimeout", "publicrest.port"}
+	require.NoError(t, checkDeprecatedFields(keys))
+	rule := getDeprecatedField("rpc.host", deprecatedFieldsOnConfig)
+	require.NotNil(t, rule)
+	require.True(t, rule.WarnOnly)
+	require.Equal(t, rpcSectionDeprecatedHint, rule.Reason)
+	require.Nil(t, getDeprecatedField("l1networkconfig.rpc.url", deprecatedFieldsOnConfig))
+}
+
+func TestLoadConfigWithRemovedEnableAggOracleCommittee(t *testing.T) {
+	// The flag selected the old AggOracleCommittee (v1), which is not supported anymore. Many configurations still have
+	// it (false is what they generate), so it must not stop aggkit: it is only a warning. A v1 that is still in use is
+	// refused by the AggOracle when it detects the mode.
+	for _, value := range []string{"false", "true"} {
+		t.Run(value, func(t *testing.T) {
+			filesData := []FileData{{Name: "aggoracle.toml", Content: "[AggOracle]\nEnableAggOracleCommittee = " + value + "\n"}}
+			cfg, err := LoadFile(filesData, "", true, false)
+			require.NoError(t, err)
+			require.NotNil(t, cfg)
+			require.Equal(t, aggoracle.ModeAuto, cfg.AggOracle.Mode, "the flag has no effect")
+		})
+	}
+
+	rule := getDeprecatedField("AggOracle.EnableAggOracleCommittee", deprecatedFieldsOnConfig)
+	require.NotNil(t, rule)
+	require.True(t, rule.WarnOnly)
+	require.Contains(t, rule.Reason, "AggOracle.Mode")
 }
 
 func TestLoadConfigWithDeprecatedFields(t *testing.T) {

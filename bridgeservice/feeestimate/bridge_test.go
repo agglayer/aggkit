@@ -30,7 +30,7 @@ type fakeBridgesReader struct {
 }
 
 func (f *fakeBridgesReader) GetBridgesPaged(
-	_ context.Context, page, pageSize uint32, _ *uint64, _ []uint32, _ string,
+	_ context.Context, page, pageSize uint32, _ *uint64, _ []uint32, _, _ string,
 ) ([]*bridgesync.Bridge, int, error) {
 	f.getCalls.Add(1)
 	f.mu.Lock()

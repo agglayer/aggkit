@@ -64,7 +64,7 @@ type Env struct {
 	Clients          ClientsConfig
 	Keys             KeysConfig
 	EnvDir           string
-	AggsenderRPCURL  string // External URL of the aggsender JSON-RPC endpoint
+	AggsenderAPIURL  string // External URL of the aggkit PublicREST API endpoint
 	envName          ENVName
 	bridgeServiceURL string // Used by StartAggkit to wait for bridge readiness
 	aggkitDataDir    string // Host path of the aggkit container's /tmp bind-mount
@@ -97,6 +97,8 @@ type L1Config struct {
 type L1Contracts struct {
 	RollupManager *agglayermanager.Agglayermanager
 	Bridge        *agglayerbridge.Agglayerbridge
+	// BridgeAddress is the address of Bridge, the canonical L1 bridge contract
+	BridgeAddress common.Address
 }
 
 // L2Config contains L2 network configuration
@@ -117,8 +119,8 @@ type L2Config struct {
 	BridgeServiceURL string
 	// Keys is the pool of pre-funded keys for this L2 network.
 	Keys *KeyPool
-	// AggsenderRPCURL is the external aggsender JSON-RPC URL for this L2 network.
-	AggsenderRPCURL string
+	// AggsenderAPIURL is the external base URL of this L2 network's aggkit PublicREST API.
+	AggsenderAPIURL string
 }
 
 // L2Contracts contains initialized L2 contract bindings
@@ -212,10 +214,9 @@ type summaryL2Network struct {
 			} `json:"http_rpc"`
 		} `json:"op-reth"`
 		Aggkit struct {
-			RPC struct {
-				External string `json:"external"`
-			} `json:"rpc"`
-			BridgeService struct {
+			// RESTAPI is the external base URL of the aggkit REST server. It serves the
+			// bridge service, the aggsender and the claim sync APIs.
+			RESTAPI struct {
 				External string `json:"external"`
 			} `json:"rest_api"`
 		} `json:"aggkit"`
@@ -406,6 +407,7 @@ func LoadEnv(ctx context.Context, envName ENVName) (*Env, error) {
 			Contracts: L1Contracts{
 				RollupManager: rollupManager,
 				Bridge:        bridgeContract,
+				BridgeAddress: bridgeAddr,
 			},
 			Transactor: l1Transactor,
 		},
@@ -425,7 +427,7 @@ func LoadEnv(ctx context.Context, envName ENVName) (*Env, error) {
 			SovereignAdmin: sovereignAdminKey,
 		},
 		EnvDir:           envDir,
-		AggsenderRPCURL:  l2A.AggsenderRPCURL,
+		AggsenderAPIURL:  l2A.AggsenderAPIURL,
 		envName:          envName,
 		bridgeServiceURL: l2A.BridgeServiceURL,
 		aggkitDataDir:    aggkit001DataDir(envDir),
@@ -457,7 +459,7 @@ func loadL2Config(ctx context.Context, summary summaryJSON, networkKey string) (
 
 	// Create bridge service client scoped to this L2 network
 	bridgeServiceClient := client.New(client.Config{
-		BaseURL: l2Network.Services.Aggkit.BridgeService.External,
+		BaseURL: l2Network.Services.Aggkit.RESTAPI.External,
 	})
 
 	// Initialize L2 contracts
@@ -545,9 +547,9 @@ func loadL2Config(ctx context.Context, summary summaryJSON, networkKey string) (
 		Transactor:       l2Transactor,
 		Client:           l2Client,
 		BridgeService:    bridgeServiceClient,
-		BridgeServiceURL: l2Network.Services.Aggkit.BridgeService.External,
+		BridgeServiceURL: l2Network.Services.Aggkit.RESTAPI.External,
 		Keys:             l2KeyPool,
-		AggsenderRPCURL:  l2Network.Services.Aggkit.RPC.External,
+		AggsenderAPIURL:  l2Network.Services.Aggkit.RESTAPI.External,
 	}, nil
 }
 
@@ -902,6 +904,61 @@ func (e *Env) RestartService(ctx context.Context, service string) error {
 	return nil
 }
 
+// StopService stops a single compose service of this environment, keeping its container (and so
+// whatever it wrote inside it) for a later StartService.
+func (e *Env) StopService(ctx context.Context, service string) error {
+	return e.composeServiceCmd(ctx, "stop", service)
+}
+
+// StartService starts a compose service stopped with StopService. Like RestartService, it does not
+// wait for the service to become ready.
+func (e *Env) StartService(ctx context.Context, service string) error {
+	return e.composeServiceCmd(ctx, "start", service)
+}
+
+// CopyFromService copies a file out of the container of a compose service (running or stopped) to
+// hostPath, with "docker compose cp".
+func (e *Env) CopyFromService(ctx context.Context, service, containerPath, hostPath string) error {
+	return e.composeServiceCmd(ctx, "cp", service+":"+containerPath, hostPath)
+}
+
+// RecreateService recreates the container of a single compose service ("docker compose up -d
+// --no-deps --force-recreate") with composeEnv ("NAME=value") added to the environment compose
+// resolves the variables of docker-compose.yml with. It is how a test runs a service with a config
+// file rendered outside the repo (see AGGKIT_001_CONFIG / AGGKIT_PROXY_002_CONFIG in the
+// anvil-2chains compose file) without touching the tracked one; called with no composeEnv it puts
+// the service back on its defaults. Whatever the old container wrote inside itself is lost; bind
+// mounts are kept. It does not wait for the service to become ready.
+func (e *Env) RecreateService(ctx context.Context, service string, composeEnv ...string) error {
+	cmd := newDockerComposeCmd(ctx, e.EnvDir, "up", "-d", "--no-deps", "--force-recreate", service)
+	cmd.Env = append(cmd.Env, composeEnv...)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("docker compose up --force-recreate %s: %w\nOutput:\n%s", service, err, string(output))
+	}
+	return nil
+}
+
+// WaitForBridgeServiceOfAggkit waits until the bridge service of aggkit-001 answers, e.g. after
+// RecreateService.
+func (e *Env) WaitForBridgeServiceOfAggkit(ctx context.Context) error {
+	return waitForBridgeService(ctx, e.bridgeServiceURL)
+}
+
+// composeServiceCmd runs "docker compose <args>" for this environment and returns its output in the
+// error when it fails.
+func (e *Env) composeServiceCmd(ctx context.Context, args ...string) error {
+	cmd := newDockerComposeCmd(ctx, e.EnvDir, args...)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("docker compose %s: %w\nOutput:\n%s", strings.Join(args, " "), err, string(output))
+	}
+	if len(output) > 0 {
+		log.Debugf("docker compose %s output:\n%s\n", strings.Join(args, " "), string(output))
+	}
+	return nil
+}
+
 // RestartAggkitProxyWithConfig rewrites the aggkit-proxy config with editFn and restarts the
 // aggkit-proxy service so it picks the change up. It does not wait for readiness: callers poll the
 // tracker health endpoint (see waitForTrackerReady in the e2e test package).
@@ -1014,7 +1071,7 @@ func waitForServices(ctx context.Context, summary *summaryJSON) error {
 		}
 
 		// Wait for bridge service to be ready
-		if err := waitForBridgeService(ctx, l2Network.Services.Aggkit.BridgeService.External); err != nil {
+		if err := waitForBridgeService(ctx, l2Network.Services.Aggkit.RESTAPI.External); err != nil {
 			return fmt.Errorf("wait for bridge service (network %s): %w", key, err)
 		}
 	}

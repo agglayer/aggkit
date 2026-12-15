@@ -36,6 +36,13 @@ type BridgeInfo struct {
 	Amount *big.Int
 	// BlockTimestamp is the timestamp of the block, on the origin network, where the BridgeEvent was emitted
 	BlockTimestamp uint64
+	// BlockFinalized is whether BlockNumber is final on the origin network (it can no longer be
+	// removed by a reorg). Unlike every other field here it is not an immutable fact resolved
+	// once: it starts false and the engine flips it to true (never back) once the finality
+	// resolver proves the bridge tx final in BlockNumber (see CheckOrigin), or once the claim is
+	// final, which implies it (see FinalizeClaim). While it is false the engine re-checks on every
+	// tick that BlockHash is still canonical. Served as BridgeStatus.block_finalized
+	BlockFinalized bool
 }
 
 // BridgeType derives the direction of the bridge from its origin and destination networks

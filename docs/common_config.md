@@ -146,6 +146,7 @@ When rate limiting is enabled, if the number of requests exceeds `NumRequests` w
 | Port | int | Port number the REST service is accessible on |
 | ReadTimeout | types.Duration | HTTP server read timeout |
 | WriteTimeout | types.Duration | HTTP server write timeout |
+| MaxRequestBodyBytes | int64 | Maximum request body size in bytes; `0` applies the default (1 MiB) |
 | MaxRequestsPerIPAndSecond | float64 | Unused; kept for config compatibility. See below |
 | CORS | CORSConfig | Cross-Origin Resource Sharing settings for this REST service. See below |
 
@@ -153,6 +154,19 @@ When rate limiting is enabled, if the number of requests exceeds `NumRequests` w
 (unlimited). If you need per-IP request throttling, apply it at the fronting reverse proxy / API gateway / ingress —
 that is also where it is most effective, since a service sitting behind a proxy typically sees every client as the
 proxy's single IP, making in-process per-IP limiting ineffective anyway.
+
+`MaxRequestBodyBytes` caps how much of a request body a REST server reads, so memory use stays predictable. Its
+default is `1048576` (1 MiB) and `0` applies that default. A request that declares a larger body is answered `413`
+before its handler runs, and a handler reading a larger streamed body stops at the limit and answers `413`.
+
+`AdminREST` binds `127.0.0.1` by default, while `PublicREST` binds `0.0.0.0`. To reach the admin API from
+another machine, set `[AdminREST] Host = "0.0.0.0"` (or any other interface) explicitly; do that only where
+the operator API is meant to be reachable. The admin API has no access control of its own: when the
+configured host is not a loopback address aggkit logs one startup warning, and access should be restricted
+at the network or proxy level. The proxy's `[REST]` section backs the bridge service in that
+process. The former `[RPC]` section (the JSON-RPC server config from `github.com/0xPolygon/cdk-rpc`) is no
+longer used: aggkit ignores it and logs a warning, since its endpoints are now served by `PublicREST` and
+`AdminREST` (see [REST API](./rest_api.md)).
 
 ### CORSConfig
 
@@ -180,11 +194,6 @@ AllowCredentials = false
 MaxAge = "12h"
 ```
 
-Note that the `[RPC]` section is **not** a `RESTConfig`: it is the JSON-RPC server config from
-`github.com/0xPolygon/cdk-rpc`, whose `MaxRequestsPerIPAndSecond` **is** enforced (via tollbooth). There, `0` does
-not mean unlimited — `tollbooth.NewLimiter(0, ...)` produces a limiter with a burst of 1 and no refill, i.e. one
-request per IP ever. Its default stays `10`.
-
 ## RPCClientConfig
 
 `RPCClientConfig` configures the JSON-RPC client used to connect to Ethereum nodes. It is used in multiple places, notably `[L1NetworkConfig.RPC]` (L1 node) and `[Common.L2RPC]` (L2 node).
@@ -195,6 +204,7 @@ request per IP ever. Its default stays `10`.
 | `Mode` | `string` | `""` | Client mode: `""` or `"basic"` for standard nodes, `"op"` for Optimism nodes |
 | `HashFromJSON` | `bool` | `false` | When `true`, fetches block hashes via JSON-RPC (`eth_getBlockByNumber`). When `false`, computes them locally from the RLP-encoded header (go-ethereum default). Enable this for nodes where RLP hashing does not match the canonical block hash |
 | `BatchBlockHeaderRetrieval` | `bool` | `true` | When `true`, uses JSON-RPC batch requests to fetch block headers in bulk (faster). Disable if the node does not support batch calls |
+| `SupportNonEthereumWithMaxGapsInBlocks` | `uint64` | `0` | **Exceptional, non-standard setting; leave at `0` on regular EVM chains.** Maximum number of previous blocks to look back when a block below the chain head is missing (`eth_getBlockByNumber` returns `null`), as on networks with non contiguous block numbers. The nearest previous existing block is used instead. Set it **above the longest run of consecutive missing blocks** of the network (e.g. on Solana, skipped slots mostly come in whole 4-slot leader windows, with occasional runs of 8–16): the lookback stops at the first existing block, so a larger value only costs extra `eth_getBlockByNumber` calls when a run is that long. If a run is longer than the value, the header retrieval fails with `no block found in the previous N blocks` and the syncer retries the same block every `RetryAfterErrorPeriod` (forever with the default `MaxRetryAttemptsAfterError = -1`). `0` disables it (a missing block is an error and the sync retries). **Only set it in `[Common.L2RPC]`, and keep `[L2Multidownloader] Enabled = false` (the default)**: the multidownloader (the default L1 sync, and the L2 one if enabled) refuses a non-zero value at startup |
 | `RetryMode` | `string` | `"backoff"` | Retry strategy: `"backoff"` for exponential backoff, `"delays"` for fixed delay list, `""` for no retries |
 | `MaxRetries` | `int` | `5` | Maximum number of retry attempts |
 | `InitialBackoff` | `duration` | `5s` | Initial wait time before the first retry (backoff mode) |

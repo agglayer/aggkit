@@ -205,7 +205,7 @@ func newMapHealthChecker(healthy map[string]bool) *mapHealthChecker {
 	return &mapHealthChecker{healthy: healthy}
 }
 
-func (m *mapHealthChecker) IsHealthy(_ context.Context, baseURL string) bool {
+func (m *mapHealthChecker) IsHealthy(_ context.Context, _ uint32, baseURL string) bool {
 	return m.healthy[baseURL]
 }
 
@@ -225,4 +225,16 @@ func testLogger() *log.Logger {
 // that exercise the priority/health-gating logic directly without a real on-chain log.
 func dummyLog() types.Log {
 	return types.Log{}
+}
+
+// isWatchedAddr reports whether addr is registered in the finder's routing table. discoverRollup
+// writes addrToNetworkID from the listener goroutine under cache.mu, so tests must read it through
+// this helper (read lock) instead of touching the map bare, or -race reports a read/write conflict.
+func isWatchedAddr(f *finder, addr common.Address) bool {
+	f.cache.mu.RLock()
+	defer f.cache.mu.RUnlock()
+
+	_, ok := f.addrToNetworkID[addr]
+
+	return ok
 }

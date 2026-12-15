@@ -2,6 +2,7 @@ package validator
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	nodev1 "buf.build/gen/go/agglayer/agglayer/protocolbuffers/go/agglayer/node/types/v1"
@@ -10,6 +11,7 @@ import (
 	agglayertypes "github.com/agglayer/aggkit/agglayer/types"
 	"github.com/agglayer/aggkit/aggsender/types"
 	v1 "github.com/agglayer/aggkit/aggsender/validator/proto/v1"
+	aggkitcommon "github.com/agglayer/aggkit/common"
 	"github.com/agglayer/aggkit/grpc"
 	"github.com/ethereum/go-ethereum/common"
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -56,23 +58,42 @@ func (v *ValidatorClient) ValidateCertificate(
 	previousCertificateID *common.Hash, // can be nil if there is no previous certificate
 	certificate *agglayertypes.Certificate,
 	lastL2BlockInCert uint64,
+	proposerSignature []byte,
+	requestTimestamp uint64,
 ) ([]byte, error) {
 	protoCert, err := agglayergrpc.ConvertCertToProtoCertificate(certificate)
 	if err != nil {
 		return nil, err
 	}
 
-	response, err := v.client.ValidateCertificate(ctx, &v1.ValidateCertificateRequest{
+	request := &v1.ValidateCertificateRequest{
 		PreviousCertificateId: certIDToProtoNullable(previousCertificateID),
 		Certificate:           protoCert,
 		LastL2BlockInCert:     lastL2BlockInCert,
-	})
+		RequestTimestamp:      requestTimestamp,
+	}
+	if len(proposerSignature) > 0 {
+		request.ProposerSignature = &typesv1.FixedBytes65{Value: proposerSignature}
+	}
+
+	response, err := v.client.ValidateCertificate(ctx, request)
 
 	if err != nil {
 		return nil, fmt.Errorf("aggsender validator failed to successfully validate certificate: %w", err)
 	}
 
-	return response.Signature.Value, nil
+	if response.GetSignature() == nil {
+		return nil, errors.New("aggsender validator returned a response without signature")
+	}
+
+	signature := response.GetSignature().GetValue()
+	// fail at the client boundary with a clear message instead of relying on later checks
+	if len(signature) != aggkitcommon.SignatureSize {
+		return nil, fmt.Errorf("aggsender validator returned a signature of invalid length: expected %d bytes, got %d",
+			aggkitcommon.SignatureSize, len(signature))
+	}
+
+	return signature, nil
 }
 
 // certIDToProtoNullable converts a common.Hash pointer to a nodev1.CertificateId proto message.

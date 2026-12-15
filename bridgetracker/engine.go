@@ -34,6 +34,16 @@ const (
 	// above PollInterval and a plausible client poll cadence so a caller polling at a normal
 	// pace never sees its bridge evicted between two of its own requests
 	DefaultEngineIdleTimeout = 30 * time.Minute
+	// DefaultEnginePendingClaimCheckTimeout is the default EngineConfig.PendingClaimCheckTimeout:
+	// how long the opportunistic isClaimed() check of a pending step may take (see
+	// domain.ResolveSteps). Short on purpose: it only shortcuts a step the tracker would otherwise
+	// reach anyway, and a destination whose RPC hangs must not hold the resolution round
+	DefaultEnginePendingClaimCheckTimeout = 5 * time.Second
+	// DefaultEngineBackfillTimeout is the default EngineConfig.BackfillTimeout: how long one
+	// attempt to backfill a bridge's skipped steps may take (see domain.BackfillSkippedSteps).
+	// Short on purpose: the backfill is optional, it is tried again on every tick, and a hanging
+	// source must not hold the resolution round
+	DefaultEngineBackfillTimeout = 5 * time.Second
 	// DefaultEngineMaxConcurrentResolutions is the default EngineConfig.MaxConcurrentResolutions:
 	// how many active bridges tick resolves at once
 	DefaultEngineMaxConcurrentResolutions = 50
@@ -62,6 +72,15 @@ type EngineConfig struct {
 	// that many bridges are ever actually active. A value <= 0 falls back to
 	// DefaultEngineMaxConcurrentResolutions
 	MaxConcurrentResolutions int
+	// PendingClaimCheckTimeout bounds the opportunistic isClaimed() check of a bridge whose
+	// current step is pending (see domain.ResolveSteps); not reaching an answer in time only means
+	// "try again next tick". Not configurable from TOML. A value <= 0 falls back to
+	// DefaultEnginePendingClaimCheckTimeout
+	PendingClaimCheckTimeout time.Duration
+	// BackfillTimeout bounds one attempt to backfill the steps the claimed-bridge fallback skipped
+	// (see Engine.backfill); it runs outside, and does not consume, ResolveTimeout. Not
+	// configurable from TOML. A value <= 0 falls back to DefaultEngineBackfillTimeout
+	BackfillTimeout time.Duration
 }
 
 // withDefaults returns cfg with every zero-value tunable replaced by its default
@@ -84,6 +103,12 @@ func (cfg EngineConfig) withDefaults() EngineConfig {
 	if cfg.MaxConcurrentResolutions <= 0 {
 		cfg.MaxConcurrentResolutions = DefaultEngineMaxConcurrentResolutions
 	}
+	if cfg.PendingClaimCheckTimeout <= 0 {
+		cfg.PendingClaimCheckTimeout = DefaultEnginePendingClaimCheckTimeout
+	}
+	if cfg.BackfillTimeout <= 0 {
+		cfg.BackfillTimeout = DefaultEngineBackfillTimeout
+	}
 	return cfg
 }
 
@@ -103,6 +128,21 @@ type EngineSources struct {
 	// #1817): in practice the same concrete instance as Certificates, which also implements
 	// domain.SettlementHistorySource
 	SettlementHistory domain.SettlementHistorySource
+	// OriginBlocks re-checks that the origin block of a resolved bridge is still canonical while
+	// it is not final (see domain.CheckOrigin, agglayer/aggkit#1970)
+	OriginBlocks domain.OriginBlockSource
+	// Finality decides whether the origin bridge and the claim are final (see
+	// finality.Resolver). A tracking is only closed once its claim is final
+	Finality domain.FinalityResolver
+	// InjectedGERs re-checks a completed StepWaitingGERInjection without scanning the L2, and
+	// tells whether an L1 info leaf is final where there is no injection (see
+	// domain.ReverifySteps). In practice the same instance as GERs
+	InjectedGERs domain.InjectedGERChecker
+	// ClaimStateChanges, optional, tells the engine when the activity endpoint has seen a
+	// bridge's claim state change, so the bridges it concerns are re-evaluated right away instead
+	// of at the next tick (see ClaimStateCache, agglayer/aggkit#2020). In practice the same
+	// ClaimStateCache ClaimChecker reads through
+	ClaimStateChanges ClaimStateSubscriber
 }
 
 // Engine is the tracking engine: it watches the supervised list, resolves the status of
@@ -118,6 +158,9 @@ type Engine struct {
 	// now is the clock, injectable for tests
 	now       func() time.Time
 	resolvers map[types.BridgeStep]domain.StepResolver
+	// checkers are the ports re-evaluating a tracking that is not final yet (see
+	// resolveBridgeStep and domain.ReverifySteps)
+	checkers domain.ReorgCheckers
 }
 
 // NewEngine returns a tracking engine over the given store and fact sources
@@ -146,6 +189,12 @@ func NewEngine(
 		return nil, errors.New("engine requires a SettlementHistorySource")
 	case sources.Settlement == nil:
 		return nil, errors.New("engine requires a SettlementSource")
+	case sources.OriginBlocks == nil:
+		return nil, errors.New("engine requires an OriginBlockSource")
+	case sources.Finality == nil:
+		return nil, errors.New("engine requires a FinalityResolver")
+	case sources.InjectedGERs == nil:
+		return nil, errors.New("engine requires an InjectedGERChecker")
 	}
 	resolvers := createResolvers(logger, sources)
 
@@ -156,6 +205,14 @@ func NewEngine(
 		sources:   sources,
 		now:       time.Now,
 		resolvers: resolvers,
+		checkers: domain.ReorgCheckers{
+			OriginBlocks: sources.OriginBlocks,
+			Finality:     sources.Finality,
+			ClaimChecker: sources.ClaimChecker,
+			Claims:       sources.Claims,
+			InjectedGERs: sources.InjectedGERs,
+			Leaves:       sources.GERs,
+		},
 	}, nil
 }
 
@@ -177,11 +234,18 @@ func createResolvers(logger aggkitcommon.Logger, sources EngineSources) map[type
 // Start launches the resolution loop; it stops when ctx is cancelled. Besides the regular
 // poll cadence, it also watches the store's Triggerable channel (if implemented) to resolve a
 // freshly registered bridge right away instead of leaving it for the next tick — see
-// resolveTriggered and SupervisedStore.GetAndAwait, which is what a caller actually waits on
+// resolveTriggered and SupervisedStore.GetAndAwait, which is what a caller actually waits on —
+// and EngineSources.ClaimStateChanges (if set) to re-evaluate the bridges whose claim state the
+// activity endpoint has just seen change (see resolveClaimChange). Both run inline in this loop,
+// like a tick, so a bridge is never resolved by two of them at once
 func (e *Engine) Start(ctx context.Context) {
 	var triggers <-chan domain.TrackingID
 	if triggerable, ok := e.store.(domain.Triggerable); ok {
 		triggers = triggerable.Triggers()
+	}
+	var claimChanges <-chan ClaimStateChange
+	if e.sources.ClaimStateChanges != nil {
+		claimChanges = e.sources.ClaimStateChanges.Subscribe(ClaimStateOriginTracker)
 	}
 
 	go func() {
@@ -197,6 +261,8 @@ func (e *Engine) Start(ctx context.Context) {
 				e.tick(ctx)
 			case id := <-triggers:
 				e.resolveTriggered(ctx, id)
+			case change := <-claimChanges:
+				e.resolveClaimChange(ctx, change)
 			}
 		}
 	}()
@@ -214,6 +280,32 @@ func (e *Engine) resolveTriggered(ctx context.Context, id domain.TrackingID) {
 		return
 	}
 	_ = e.resolveBridgeStep(ctx, tracking)
+}
+
+// resolveClaimChange re-evaluates right away every active tracking of the bridge whose claim state
+// changed (a claim the activity endpoint saw first, or a claim removed by a reorg): its checks read
+// the new value from the shared ClaimStateCache, without another on-chain call, so the tracking
+// skips to StepClaimed, or goes back to the steps it skipped, without waiting for the next tick.
+// Like resolveTriggered, errors are handled inside resolveBridgeStep
+func (e *Engine) resolveClaimChange(ctx context.Context, change ClaimStateChange) {
+	source := change.Key.SourceNetwork
+	active, err := e.store.GetTrackerActives(&source)
+	if err != nil {
+		e.logger.Warnf("failed to list active bridges of network %d: %v", source, err)
+		return
+	}
+	for _, tracking := range active {
+		info := tracking.Info()
+		if info == nil || info.DestinationNetwork != change.Key.DestinationNetwork ||
+			info.DepositCount != change.Key.DepositCount || info.NetworkID != change.Key.SourceNetwork {
+			continue
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		e.logger.Debugf("%s: claim state changed to claimed=%v, re-evaluating", tracking.ID(), change.Claimed)
+		_ = e.resolveBridgeStep(ctx, tracking)
+	}
 }
 
 // tick runs one resolution round over the supervised list — every active bridge resolved
@@ -274,39 +366,120 @@ func (e *Engine) tick(ctx context.Context) {
 // resolveBridgeStep resolves one step of progress for a bridge, incrementally: FindBridge
 // only if its facts are not yet known (once resolved they are persisted and skipped on later
 // ticks), then domain.ResolveSteps for whichever step is currently unmet — milestones already
-// persisted as done are not re-queried, only the pending ones are (it naturally stops at the
-// first unmet one). A source failure is persisted as a step-level error instead of
+// persisted as done are not re-queried by it, only the pending ones are (it naturally stops at
+// the first unmet one). A source failure is persisted as a step-level error instead of
 // only being logged — see persistStepError. On success, all mutations for the tick — including
 // the bridge's tx-level facts (Info) the first time FindBridge resolves it — are merged into a
-// single tx, committed through exactly one UpdateTrackingBridgeTx call (preceded by the step
-// writes, if any changed) so subscribers only ever see one consistent, fully-merged snapshot:
+// single tx, committed together with the steps through exactly one atomic UpdateTracking call
+// (see persist) so subscribers only ever see one consistent, fully-merged snapshot:
 // never one where BridgeStatus is already populated but AllSteps still reflects the bare,
-// just-seeded pending path instead of what ResolveSteps actually computed for it
-func (e *Engine) resolveBridgeStep(ctx context.Context, tracking *domain.TrackingData) error {
-	ctx, cancel := context.WithTimeout(ctx, e.cfg.ResolveTimeout)
-	defer cancel()
+// just-seeded pending path instead of what ResolveSteps actually computed for it.
+//
+// Until the tracking is final (its claim's block is final, see domain.TrackingData.IsFinal —
+// a final tracking is no longer in the active list at all) every tick also re-evaluates what a
+// reorg can undo (agglayer/aggkit#1970), before the forward resolution:
+//   - domain.CheckOrigin, while the origin block is not final: an origin block reorged out
+//     discards the resolved facts (domain.ResetBridgeTx) and FindBridge resolves the tx again
+//     in the same tick, wherever it was re-included (a bridge FindBridge just resolved only gets
+//     its finality checked, domain.OriginFinality);
+//   - domain.ReverifySteps: the claim, and at readyToClaim the GER injection and the L1 info
+//     leaf, moving the tracking back when one is gone.
+//
+// A claim found by the forward resolution is checked for finality right away
+// (domain.FinalizeClaim). The steps the claimed-bridge fallback skipped are backfilled
+// (domain.BackfillSkippedSteps) before each point where the claim can be found final. A backward
+// move is persisted and published like any other change
+func (e *Engine) resolveBridgeStep(parent context.Context, tracking *domain.TrackingData) error {
+	budget := newResolveBudget(parent, e.cfg.ResolveTimeout)
+	defer func() { budget.cancel() }()
+	ctx := budget.ctx
 
 	id := tracking.ID()
 	originalTx := tracking.BridgeTx()
+	originalSteps := tracking.AllSteps()
+
+	wasResolved := originalTx.IsDone()
+	tracking, reorged := domain.CheckOrigin(ctx, e.logger, e.checkers, tracking)
+	if reorged {
+		tracking = domain.ResetBridgeTx(tracking)
+	}
 
 	resolved, err := e.resolveBridgeTx(ctx, tracking)
 	if err != nil {
 		e.logger.Debugf("resolving bridge %s fails", id)
 		return err
 	}
-	lastSteps := resolved.AllSteps()
+	if !wasResolved || reorged {
+		// just (re)resolved by FindBridge: its block hash is fresh, only its finality is unknown
+		resolved = domain.OriginFinality(ctx, e.logger, e.checkers, resolved)
+	}
 
-	stepped, err := e.computeAllSteps(ctx, resolved)
+	// the steps the claimed-bridge fallback skipped are filled in as the sources catch up, before
+	// anything can decide the claim is final (ReverifySteps re-checks a Done claim's finality):
+	// once final, whatever is still skipped stays so
+	resolved = e.backfill(parent, budget, resolved)
+	ctx = budget.ctx
+	checked := domain.ReverifySteps(ctx, e.logger, e.checkers, resolved, e.now())
+	claimedBefore := checked.ClaimDone()
+
+	stepped, err := e.computeAllSteps(ctx, checked)
 	if err != nil {
 		e.persistStepError(id, err, stepped)
 		return err
 	}
+	if !claimedBefore && stepped.ClaimDone() {
+		// the claim was found this tick, possibly right after skipping steps: one more backfill
+		// attempt before FinalizeClaim, which may close the tracking for good
+		stepped = e.backfill(parent, budget, stepped)
+		stepped = domain.FinalizeClaim(budget.ctx, e.logger, e.checkers, stepped)
+	}
 
 	txChanged := originalTx.String() != stepped.BridgeTx().String()
-	if txChanged || !reflect.DeepEqual(lastSteps, stepped.AllSteps()) {
+	if txChanged || !reflect.DeepEqual(originalSteps, stepped.AllSteps()) {
 		return e.persist(id, stepped.BridgeTx(), stepped.AllSteps())
 	}
 	return nil
+}
+
+// backfill runs domain.BackfillSkippedSteps for tracking under its own deadline
+// (EngineConfig.BackfillTimeout, from parent), never under the resolution budget: it is optional,
+// and a skipped step's source that hangs must not starve the mandatory claim work after it
+// (ReverifySteps, FinalizeClaim). The time it took is given back to budget, so that work keeps the
+// whole ResolveTimeout it would have without backfilling
+func (e *Engine) backfill(
+	parent context.Context, budget *resolveBudget, tracking *domain.TrackingData,
+) *domain.TrackingData {
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(parent, e.cfg.BackfillTimeout)
+	defer cancel()
+	backfilled := domain.BackfillSkippedSteps(ctx, e.logger, e.resolvers, tracking)
+	budget.extend(time.Since(start))
+	return backfilled
+}
+
+// resolveBudget is the deadline of one bridge's resolution (EngineConfig.ResolveTimeout), which
+// can be pushed back by the time spent on optional work run outside it (see Engine.backfill)
+type resolveBudget struct {
+	parent   context.Context
+	deadline time.Time
+	ctx      context.Context
+	cancel   context.CancelFunc
+}
+
+func newResolveBudget(parent context.Context, timeout time.Duration) *resolveBudget {
+	b := &resolveBudget{parent: parent, deadline: time.Now().Add(timeout)}
+	b.ctx, b.cancel = context.WithDeadline(parent, b.deadline)
+	return b
+}
+
+// extend pushes the deadline back by d; ctx is replaced by a context with the new deadline
+func (b *resolveBudget) extend(d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	b.cancel()
+	b.deadline = b.deadline.Add(d)
+	b.ctx, b.cancel = context.WithDeadline(b.parent, b.deadline)
 }
 
 // resolveBridgeTx returns the bridge's resolved facts and its current expected path. Unlike a
@@ -349,20 +522,14 @@ func (e *Engine) persistStepError(id TrackingID, causeErr error, stepped *domain
 	_ = e.persist(id, stepped.BridgeTx(), stepped.AllSteps())
 }
 
-// persist writes allSteps (UpdateTrackingStep, silent) then tx (UpdateTrackingBridgeTx, which
-// notifies) as a single commit, so subscribers see one consistent, fully-merged snapshot
-// instead of one partial notification per field. Failures are logged here; the returned
-// error lets callers abort the tick for this bridge
+// persist writes allSteps and tx through one atomic UpdateTracking call, so neither
+// subscribers nor concurrent readers (Get) ever see a partially written snapshot — with one
+// write per step, a reader landing between them would see a step done while the next one is
+// still pending. Failures are logged here; the returned error lets callers abort the tick for
+// this bridge
 func (e *Engine) persist(id TrackingID, tx domain.TrackingBridgeTx, allSteps []BridgeStepPath) error {
-	for i, step := range allSteps {
-		if err := e.store.UpdateTrackingStep(id, uint(i), step); err != nil {
-			e.logger.Warnf("failed to persist step %d of bridge %s: %v", i, id, err)
-			return err
-		}
-	}
-
-	if err := e.store.UpdateTrackingBridgeTx(id, tx); err != nil {
-		e.logger.Warnf("failed to persist status of bridge %s: %v", id, err)
+	if err := e.store.UpdateTracking(id, tx, allSteps); err != nil {
+		e.logger.Warnf("failed to persist bridge %s: %v", id, err)
 		return err
 	}
 	return nil
@@ -396,5 +563,6 @@ func (e *Engine) persistResolveFailure(id TrackingID, tx domain.TrackingBridgeTx
 func (e *Engine) computeAllSteps(
 	ctx context.Context, tracking *domain.TrackingData,
 ) (*domain.TrackingData, error) {
-	return domain.ResolveSteps(ctx, e.logger, e.resolvers, e.sources.ClaimChecker, tracking, e.now())
+	return domain.ResolveSteps(
+		ctx, e.logger, e.resolvers, e.sources.ClaimChecker, e.cfg.PendingClaimCheckTimeout, tracking, e.now())
 }

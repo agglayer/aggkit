@@ -53,6 +53,7 @@ defaultDBQueryTimeout = "5m"
 	BackoffMultiplier = 2.0
 	HashFromJSON = true
 	BatchBlockHeaderRetrieval = true
+	SupportNonEthereumWithMaxGapsInBlocks = 0
 `
 
 // DefaultValues is the default configuration
@@ -85,6 +86,7 @@ BlocksChunkSize = {{L1Config.BlocksChunkSize}}
 		BackoffMultiplier = 2.0
 		HashFromJSON = true
 		BatchBlockHeaderRetrieval = true
+		SupportNonEthereumWithMaxGapsInBlocks = 0
 
 [L2NetworkConfig]
 # InitialLER: optional override for the initial Local Exit Root (0x000...000 is a valid value).
@@ -114,7 +116,12 @@ RequireStorageContentCompatibility = {{RequireStorageContentCompatibility}}
 [AggOracle]
 TargetChainType = "EVM"
 WaitPeriodNextGER = "10s"
-EnableAggOracleCommittee = false
+Mode = "auto"
+	[AggOracle.CommitteeV2]
+		RequestTimeout = "5s"
+		CollectRetryInterval = "5s"
+		MaxInjectAttempts = 3
+		PendingGERTimeout = "0s"
 	[AggOracle.EVMSender]
 		GlobalExitRootL2 = "{{L2Config.GlobalExitRootAddr}}"
 		AggOracleCommitteeAddr = "{{L2Config.AggOracleCommitteeAddr}}"
@@ -144,27 +151,21 @@ EnableAggOracleCommittee = false
 						L1ChainID = 0
 						HTTPHeaders = []
 
-[RPC]
-Host = "0.0.0.0"
-Port = 5576
-ReadTimeout = "2s"
-WriteTimeout = "2s"
-# Enforced (tollbooth in cdk-rpc); 0 does NOT mean unlimited here, it means burst-of-1 then 429 forever.
-MaxRequestsPerIPAndSecond = 10
-
 [PublicREST]
 Host = "0.0.0.0"
 Port = 5577
 ReadTimeout = "5m"
 WriteTimeout = "5m"
 MaxRequestsPerIPAndSecond = 0
+MaxRequestBodyBytes = 1048576
 
 [AdminREST]
-Host = "0.0.0.0"
+Host = "127.0.0.1"
 Port = 5579
 ReadTimeout = "5m"
 WriteTimeout = "5m"
 MaxRequestsPerIPAndSecond = 0
+MaxRequestBodyBytes = 1048576
 
 [BridgeL1Sync]
 DBPath = "{{PathRWData}}/bridgel1sync.sqlite"
@@ -179,6 +180,9 @@ RequireStorageContentCompatibility = {{RequireStorageContentCompatibility}}
 DBQueryTimeout = "{{defaultDBQueryTimeout}}"
 SyncFromInBridges = "auto"
 EmbeddedClaimSync = "auto"
+# Downloader selects the download backend: "multidownloader" (shared L1 multidownloader, that also
+# detects the reorgs; it requires L1Multidownloader.Enabled = true) or "legacy"
+Downloader = "multidownloader"
 
 [ClaimL1Sync]
 DBPath = "{{PathRWData}}/claiml1sync.sqlite"
@@ -187,6 +191,8 @@ DBQueryTimeout = "{{BridgeL1Sync.DBQueryTimeout}}"
 BlockFinality = "{{BridgeL1Sync.BlockFinality}}"
 InitialBlockNum = {{BridgeL1Sync.InitialBlockNum}}
 AutoStart = "auto"
+# Downloader is intentionally independent from BridgeL1Sync.Downloader (mixed modes are allowed)
+Downloader = "multidownloader"
 
 BridgeAddr = "{{BridgeL1Sync.BridgeAddr}}"
 SyncBlockChunkSize = {{BridgeL1Sync.SyncBlockChunkSize}}
@@ -194,10 +200,12 @@ RetryAfterErrorPeriod = "{{BridgeL1Sync.RetryAfterErrorPeriod}}"
 MaxRetryAttemptsAfterError = {{BridgeL1Sync.MaxRetryAttemptsAfterError}}
 WaitForNewBlocksPeriod = "{{BridgeL1Sync.WaitForNewBlocksPeriod}}"
 RequireStorageContentCompatibility = {{BridgeL1Sync.RequireStorageContentCompatibility}}
+APIMaxBlockRange = 10000
+APIMaxClaims = 1000
 
 [BridgeL2Sync]
 DBPath = "{{PathRWData}}/bridgel2sync.sqlite"
-BlockFinality = "LatestBlock"
+BlockFinality = "FinalizedBlock"
 InitialBlockNum = 0
 BridgeAddr = "{{L2Config.BridgeAddr}}"
 SyncBlockChunkSize = 100
@@ -208,6 +216,8 @@ RequireStorageContentCompatibility = {{RequireStorageContentCompatibility}}
 DBQueryTimeout = "{{defaultDBQueryTimeout}}"
 SyncFromInBridges = "auto"
 EmbeddedClaimSync = "auto"
+# Only "legacy" is supported for L2
+Downloader = "legacy"
 
 [ClaimL2Sync]
 DBPath = "{{PathRWData}}/claiml2sync.sqlite"
@@ -216,6 +226,8 @@ DBQueryTimeout = "{{BridgeL2Sync.DBQueryTimeout}}"
 BlockFinality = "{{BridgeL2Sync.BlockFinality}}"
 InitialBlockNum = {{BridgeL2Sync.InitialBlockNum}}
 AutoStart = "auto"
+# Only "legacy" is supported for L2
+Downloader = "legacy"
 
 BridgeAddr = "{{BridgeL2Sync.BridgeAddr}}"
 SyncBlockChunkSize = {{BridgeL2Sync.SyncBlockChunkSize}}
@@ -223,10 +235,12 @@ RetryAfterErrorPeriod = "{{BridgeL2Sync.RetryAfterErrorPeriod}}"
 MaxRetryAttemptsAfterError = {{BridgeL2Sync.MaxRetryAttemptsAfterError}}
 WaitForNewBlocksPeriod = "{{BridgeL2Sync.WaitForNewBlocksPeriod}}"
 RequireStorageContentCompatibility = {{BridgeL2Sync.RequireStorageContentCompatibility}}
+APIMaxBlockRange = 10000
+APIMaxClaims = 1000
 
 [L2GERSync]
 DBPath = "{{PathRWData}}/l2gersync.sqlite"
-BlockFinality = "LatestBlock"
+BlockFinality = "FinalizedBlock"
 InitialBlockNum = 0
 GlobalExitRootL2Addr = "{{L2Config.GlobalExitRootAddr}}"
 GlobalExitRootL1Addr = "{{L1Config.polygonZkEVMGlobalExitRootAddress}}"
@@ -343,6 +357,7 @@ Port = 9091
 SovereignRollupAddr = "{{L1Config.polygonZkEVMAddress}}"
 GlobalExitRootL2 = "{{L2Config.GlobalExitRootAddr}}"
 GlobalExitRootL1Addr = "{{L1Config.polygonZkEVMGlobalExitRootAddress}}"
+DeveloperMode = false
 	[AggchainProofGen.AggkitProverClient]
 		URL = "{{AggchainProofURL}}"
 		MinConnectTimeout = "5s"
@@ -371,11 +386,20 @@ AgglayerBridgeL2Addr = "{{L2Config.BridgeAddr}}"
 UnsetClaimsMaxLogBlockRange = {{AggSender.UnsetClaimsMaxLogBlockRange}}
 GlobalExitRootL1Addr = "{{L1Config.polygonZkEVMGlobalExitRootAddress}}"
 BlockFinalityForL1InfoTree = "{{AggSender.BlockFinalityForL1InfoTree}}"
+# How far the timestamp of a ValidateCertificate request may be from the local clock
+ProposerRequestMaxClockSkew = "1m"
 [Validator.ServerConfig]
-	Host = "0.0.0.0"
+	# Loopback by default. Set it to "0.0.0.0" (or another interface) when the proposer
+	# connects from another machine, and protect that address with the infrastructure.
+	Host = "127.0.0.1"
 	Port = 5578
-	EnableReflection = true
-	MaxDecodingMessageSize = 26214400  # 25Mb
+	EnableReflection = false
+	# MaxCertSize (8Mb) plus protobuf overhead
+	MaxDecodingMessageSize = 9437184
+	MaxConcurrentRequests = 8
+	MaxConcurrentStreams = 100
+	MaxRequestsPerSecondPerPeer = 5
+	MaxRequestsBurstPerPeer = 20
 [Validator.LerQuerierConfig]
 	RollupManagerAddr = "{{AggSender.RollupManagerAddr}}"
 	RollupCreationBlockL1 = "{{AggSender.RollupCreationBlockL1}}"
@@ -417,6 +441,13 @@ BlockFinalityForL1InfoTree = "{{AggSender.BlockFinalityForL1InfoTree}}"
 	BlockFinality = "FinalizedBlock"
 	WaitPeriodToCheckCatchUp = "10s"
 	PeriodToCheckReorgs = "5s"
+	# Delays between retries of a failing step (e.g. the RPC is down or rate limiting), exponential (x2) up to
+	# 5m; the last one is reused and it resets on success. RetryMode = "backoff" (InitialBackoff,
+	# BackoffMultiplier, MaxBackoff) is also supported. MaxRetries must be -1: it never gives up
+	[L1Multidownloader.RetryAfterError]
+		RetryMode = "delays"
+		Delays = ["1s", "2s", "4s", "8s", "16s", "32s", "1m4s", "2m8s", "4m16s", "5m"]
+		MaxRetries = -1
 
 [L2Multidownloader]
 	Enabled = false
@@ -427,4 +458,11 @@ BlockFinalityForL1InfoTree = "{{AggSender.BlockFinalityForL1InfoTree}}"
 	BlockFinality = "LatestBlock"
 	WaitPeriodToCheckCatchUp = "10s"
 	PeriodToCheckReorgs = "5s"
+	# Delays between retries of a failing step (e.g. the RPC is down or rate limiting), exponential (x2) up to
+	# 5m; the last one is reused and it resets on success. RetryMode = "backoff" (InitialBackoff,
+	# BackoffMultiplier, MaxBackoff) is also supported. MaxRetries must be -1: it never gives up
+	[L2Multidownloader.RetryAfterError]
+		RetryMode = "delays"
+		Delays = ["1s", "2s", "4s", "8s", "16s", "32s", "1m4s", "2m8s", "4m16s", "5m"]
+		MaxRetries = -1
 `

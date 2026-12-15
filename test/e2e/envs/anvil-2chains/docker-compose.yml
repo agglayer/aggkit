@@ -116,14 +116,15 @@ services:
       - "--cfg=/etc/aggkit/config.toml"
       - "--components=aggsender,aggoracle,bridge"
     volumes:
-      - ./config/001/aggkit-config.toml:/etc/aggkit/config.toml:ro
+      # AGGKIT_001_CONFIG lets a test run this service with a config rendered outside the repo
+      # (Env.RecreateService) instead of rewriting the tracked file.
+      - ${AGGKIT_001_CONFIG:-./config/001/aggkit-config.toml}:/etc/aggkit/config.toml:ro
       - ./config/001/sequencer.keystore:/etc/aggkit/sequencer.keystore:ro
       - ./config/001/aggoracle.keystore:/etc/aggkit/aggoracle.keystore:ro
       - ./config/001/sovereignadmin.keystore:/etc/aggkit/sovereignadmin.keystore:ro
       - ./aggkit-001-data:/tmp
     ports:
-      - "14576:5576"   # JSON-RPC (debug)
-      - "14577:5577"   # bridge REST API
+      - "14577:5577"   # PublicREST API
       - "14579:5579"   # admin REST API
     depends_on:
       anvil-001:
@@ -154,8 +155,7 @@ services:
       - ./config/002/aggoracle.keystore:/etc/aggkit/aggoracle.keystore:ro
       - ./config/002/sovereignadmin.keystore:/etc/aggkit/sovereignadmin.keystore:ro
     ports:
-      - "15576:5576"   # JSON-RPC (debug)
-      - "15577:5577"   # bridge REST API
+      - "15577:5577"   # PublicREST API
       - "15579:5579"   # admin REST API
     depends_on:
       anvil-001:
@@ -209,9 +209,14 @@ services:
       - "--cfg=/etc/aggkit-proxy/config.toml"
       - "--components=proxy,tracker"
     volumes:
-      - ./config/aggkit-proxy/aggkit-proxy-noautoreg.toml:/etc/aggkit-proxy/config.toml:ro
+      # AGGKIT_PROXY_002_CONFIG: same idea as AGGKIT_001_CONFIG above.
+      - ${AGGKIT_PROXY_002_CONFIG:-./config/aggkit-proxy/aggkit-proxy-noautoreg.toml}:/etc/aggkit-proxy/config.toml:ro
     ports:
       - "15602:8080"   # bridge + tracker REST
+    # Lets TestProxyReorgResilience (#1972) point this instance at a fault-injecting reverse proxy
+    # that the test runs on the host in front of aggkit-001's bridge service.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       agglayer:
         condition: service_healthy

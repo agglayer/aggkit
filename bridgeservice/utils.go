@@ -1,7 +1,9 @@
 package bridgeservice
 
 import (
+	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math/big"
 	"strconv"
@@ -10,6 +12,7 @@ import (
 	"github.com/agglayer/aggkit/bridgesync"
 	claimsynctypes "github.com/agglayer/aggkit/claimsync/types"
 	"github.com/agglayer/aggkit/l1infotreesync"
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/gin-gonic/gin"
 )
 
@@ -22,6 +25,25 @@ const (
 	DefaultPage = uint32(1)
 	// MaxNetworkIDs is the maximum number of network IDs allowed in a single request
 	MaxNetworkIDs = 5
+
+	// maxGlobalIndexDigits is the maximum number of decimal digits of a global_index
+	// query parameter. The largest valid global index (see maxGlobalIndex) has 20 digits.
+	maxGlobalIndexDigits = 20
+	// maxAmountDigits is the maximum number of decimal digits of an amount query
+	// parameter. 2^256-1 has 78 digits.
+	maxAmountDigits = 78
+)
+
+var (
+	// maxGlobalIndex is the largest valid global index: the mainnet flag (bit 64)
+	// plus a 32-bit deposit count, i.e. 2^64 + 2^32 - 1. Rollup-origin indexes
+	// (rollup index in bits 32-63, deposit count in bits 0-31) are all below it.
+	maxGlobalIndex = new(big.Int).Sub(
+		new(big.Int).Add(new(big.Int).Lsh(big.NewInt(1), 64), new(big.Int).Lsh(big.NewInt(1), 32)), //nolint:mnd
+		big.NewInt(1),
+	)
+	// maxAmount is the largest value of a uint256, 2^256 - 1.
+	maxAmount = new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 256), big.NewInt(1)) //nolint:mnd
 )
 
 // validatePaginationParams validates the page number and page size
@@ -78,21 +100,77 @@ func parseUintQuery[T UintParam](c *gin.Context, key string, mandatory bool, def
 	return result, nil
 }
 
+// parseOptionalAddressQuery returns the raw value of an optional hex address query parameter.
+// An absent or empty parameter returns "", meaning that no filter was requested.
+// A non-empty value that is not a hex address returns an error, so that a malformed
+// filter is rejected instead of being silently dropped.
+// The bridgesync syncers apply the same check to their address arguments (GetBridgesPaged to
+// fromAddress and txnSender, GetTokenMappings to originTokenAddress), so a caller other than the handlers still
+// cannot get an unfiltered page back: keep both checks in step.
+func parseOptionalAddressQuery(c *gin.Context, key string) (string, error) {
+	paramStr := c.Query(key)
+	if paramStr != "" && !common.IsHexAddress(paramStr) {
+		return "", fmt.Errorf("invalid %s parameter, it should be a hex address", key)
+	}
+
+	return paramStr, nil
+}
+
 // parseBigIntQuery parses the global_index query parameter from the request context.
 // Returns nil if the parameter is not provided (empty string).
-// Returns an error if the parameter is provided but cannot be parsed as a big.Int.
+// Returns an error if the parameter is provided but is not a valid global index:
+// it must be an unsigned decimal integer without leading zeros, of at most
+// maxGlobalIndexDigits digits and not above maxGlobalIndex.
 func parseBigIntQuery(c *gin.Context) (*big.Int, error) {
 	paramStr := c.Query(globalIndexParam)
 	if paramStr == "" {
 		return nil, nil
 	}
 
-	globalIndex, ok := new(big.Int).SetString(paramStr, 0)
-	if !ok {
-		return nil, fmt.Errorf("invalid %s parameter, it should be a numeric", globalIndexParam)
+	globalIndex, err := parseBoundedUnsignedDecimal(paramStr, maxGlobalIndexDigits, maxGlobalIndex)
+	if err != nil {
+		return nil, fmt.Errorf("invalid %s parameter, it should be a numeric: %w", globalIndexParam, err)
 	}
 
 	return globalIndex, nil
+}
+
+// parseAmountParam parses an amount: an unsigned decimal integer without leading
+// zeros, of at most maxAmountDigits digits and not above 2^256-1.
+func parseAmountParam(s string) (*big.Int, error) {
+	return parseBoundedUnsignedDecimal(s, maxAmountDigits, maxAmount)
+}
+
+// parseBoundedUnsignedDecimal parses s as an unsigned base-10 integer.
+// The length and the character set are checked before any big.Int decoding,
+// whose cost is super-linear in the number of digits, so an oversized input is
+// rejected in constant time. Signs, base prefixes (0x, 0b, 0o), underscores and
+// leading zeros (other than "0" itself) are rejected; so is a value above maxValue.
+func parseBoundedUnsignedDecimal(s string, maxDigits int, maxValue *big.Int) (*big.Int, error) {
+	if s == "" {
+		return nil, errors.New("empty value")
+	}
+	if len(s) > maxDigits {
+		return nil, fmt.Errorf("too many digits: maximum %d allowed", maxDigits)
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return nil, errors.New("only decimal digits are allowed")
+		}
+	}
+	if len(s) > 1 && s[0] == '0' {
+		return nil, errors.New("leading zeros are not allowed")
+	}
+
+	value, ok := new(big.Int).SetString(s, decimalBase)
+	if !ok {
+		return nil, errors.New("not a decimal integer")
+	}
+	if value.Cmp(maxValue) > 0 {
+		return nil, fmt.Errorf("value out of range: maximum %s", maxValue.String())
+	}
+
+	return value, nil
 }
 
 // parseNetworkIDSliceParam parses a slice of uint32 parameters from the request context
@@ -224,4 +302,73 @@ func NewL1InfoTreeLeafResponse(leaf *l1infotreesync.L1InfoTreeLeaf) *bridgetypes
 		GlobalExitRoot:    bridgetypes.Hash(leaf.GlobalExitRoot.Hex()),
 		Hash:              bridgetypes.Hash(leaf.Hash.Hex()),
 	}
+}
+
+// bridgerForNetwork returns the bridge syncer of the given network (0 = L1, or this instance's L2), nil if none
+func (b *BridgeService) bridgerForNetwork(networkID uint32) Bridger {
+	switch networkID {
+	case mainnetNetworkID:
+		return b.bridgeL1
+	case b.networkID:
+		return b.bridgeL2
+	}
+	return nil
+}
+
+// claimerForNetwork returns the claim syncer of the given network (0 = L1, or this instance's L2), nil if none
+func (b *BridgeService) claimerForNetwork(networkID uint32) Claimer {
+	switch networkID {
+	case mainnetNetworkID:
+		return b.claimL1
+	case b.networkID:
+		return b.claimL2
+	}
+	return nil
+}
+
+// blockFinalitySource is implemented by the syncers that can tell if a block they served is finalized
+type blockFinalitySource interface {
+	IsBlockFinalized(ctx context.Context, blockNum uint64, blockHash common.Hash) (finalized, found bool, err error)
+}
+
+// blockFinalized asks the syncer whether a block it served (identified by number and hash) is finalized.
+// It returns nil (unknown) if the syncer can't tell or fails, so the response omits block_finalized.
+func (b *BridgeService) blockFinalized(ctx context.Context, syncer blockFinalitySource, blockNum uint64,
+	blockHash common.Hash) *bool {
+	if syncer == nil {
+		return nil
+	}
+	finalized, found, err := syncer.IsBlockFinalized(ctx, blockNum, blockHash)
+	if err != nil {
+		b.logger.Warnf("unable to get the finality of block %d, block_finalized will be omitted: %v", blockNum, err)
+		return nil
+	}
+	if !found {
+		return nil
+	}
+	return &finalized
+}
+
+// l1BlockFinalized asks the l1infotreesync syncer whether an L1 block it served (identified by number and
+// hash) is finalized. It returns nil (unknown) if the syncer can't tell or fails, so the response omits
+// block_finalized.
+func (b *BridgeService) l1BlockFinalized(ctx context.Context, blockNum uint64, blockHash common.Hash) *bool {
+	if b.l1InfoTree == nil {
+		return nil
+	}
+	return b.blockFinalized(ctx, b.l1InfoTree, blockNum, blockHash)
+}
+
+// andFinalized combines the finality of the blocks a response depends on: false if any of them is not
+// finalized, unknown (nil) if none is known to be not finalized but any is unknown, true if all are
+func andFinalized(a, b *bool) *bool {
+	if (a != nil && !*a) || (b != nil && !*b) {
+		finalized := false
+		return &finalized
+	}
+	if a == nil || b == nil {
+		return nil
+	}
+	finalized := true
+	return &finalized
 }

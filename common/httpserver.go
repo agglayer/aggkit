@@ -14,7 +14,13 @@ import (
 	"github.com/rs/cors"
 )
 
-const httpServerShutdownTimeout = 5 * time.Second
+const (
+	httpServerShutdownTimeout = 5 * time.Second
+	// httpServerMaxHeaderBytes bounds the request line plus headers. Go's default
+	// (http.DefaultMaxHeaderBytes, 1 MiB) lets a single GET carry ~1 MB of query
+	// string; no endpoint needs anywhere near that.
+	httpServerMaxHeaderBytes = 64 << 10 // 64 KiB
+)
 
 // RoutesRegisterer can register HTTP routes on a Gin router.
 type RoutesRegisterer interface {
@@ -45,6 +51,7 @@ func NewHTTPServer(cfg RESTConfig, logger Logger) *HTTPServer {
 	if logger != nil {
 		engine.Use(HTTPLoggerHandler(logger))
 	}
+	engine.Use(RequestBodyLimitHandler(cfg.RequestBodyLimit()))
 	return &HTTPServer{cfg: cfg, engine: engine, logger: logger}
 }
 
@@ -68,9 +75,10 @@ func (s *HTTPServer) Start(ctx context.Context) error {
 	}
 
 	srv := &http.Server{
-		Handler:      handler,
-		ReadTimeout:  s.cfg.ReadTimeout.Duration,
-		WriteTimeout: s.cfg.WriteTimeout.Duration,
+		Handler:        handler,
+		ReadTimeout:    s.cfg.ReadTimeout.Duration,
+		WriteTimeout:   s.cfg.WriteTimeout.Duration,
+		MaxHeaderBytes: httpServerMaxHeaderBytes,
 	}
 
 	go func() {
@@ -122,6 +130,27 @@ func corsHandler(cfg CORSConfig) *cors.Cors {
 	}
 
 	return cors.New(opts)
+}
+
+// RequestBodyLimitHandler returns a Gin middleware that keeps the memory a
+// request can take predictable: when the request declares a body larger than
+// limit it answers 413 before any handler runs, and the body a handler reads is
+// capped at limit bytes, so reads past the limit fail with *http.MaxBytesError.
+// A limit of 0 or less disables the middleware.
+func RequestBodyLimitHandler(limit int64) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if limit <= 0 || c.Request == nil || c.Request.Body == nil {
+			c.Next()
+			return
+		}
+		if c.Request.ContentLength > limit {
+			c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge,
+				gin.H{"error": fmt.Sprintf("request body exceeds the %d-byte limit", limit)})
+			return
+		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
+		c.Next()
+	}
 }
 
 // HTTPLoggerHandler returns a Gin middleware that logs HTTP requests using logger at DEBUG level.

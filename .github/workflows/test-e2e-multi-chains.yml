@@ -57,41 +57,46 @@ on:
         required: false
         type: string
         default: ""
+    secrets:
+      DATADOG_API_KEY:
+        description: "Datadog API key used to record the test run"
+        required: false
 
-permissions:
-  contents: read
-  packages: write
-  id-token: write
+permissions: {}
 
 jobs:
   test-multi-aggkit-e2e:
+    permissions:
+      contents: read
     name: Multi chains E2E test
-    runs-on: ubuntu-latest
+    runs-on: amd-runner-2204
     steps:
       - name: Checkout agglayer-e2e
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          persist-credentials: false
           repository: agglayer/e2e
           ref: ${{ inputs.agglayer-e2e-ref }}
           path: agglayer-e2e
 
       - name: Checkout kurtosis-cdk
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          persist-credentials: false
           repository: 0xPolygon/kurtosis-cdk
           ref: ${{ inputs.kurtosis-cdk-ref }}
           path: kurtosis-cdk
 
       - name: Download binary
         if: inputs.aggsender-find-imported-bridge-artifact != ''
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: ${{ inputs.aggsender-find-imported-bridge-artifact }}
           path: /tmp
 
       - name: Download artifact
         if: inputs.docker-artifact-name != ''
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: ${{ inputs.docker-artifact-name }}
           path: /tmp
@@ -121,14 +126,30 @@ jobs:
           echo "${install_dir}" >> "${GITHUB_PATH}"
 
       - name: Install bats
-        uses: bats-core/bats-action@3.0.0
+        uses: bats-core/bats-action@3566550e0f594451ac0f58fcbfdeca93aa29a45e  # 4.1.0
 
       - name: Install kurtosis cli and jq
+        env:
+          # The CLI version follows the kurtosis-cdk commit in KURTOSIS_CDK_COMMIT (test-e2e.yml); bump them together.
+          KURTOSIS_VERSION: "1.23.0"
+          KURTOSIS_SHA256: "985bffafb6c76e6a6ed12c37a6b2d52b12fe0ccea659f93be4af1e9852b9bd4c"
         run: |
-          echo "deb [trusted=yes] https://apt.fury.io/kurtosis-tech/ /" | sudo tee /etc/apt/sources.list.d/kurtosis.list
-          sudo apt update
-          sudo apt install -y kurtosis-cli jq
-          kurtosis analytics disable
+          sudo apt-get update
+          sudo apt-get install -y jq
+          archive="kurtosis-cli_${KURTOSIS_VERSION}_linux_amd64.tar.gz"
+          install_dir="${RUNNER_TEMP}/kurtosis/bin"
+          mkdir -p "${install_dir}"
+          curl -fsSL -o "${RUNNER_TEMP}/${archive}" \
+            "https://github.com/kurtosis-tech/kurtosis-cli-release-artifacts/releases/download/${KURTOSIS_VERSION}/${archive}"
+          echo "${KURTOSIS_SHA256}  ${RUNNER_TEMP}/${archive}" | sha256sum --check --strict
+          tar -xzf "${RUNNER_TEMP}/${archive}" -C "${install_dir}" kurtosis
+          echo "${install_dir}" >> "${GITHUB_PATH}"
+          "${install_dir}/kurtosis" analytics disable
+          # Since 1.21 the engine starts otel + ClickHouse side containers on Docker; keep the log
+          # collector the single-chain jobs use so the runner carries no extra containers.
+          printf '%s\n' 'config-version: 9' 'should-send-metrics: false' 'kurtosis-clusters:' \
+            '  docker:' '    type: docker' '    backend-log-collector: vector' > "$("${install_dir}/kurtosis" config path)"
+          "${install_dir}/kurtosis" version
 
       - name: Write args input to a file
         run: |
@@ -156,7 +177,7 @@ jobs:
 
       - name: Download aggkit config override
         if: inputs.aggkit-config-artifact != ''
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: ${{ inputs.aggkit-config-artifact }}
           path: /tmp/aggkit-config
@@ -214,7 +235,7 @@ jobs:
 
       - name: Upload logs
         if: ${{ failure() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: ${{ env.ARCHIVE_NAME }}
           path: ./dump
@@ -228,13 +249,12 @@ jobs:
       - name: Record test run in Datadog
         if: always()
         continue-on-error: true
-        uses: agglayer/gha-record-e2e-test-run@v1
+        uses: agglayer/gha-record-e2e-test-run@3d8941f5a639c9ad00853e59990255ae08f647fe  # v1.0.13
         with:
-          enable_ai_analysis: "true"
+          enable_ai_analysis: "false"
           host: github-actions-runners
           status: ${{ job.status }}
           ref_kurtosis: ${{ inputs.kurtosis-cdk-ref }}
           ref_e2e: ${{ inputs.agglayer-e2e-ref }}
         env:
           DATADOG_API_KEY: ${{ secrets.DATADOG_API_KEY }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}

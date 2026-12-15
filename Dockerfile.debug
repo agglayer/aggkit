@@ -1,7 +1,7 @@
 # ================================
 # STAGE 1: Build debug binary + dlv
 # ================================
-FROM golang:1.26.9-alpine AS builder
+FROM golang:1.27.4-alpine AS builder
 
 RUN apk add --no-cache gcc musl-dev make sqlite-dev git
 
@@ -37,7 +37,7 @@ COPY --from=builder /out/aggkit /usr/local/bin/aggkit
 # --cap-add=SYS_PTRACE so that delve can trace the target process.
 USER appuser
 
-EXPOSE 5576/tcp
+EXPOSE 5577/tcp
 EXPOSE 40000/tcp
 
 # Default: run aggkit under delve headless. App args are provided by

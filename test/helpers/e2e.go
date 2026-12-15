@@ -12,7 +12,6 @@ import (
 	"github.com/0xPolygon/cdk-contracts-tooling/contracts/aggchain-multisig/agglayerger"
 	"github.com/0xPolygon/cdk-contracts-tooling/contracts/aggchain-multisig/agglayergerl2"
 	"github.com/0xPolygon/cdk-contracts-tooling/contracts/aggchain-multisig/agglayermanager"
-	"github.com/0xPolygon/cdk-contracts-tooling/contracts/aggchain-multisig/aggoraclecommittee"
 	"github.com/agglayer/aggkit/aggoracle"
 	"github.com/agglayer/aggkit/aggoracle/chaingersender"
 	"github.com/agglayer/aggkit/bridgesync"
@@ -49,21 +48,15 @@ const (
 	LegacyL2GERContract
 )
 
-type AggoraclecommitteeConfig struct {
-	EnableAggOracleCommittee bool
-	Quorum                   uint64
-}
-
 // CommonEnvironment contains common setup results used in both L1 and L2 network setups.
 type CommonEnvironment struct {
-	SimBackend             *simulated.Backend
-	GERAddr                common.Address
-	AggOracleCommitteeAddr common.Address
-	BridgeContract         *agglayerbridge.Agglayerbridge
-	BridgeAddr             common.Address
-	Auth                   *bind.TransactOpts
-	ReorgDetector          *reorgdetector.ReorgDetector
-	BridgeSync             *bridgesync.BridgeSync
+	SimBackend     *simulated.Backend
+	GERAddr        common.Address
+	BridgeContract *agglayerbridge.Agglayerbridge
+	BridgeAddr     common.Address
+	Auth           *bind.TransactOpts
+	ReorgDetector  *reorgdetector.ReorgDetector
+	BridgeSync     *bridgesync.BridgeSync
 }
 
 // L1Environment contains simulated setup for L1 network.
@@ -77,18 +70,16 @@ type L1Environment struct {
 // L2Environment contains simulated setup for L2 network.
 type L2Environment struct {
 	CommonEnvironment
-	GERManagerSovereignSC      *agglayergerl2.Agglayergerl2
-	GERManagerLegacySC         *agglayerger.Agglayerger
-	AggOracleCommitteeContract *aggoraclecommittee.Aggoraclecommittee
-	AggoracleSender            aggoracle.ChainSender
-	EthTxManagerMock           *EthTxManager
+	GERManagerSovereignSC *agglayergerl2.Agglayergerl2
+	GERManagerLegacySC    *agglayerger.Agglayerger
+	AggoracleSender       aggoracle.ChainSender
+	EthTxManagerMock      *EthTxManager
 }
 
 type EnvironmentConfig struct {
-	L1RPCClient           aggkittypes.RPCClienter
-	L2RPCClient           aggkittypes.RPCClienter
-	L2GERManagerType      L2GERManagerContractType
-	AggOracleCommitteeCfg AggoraclecommitteeConfig
+	L1RPCClient      aggkittypes.RPCClienter
+	L2RPCClient      aggkittypes.RPCClienter
+	L2GERManagerType L2GERManagerContractType
 }
 
 func DefaultEnvironmentConfig(l2GERManagerType L2GERManagerContractType) *EnvironmentConfig {
@@ -96,10 +87,6 @@ func DefaultEnvironmentConfig(l2GERManagerType L2GERManagerContractType) *Enviro
 		L1RPCClient:      nil, // &aggkittypes.NoopRPCClient{},
 		L2RPCClient:      nil, // &aggkittypes.NoopRPCClient{},
 		L2GERManagerType: l2GERManagerType,
-		AggOracleCommitteeCfg: AggoraclecommitteeConfig{
-			EnableAggOracleCommittee: false,
-			Quorum:                   1,
-		},
 	}
 }
 
@@ -116,11 +103,91 @@ func NewSimulatedEVMEnvironment(t *testing.T, cfg *EnvironmentConfig) (*L1Enviro
 	return l1Setup, l2Setup
 }
 
+// helperShutdownTimeout bounds how long Shutdown waits for the tracked services to observe
+// cancellation. On timeout the owning test is failed instead of the wait being ignored.
+const helperShutdownTimeout = 30 * time.Second
+
+// helperLifecycle owns the background services started by L1Setup and L2Setup so they can be
+// stopped and joined before the temporary directories backing their databases are removed.
+//
+// Without this a service keeps polling a SQLite file that t.TempDir has already deleted,
+// exhausts its retry budget and calls log.Fatalf from a goroutine, killing the whole test binary.
+type helperLifecycle struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+}
+
+// newHelperLifecycle derives a cancellable context from the test context. t.Context is canceled
+// just before Cleanup functions run, so cancellation reaches the services before any temporary
+// directory is removed.
+func newHelperLifecycle(t *testing.T) *helperLifecycle {
+	t.Helper()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	return &helperLifecycle{ctx: ctx, cancel: cancel}
+}
+
+// startBlocking runs a blocking Start method in a goroutine and tracks it, so waitShutdown only
+// returns after that method has observed cancellation and returned. It must only be used for
+// Start methods that actually block; a non-blocking one would be marked done immediately and
+// joined wrongly.
+func (h *helperLifecycle) startBlocking(start func(ctx context.Context)) {
+	h.wg.Add(1)
+	go func() {
+		defer h.wg.Done()
+		start(h.ctx)
+	}()
+}
+
+// waitShutdown blocks until every tracked service has returned or timeout elapses, reporting
+// whether they all stopped.
+func (h *helperLifecycle) waitShutdown(timeout time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		h.wg.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+		return true
+	case <-time.After(timeout):
+		return false
+	}
+}
+
+// Shutdown cancels the shared context and waits, bounded, for every tracked service to stop. It
+// is meant to run from a t.Cleanup callback registered after the temporary directories were
+// created, so LIFO ordering stops the services before those directories are removed.
+func (h *helperLifecycle) Shutdown(t *testing.T) {
+	t.Helper()
+
+	h.cancel()
+	if !h.waitShutdown(helperShutdownTimeout) {
+		t.Errorf("helper services did not stop within %s", helperShutdownTimeout)
+	}
+}
+
+// startReorgDetector starts a reorg detector worker.
+//
+// ReorgDetector.Start is non-blocking: it returns immediately after spawning an internal
+// goroutine that watches ctx. The reorgdetector package exposes no Done/Wait hook, so there is
+// nothing here to join and it is deliberately not tracked in helperLifecycle.wg (doing so would
+// falsely suggest the internal worker had stopped). Cancelling the shared context is the only
+// stop signal we can give it. Starting it synchronously at least surfaces its startup errors.
+func startReorgDetector(t *testing.T, rd *reorgdetector.ReorgDetector, ctx context.Context) {
+	t.Helper()
+
+	require.NoError(t, rd.Start(ctx))
+}
+
 // L1Setup creates a new L1 environment.
 func L1Setup(t *testing.T, cfg *EnvironmentConfig) *L1Environment {
 	t.Helper()
 
-	ctx := context.Background()
+	lifecycle := newHelperLifecycle(t)
+	ctx := lifecycle.ctx
 
 	// Simulated L1
 	l1Client, authL1,
@@ -137,7 +204,7 @@ func L1Setup(t *testing.T, cfg *EnvironmentConfig) *L1Environment {
 		FinalizedBlock:      aggkittypes.FinalizedBlock,
 	}, reorgdetector.L1)
 	require.NoError(t, err)
-	go rdL1.Start(ctx) //nolint:errcheck
+	startReorgDetector(t, rdL1, ctx)
 
 	// L1 info tree sync
 	dbPathL1InfoTreeSync := path.Join(t.TempDir(), "L1InfoTreeSync.sqlite")
@@ -185,7 +252,7 @@ func L1Setup(t *testing.T, cfg *EnvironmentConfig) *L1Environment {
 	)
 	require.NoError(t, err)
 
-	go l1InfoTreeSync.Start(ctx)
+	lifecycle.startBlocking(l1InfoTreeSync.Start)
 
 	const (
 		waitForNewBlocksPeriod = time.Millisecond * 10
@@ -216,7 +283,17 @@ func L1Setup(t *testing.T, cfg *EnvironmentConfig) *L1Environment {
 	bridgeL1Sync, err := bridgesync.NewL1(ctx, bridgeSyncCfg, rdL1, testClient, originNetwork)
 	require.NoError(t, err)
 
-	go bridgeL1Sync.Start(ctx)
+	lifecycle.startBlocking(bridgeL1Sync.Start)
+
+	// Registered after every t.TempDir above. Because cleanups run last in first out, this stops
+	// the services and closes the simulated backend before those directories (and the SQLite
+	// files inside them) are removed.
+	t.Cleanup(func() {
+		lifecycle.Shutdown(t)
+		if err := l1Client.Close(); err != nil {
+			t.Errorf("failed to close L1 simulated backend: %v", err)
+		}
+	})
 
 	return &L1Environment{
 		CommonEnvironment: CommonEnvironment{
@@ -238,18 +315,17 @@ func L1Setup(t *testing.T, cfg *EnvironmentConfig) *L1Environment {
 func L2Setup(t *testing.T, cfg *EnvironmentConfig, l1Setup *L1Environment) *L2Environment {
 	t.Helper()
 
-	ctx := context.Background()
+	lifecycle := newHelperLifecycle(t)
+	ctx := lifecycle.ctx
 
 	var (
-		l2Client                   *simulated.Backend
-		authL2                     *bind.TransactOpts
-		gerL2Addr                  common.Address
-		l2GERLegacySC              *agglayerger.Agglayerger
-		l2GERSovereignChainSC      *agglayergerl2.Agglayergerl2
-		bridgeL2Addr               common.Address
-		bridgeL2Contract           *agglayerbridge.Agglayerbridge
-		aggOracleCommitteeAddr     common.Address
-		aggOracleCommitteeContract *aggoraclecommittee.Aggoraclecommittee
+		l2Client              *simulated.Backend
+		authL2                *bind.TransactOpts
+		gerL2Addr             common.Address
+		l2GERLegacySC         *agglayerger.Agglayerger
+		l2GERSovereignChainSC *agglayergerl2.Agglayergerl2
+		bridgeL2Addr          common.Address
+		bridgeL2Contract      *agglayerbridge.Agglayerbridge
 	)
 
 	switch cfg.L2GERManagerType {
@@ -259,8 +335,7 @@ func L2Setup(t *testing.T, cfg *EnvironmentConfig, l1Setup *L1Environment) *L2En
 
 	case SovereignChainL2GERContract:
 		l2Client, authL2, gerL2Addr, l2GERSovereignChainSC,
-			bridgeL2Addr, bridgeL2Contract,
-			aggOracleCommitteeAddr, aggOracleCommitteeContract = newSimulatedEVML2SovereignChain(t, cfg.AggOracleCommitteeCfg)
+			bridgeL2Addr, bridgeL2Contract = newSimulatedEVML2SovereignChain(t)
 
 	default:
 		require.Failf(t, "unknown L2 GER manager type provided", "(l2 ger manager type %d)", int(cfg.L2GERManagerType))
@@ -284,9 +359,8 @@ func L2Setup(t *testing.T, cfg *EnvironmentConfig, l1Setup *L1Environment) *L2En
 		)
 
 		evmSenderCfg := chaingersender.EVMConfig{
-			GlobalExitRootL2Addr:   gerL2Addr,
-			AggOracleCommitteeAddr: aggOracleCommitteeAddr,
-			WaitPeriodMonitorTx:    cfgtypes.NewDuration(gerCheckFrequency),
+			GlobalExitRootL2Addr: gerL2Addr,
+			WaitPeriodMonitorTx:  cfgtypes.NewDuration(gerCheckFrequency),
 		}
 		l2GERManager, err := agglayergerl2.NewAgglayergerl2(
 			gerL2Addr, l2Client.Client())
@@ -294,8 +368,7 @@ func L2Setup(t *testing.T, cfg *EnvironmentConfig, l1Setup *L1Environment) *L2En
 			log.Fatalf("failed to create binding for GER L2 manager (SC address: %s): %w", gerL2Addr, err)
 		}
 		sender, err = chaingersender.NewEVMChainGERSender(
-			log.GetDefaultLogger(), evmSenderCfg, etherman.NewDefaultEthClient(l2Client.Client(), nil, nil), l2GERManager,
-			ethTxManagerMock, cfg.AggOracleCommitteeCfg.EnableAggOracleCommittee,
+			log.GetDefaultLogger(), evmSenderCfg, l2GERManager, ethTxManagerMock,
 		)
 		require.NoError(t, err)
 
@@ -305,7 +378,7 @@ func L2Setup(t *testing.T, cfg *EnvironmentConfig, l1Setup *L1Environment) *L2En
 			gerInjectionFrequency,
 		)
 		require.NoError(t, err)
-		go oracle.Start(ctx)
+		lifecycle.startBlocking(oracle.Start)
 	}
 
 	// Reorg detector
@@ -318,7 +391,7 @@ func L2Setup(t *testing.T, cfg *EnvironmentConfig, l1Setup *L1Environment) *L2En
 		reorgdetector.L2,
 	)
 	require.NoError(t, err)
-	go rdL2.Start(ctx) //nolint:errcheck
+	startReorgDetector(t, rdL2, ctx)
 
 	// Bridge sync
 	dbPathBridgeSyncL2 := path.Join(t.TempDir(), "BridgeSyncL2.sqlite")
@@ -347,24 +420,31 @@ func L2Setup(t *testing.T, cfg *EnvironmentConfig, l1Setup *L1Environment) *L2En
 	bridgeL2Sync, err := bridgesync.NewL2(ctx, bridgeSyncCfg, rdL2, testClient, originNetwork, false, bridgesynctypes.EmptyLER)
 	require.NoError(t, err)
 
-	go bridgeL2Sync.Start(ctx)
+	lifecycle.startBlocking(bridgeL2Sync.Start)
+
+	// Registered last: cleanups run in reverse order, so this stops the L2 services and closes
+	// the L2 simulated backend before the directories their databases live in are removed.
+	t.Cleanup(func() {
+		lifecycle.Shutdown(t)
+		if err := l2Client.Close(); err != nil {
+			t.Errorf("failed to close L2 simulated backend: %v", err)
+		}
+	})
 
 	l2Setup := &L2Environment{
 		CommonEnvironment: CommonEnvironment{
-			SimBackend:             l2Client,
-			GERAddr:                gerL2Addr,
-			AggOracleCommitteeAddr: aggOracleCommitteeAddr,
-			BridgeContract:         bridgeL2Contract,
-			BridgeAddr:             bridgeL2Addr,
-			Auth:                   authL2,
-			ReorgDetector:          rdL2,
-			BridgeSync:             bridgeL2Sync,
+			SimBackend:     l2Client,
+			GERAddr:        gerL2Addr,
+			BridgeContract: bridgeL2Contract,
+			BridgeAddr:     bridgeL2Addr,
+			Auth:           authL2,
+			ReorgDetector:  rdL2,
+			BridgeSync:     bridgeL2Sync,
 		},
-		GERManagerSovereignSC:      l2GERSovereignChainSC,
-		GERManagerLegacySC:         l2GERLegacySC,
-		AggOracleCommitteeContract: aggOracleCommitteeContract,
-		AggoracleSender:            sender,
-		EthTxManagerMock:           ethTxManagerMock,
+		GERManagerSovereignSC: l2GERSovereignChainSC,
+		GERManagerLegacySC:    l2GERLegacySC,
+		AggoracleSender:       sender,
+		EthTxManagerMock:      ethTxManagerMock,
 	}
 
 	switch cfg.L2GERManagerType {
@@ -421,19 +501,15 @@ func NewSimulatedL1(t *testing.T) (
 		setup.BridgeProxyAddr, setup.BridgeProxyContract, agglayerManagerSC
 }
 
-func newSimulatedEVML2SovereignChain(t *testing.T, aggOracleCommitteeConfig AggoraclecommitteeConfig) (
+func newSimulatedEVML2SovereignChain(t *testing.T) (
 	*simulated.Backend,
 	*bind.TransactOpts,
 	common.Address,
 	*agglayergerl2.Agglayergerl2,
 	common.Address,
 	*agglayerbridge.Agglayerbridge,
-	common.Address,
-	*aggoraclecommittee.Aggoraclecommittee,
 ) {
 	t.Helper()
-
-	const aggOracleCommitteeNonce = 4
 
 	deployerAuth, err := CreateAccount(big.NewInt(chainID))
 	require.NoError(t, err)
@@ -447,19 +523,6 @@ func newSimulatedEVML2SovereignChain(t *testing.T, aggOracleCommitteeConfig Aggo
 	genesisAllocMap := map[common.Address]types.Account{
 		l2BridgeProxyAddr: {Balance: premineBalance},
 	}
-	var (
-		precalculatedAggOracleCommitteeAddr      common.Address
-		precalculatedAggOracleCommitteeProxyAddr common.Address
-	)
-
-	if aggOracleCommitteeConfig.EnableAggOracleCommittee {
-		// Create aggoracle committee address from deployerAuth.From and nonce = 4
-		precalculatedAggOracleCommitteeAddr = crypto.CreateAddress(deployerAuth.From, aggOracleCommitteeNonce)
-		precalculatedAggOracleCommitteeProxyAddr = crypto.CreateAddress(deployerAuth.From, aggOracleCommitteeNonce+1)
-		genesisAllocMap[precalculatedAggOracleCommitteeAddr] = types.Account{Balance: premineBalance}
-		genesisAllocMap[precalculatedAggOracleCommitteeProxyAddr] = types.Account{Balance: premineBalance}
-	}
-
 	client, setup := NewSimulatedBackend(
 		t,
 		genesisAllocMap,
@@ -477,19 +540,9 @@ func newSimulatedEVML2SovereignChain(t *testing.T, aggOracleCommitteeConfig Aggo
 	require.NoError(t, err)
 	require.NotNil(t, gerL2Abi)
 
-	var gerL2InitData []byte
-	if aggOracleCommitteeConfig.EnableAggOracleCommittee {
-		// Use AggOracleCommitteeProxyAddr for initialization when EnableAggOracleCommittee is true
-		// The committee proxy serves as the _globalExitRootUpdater and _globalExitRootRemover
-		gerL2InitData, err = gerL2Abi.Pack(
-			"initialize",
-			precalculatedAggOracleCommitteeProxyAddr,
-			precalculatedAggOracleCommitteeProxyAddr)
-		require.NoError(t, err)
-	} else {
-		gerL2InitData, err = gerL2Abi.Pack("initialize", setup.UserAuth.From, setup.UserAuth.From)
-		require.NoError(t, err)
-	}
+	// The GER updater and the GER remover are the user account
+	gerL2InitData, err := gerL2Abi.Pack("initialize", setup.UserAuth.From, setup.UserAuth.From)
+	require.NoError(t, err)
 
 	// Deploy L2 GER manager proxy contract
 	gerProxyAddr, _, _, err := proxy.DeployProxy(
@@ -515,63 +568,8 @@ func newSimulatedEVML2SovereignChain(t *testing.T, aggOracleCommitteeConfig Aggo
 	require.NoError(t, err)
 	require.Equal(t, gerProxyAddr, bridgeGERAddr)
 
-	// Deploy AggOracleCommittee contract if EnableAggOracleCommittee is true
-	var (
-		aggOracleCommitteeProxyAddr common.Address
-		aggOracleCommitteeContract  *aggoraclecommittee.Aggoraclecommittee
-	)
-
-	if aggOracleCommitteeConfig.EnableAggOracleCommittee {
-		// Deploy AggOracleCommittee contract
-		aggOracleCommitteeAddr, _, _, err := aggoraclecommittee.DeployAggoraclecommittee(
-			setup.DeployerAuth, client.Client(), gerProxyAddr)
-		require.NoError(t, err)
-		client.Commit()
-
-		// Prepare initialize data that are going to be called by the aggoracle committee contract
-		aggOracleCommitteeAbi, err := aggoraclecommittee.AggoraclecommitteeMetaData.GetAbi()
-		require.NoError(t, err)
-		require.NotNil(t, aggOracleCommitteeAbi)
-
-		// aggOracleMembers are the addresses of the aggoracle committee members
-		aggOracleMembers := []common.Address{setup.UserAuth.From}
-
-		// add other aggoracle committee members to the aggOracleMembers slice based on the quorum
-		for i := 0; i < int(aggOracleCommitteeConfig.Quorum)-1; i++ {
-			aggOracleMembers = append(
-				aggOracleMembers,
-				crypto.CreateAddress(setup.DeployerAuth.From, aggOracleCommitteeNonce+uint64(i+1)),
-			)
-		}
-
-		aggOracleCommitteeInitData, err := aggOracleCommitteeAbi.Pack(
-			"initialize",
-			setup.DeployerAuth.From,
-			aggOracleMembers,
-			aggOracleCommitteeConfig.Quorum,
-		)
-		require.NoError(t, err)
-
-		// Deploy a proxy contract for the aggoracle committee
-		aggOracleCommitteeProxyAddr, _, _, err = proxy.DeployProxy(
-			setup.DeployerAuth,
-			client.Client(),
-			aggOracleCommitteeAddr,
-			setup.DeployerAuth.From,
-			aggOracleCommitteeInitData,
-		)
-		require.NoError(t, err)
-		client.Commit()
-
-		// Create aggoracle committee contract binding
-		aggOracleCommitteeContract, err = aggoraclecommittee.NewAggoraclecommittee(
-			aggOracleCommitteeProxyAddr, client.Client())
-		require.NoError(t, err)
-	}
-
 	return client, setup.UserAuth, gerProxyAddr, gerL2Contract,
-		setup.BridgeProxyAddr, setup.BridgeProxyContract,
-		aggOracleCommitteeProxyAddr, aggOracleCommitteeContract
+		setup.BridgeProxyAddr, setup.BridgeProxyContract
 }
 
 // newSimulatedEVML2LegacyChain creates a new simulated L2 environment with legacy GER contract.
