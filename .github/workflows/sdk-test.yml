@@ -1,0 +1,77 @@
+name: sdk test
+
+# Type check, lint, format check, tests and build of the sdk (@agglayer/sdk), and the
+# audit of the registry signatures of its dependencies. ci-gate calls it when the sdk or
+# the files of the pnpm workspace at the root change. It also runs once a week on its
+# own, because the audit looks at the dependencies as the registry has them that day.
+
+on:
+  workflow_call: {}
+  workflow_dispatch: {}
+  schedule:
+    - cron: '23 5 * * 1'
+
+permissions: {}
+
+jobs:
+  test:
+    name: sdk
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PACKAGE: '@agglayer/sdk'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      # Corepack, which comes with Node, installs the pnpm of the packageManager field of the root package.json and
+      # checks its signature.
+      - name: Set up pnpm
+        env:
+          COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
+        run: |
+          corepack enable pnpm
+          pnpm --version
+
+      - name: Install the dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Type check
+        run: pnpm --filter "$PACKAGE" run typecheck
+
+      - name: Lint
+        run: pnpm --filter "$PACKAGE" run lint
+
+      - name: Check the format
+        run: pnpm --filter "$PACKAGE" run format:check
+
+      - name: Test
+        run: pnpm --filter "$PACKAGE" run test:run
+
+      - name: Build
+        run: pnpm --filter "$PACKAGE" run build
+
+      # The workspace is installed by pnpm, whose layout `npm audit signatures` can not read, so the packed
+      # package is installed into an empty project with npm, the way a consumer gets it, and the audit checks
+      # the registry signatures (and the provenance, where there is one) of that tree. No script of a
+      # dependency runs.
+      - name: Audit the signatures of the dependencies
+        run: |
+          set -euo pipefail
+          pnpm --filter "$PACKAGE" pack --pack-destination "$RUNNER_TEMP/package"
+          tarball=$(ls "$RUNNER_TEMP"/package/*.tgz)
+          mkdir "$RUNNER_TEMP/audit"
+          cd "$RUNNER_TEMP/audit"
+          npm init --yes >/dev/null
+          npm install --ignore-scripts --no-audit --no-fund --omit=dev "$tarball"
+          npm audit signatures
