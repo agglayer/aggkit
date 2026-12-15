@@ -1151,3 +1151,5 @@ tell "still pending" apart from "ready to claim": the tracker resolves
 [⭐ Star us on GitHub](https://github.com/agglayer/aggkit) • [🐛 Report Issues](https://github.com/agglayer/aggkit/issues)
 
 </div>
+
+<!-- ci scope probe: sdk only -->
