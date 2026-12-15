@@ -15,12 +15,13 @@
   "license": "LicenseRef-PolygonLabs-Source-Available",
   "repository": {
     "type": "git",
-    "url": "https://github.com/agglayer/sdk.git"
+    "url": "git+https://github.com/agglayer/aggkit.git",
+    "directory": "sdk"
   },
   "bugs": {
-    "url": "https://github.com/agglayer/sdk/issues"
+    "url": "https://github.com/agglayer/aggkit/issues"
   },
-  "homepage": "https://github.com/agglayer/sdk#readme",
+  "homepage": "https://github.com/agglayer/aggkit/tree/develop/sdk#readme",
   "engines": {
     "node": ">=18.0.0"
   },
@@ -55,7 +56,6 @@
     "test:run": "vitest run",
     "test:coverage": "vitest run --coverage",
     "test:watch": "vitest --watch",
-    "prepare": "husky",
     "changelog": "conventional-changelog -p angular -i CHANGELOG.md -s -r 0",
     "changelog:all": "conventional-changelog -p angular -i CHANGELOG.md -s",
     "version": "npm run changelog && git add CHANGELOG.md"
@@ -69,8 +69,6 @@
     "conventional-changelog-cli": "^5.0.0",
     "eslint": "^8.57.1",
     "eslint-config-prettier": "^10.1.8",
-    "husky": "^9.1.7",
-    "lint-staged": "^16.1.2",
     "prettier": "~3.6.2",
     "tsup": "^8.5.0",
     "tsx": "^4.20.3",

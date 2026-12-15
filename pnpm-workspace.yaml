@@ -1,0 +1,24 @@
+packages:
+  - sdk
+
+# Supply chain settings of every package of the workspace.
+# A version has to be on the registry for 7 days (the unit is minutes) before it can be installed.
+minimumReleaseAge: 10080
+minimumReleaseAgeExclude:
+  - '@polygonlabs/*'
+  - '@maticnetwork/*'
+  - '@agglayer/*'
+  - '@0xsequence/*'
+  - '@0xtrails/*'
+# A version whose trust evidence (provenance, trusted publisher) is weaker than that of an earlier
+# version of the same package is refused.
+trustPolicy: no-downgrade
+trustPolicyExclude:
+  # Transitive dep of @types/node@20 (dev-only). 6.21.0 was published without
+  # provenance after earlier versions had it, which trips no-downgrade.
+  - 'undici-types@6.21.0'
+  # tsup requires chokidar ^4.0.3 and 4.0.3 is the only matching version; it was
+  # published without provenance. Dev-only file watcher.
+  - 'chokidar@4.0.3'
+# Dependencies that are not from the registry (git, tarball URLs) are refused.
+blockExoticSubdeps: true
