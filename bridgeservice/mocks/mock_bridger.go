@@ -149,9 +149,9 @@ func (_c *Bridger_GetBridgesByContent_Call) RunAndReturn(run func(context.Contex
 	return _c
 }
 
-// GetBridgesPaged provides a mock function with given fields: ctx, pageNumber, pageSize, depositCount, networkIDs, fromAddress
-func (_m *Bridger) GetBridgesPaged(ctx context.Context, pageNumber uint32, pageSize uint32, depositCount *uint64, networkIDs []uint32, fromAddress string) ([]*bridgesync.Bridge, int, error) {
-	ret := _m.Called(ctx, pageNumber, pageSize, depositCount, networkIDs, fromAddress)
+// GetBridgesPaged provides a mock function with given fields: ctx, pageNumber, pageSize, depositCount, networkIDs, fromAddress, txnSender
+func (_m *Bridger) GetBridgesPaged(ctx context.Context, pageNumber uint32, pageSize uint32, depositCount *uint64, networkIDs []uint32, fromAddress string, txnSender string) ([]*bridgesync.Bridge, int, error) {
+	ret := _m.Called(ctx, pageNumber, pageSize, depositCount, networkIDs, fromAddress, txnSender)
 
 	if len(ret) == 0 {
 		panic("no return value specified for GetBridgesPaged")
@@ -160,25 +160,25 @@ func (_m *Bridger) GetBridgesPaged(ctx context.Context, pageNumber uint32, pageS
 	var r0 []*bridgesync.Bridge
 	var r1 int
 	var r2 error
-	if rf, ok := ret.Get(0).(func(context.Context, uint32, uint32, *uint64, []uint32, string) ([]*bridgesync.Bridge, int, error)); ok {
-		return rf(ctx, pageNumber, pageSize, depositCount, networkIDs, fromAddress)
+	if rf, ok := ret.Get(0).(func(context.Context, uint32, uint32, *uint64, []uint32, string, string) ([]*bridgesync.Bridge, int, error)); ok {
+		return rf(ctx, pageNumber, pageSize, depositCount, networkIDs, fromAddress, txnSender)
 	}
-	if rf, ok := ret.Get(0).(func(context.Context, uint32, uint32, *uint64, []uint32, string) []*bridgesync.Bridge); ok {
-		r0 = rf(ctx, pageNumber, pageSize, depositCount, networkIDs, fromAddress)
+	if rf, ok := ret.Get(0).(func(context.Context, uint32, uint32, *uint64, []uint32, string, string) []*bridgesync.Bridge); ok {
+		r0 = rf(ctx, pageNumber, pageSize, depositCount, networkIDs, fromAddress, txnSender)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).([]*bridgesync.Bridge)
 		}
 	}
 
-	if rf, ok := ret.Get(1).(func(context.Context, uint32, uint32, *uint64, []uint32, string) int); ok {
-		r1 = rf(ctx, pageNumber, pageSize, depositCount, networkIDs, fromAddress)
+	if rf, ok := ret.Get(1).(func(context.Context, uint32, uint32, *uint64, []uint32, string, string) int); ok {
+		r1 = rf(ctx, pageNumber, pageSize, depositCount, networkIDs, fromAddress, txnSender)
 	} else {
 		r1 = ret.Get(1).(int)
 	}
 
-	if rf, ok := ret.Get(2).(func(context.Context, uint32, uint32, *uint64, []uint32, string) error); ok {
-		r2 = rf(ctx, pageNumber, pageSize, depositCount, networkIDs, fromAddress)
+	if rf, ok := ret.Get(2).(func(context.Context, uint32, uint32, *uint64, []uint32, string, string) error); ok {
+		r2 = rf(ctx, pageNumber, pageSize, depositCount, networkIDs, fromAddress, txnSender)
 	} else {
 		r2 = ret.Error(2)
 	}
@@ -198,13 +198,14 @@ type Bridger_GetBridgesPaged_Call struct {
 //   - depositCount *uint64
 //   - networkIDs []uint32
 //   - fromAddress string
-func (_e *Bridger_Expecter) GetBridgesPaged(ctx interface{}, pageNumber interface{}, pageSize interface{}, depositCount interface{}, networkIDs interface{}, fromAddress interface{}) *Bridger_GetBridgesPaged_Call {
-	return &Bridger_GetBridgesPaged_Call{Call: _e.mock.On("GetBridgesPaged", ctx, pageNumber, pageSize, depositCount, networkIDs, fromAddress)}
+//   - txnSender string
+func (_e *Bridger_Expecter) GetBridgesPaged(ctx interface{}, pageNumber interface{}, pageSize interface{}, depositCount interface{}, networkIDs interface{}, fromAddress interface{}, txnSender interface{}) *Bridger_GetBridgesPaged_Call {
+	return &Bridger_GetBridgesPaged_Call{Call: _e.mock.On("GetBridgesPaged", ctx, pageNumber, pageSize, depositCount, networkIDs, fromAddress, txnSender)}
 }
 
-func (_c *Bridger_GetBridgesPaged_Call) Run(run func(ctx context.Context, pageNumber uint32, pageSize uint32, depositCount *uint64, networkIDs []uint32, fromAddress string)) *Bridger_GetBridgesPaged_Call {
+func (_c *Bridger_GetBridgesPaged_Call) Run(run func(ctx context.Context, pageNumber uint32, pageSize uint32, depositCount *uint64, networkIDs []uint32, fromAddress string, txnSender string)) *Bridger_GetBridgesPaged_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(context.Context), args[1].(uint32), args[2].(uint32), args[3].(*uint64), args[4].([]uint32), args[5].(string))
+		run(args[0].(context.Context), args[1].(uint32), args[2].(uint32), args[3].(*uint64), args[4].([]uint32), args[5].(string), args[6].(string))
 	})
 	return _c
 }
@@ -214,7 +215,7 @@ func (_c *Bridger_GetBridgesPaged_Call) Return(_a0 []*bridgesync.Bridge, _a1 int
 	return _c
 }
 
-func (_c *Bridger_GetBridgesPaged_Call) RunAndReturn(run func(context.Context, uint32, uint32, *uint64, []uint32, string) ([]*bridgesync.Bridge, int, error)) *Bridger_GetBridgesPaged_Call {
+func (_c *Bridger_GetBridgesPaged_Call) RunAndReturn(run func(context.Context, uint32, uint32, *uint64, []uint32, string, string) ([]*bridgesync.Bridge, int, error)) *Bridger_GetBridgesPaged_Call {
 	_c.Call.Return(run)
 	return _c
 }

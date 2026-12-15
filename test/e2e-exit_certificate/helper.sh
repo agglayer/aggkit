@@ -80,3 +80,38 @@ run_quiet() {
         return "$rc"
     fi
 }
+
+# The zkevm-proof-of-ownership-kit runs its Anvil forks in docker containers, which reach an RPC of this machine
+# through host.docker.internal (the docker bridge gateway). Kurtosis publishes its ports on 127.0.0.1 only, out of
+# their reach, so the kit's forks read the L2 through a TCP relay on the gateway address instead.
+KIT_L2_RELAY_CONTAINER="${KIT_L2_RELAY_CONTAINER:-exit-cert-kit-l2-relay}"
+KIT_L2_RELAY_PORT="${KIT_L2_RELAY_PORT:-18547}"
+KIT_L2_RELAY_IMAGE="${KIT_L2_RELAY_IMAGE:-alpine/socat:1.8.0.3}"
+
+# kit_l2_rpc_url <L2 RPC URL>: prints the URL the kit's forks must use. For a localhost / 127.0.0.1 URL it starts
+# the relay (a socat container on the host network, listening on the docker bridge gateway) and prints its URL;
+# any other URL is printed as is. Stop the relay with kit_l2_relay_stop.
+kit_l2_rpc_url() {
+    local url="$1" port gw relay i
+    if [[ ! "$url" =~ ^https?://(localhost|127\.0\.0\.1):([0-9]+)/?$ ]]; then
+        printf '%s' "$url"
+        return
+    fi
+    port="${BASH_REMATCH[2]}"
+    gw="$(docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}')"
+    docker rm -f "$KIT_L2_RELAY_CONTAINER" >/dev/null 2>&1 || true
+    docker run -d --rm --name "$KIT_L2_RELAY_CONTAINER" --network host "$KIT_L2_RELAY_IMAGE" \
+        "TCP-LISTEN:${KIT_L2_RELAY_PORT},bind=${gw},fork,reuseaddr" "TCP:127.0.0.1:${port}" >/dev/null
+    relay="http://${gw}:${KIT_L2_RELAY_PORT}"
+    for i in $(seq 1 30); do
+        curl -sf -m 2 -X POST "$relay" -H 'Content-Type: application/json' \
+            --data '{"jsonrpc":"2.0","method":"eth_blockNumber","params":[],"id":1}' >/dev/null && break
+        [[ "$i" -lt 30 ]] || { log_error "the kit's L2 relay (${relay} → 127.0.0.1:${port}) does not answer" >&2; return 1; }
+        sleep 1
+    done
+    printf '%s' "$relay"
+}
+
+kit_l2_relay_stop() {
+    docker rm -f "$KIT_L2_RELAY_CONTAINER" >/dev/null 2>&1 || true
+}

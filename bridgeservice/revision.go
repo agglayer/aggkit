@@ -18,4 +18,6 @@ package bridgeservice
 //   - 1: first revision, the contract as of the release that introduced api_revision, which also
 //     introduced the optional block_finalized field on the block-related responses. Earlier changes
 //     are not back-filled
-const CurrentAPIRevision = 1
+//   - 2: GET /bridges accepts the optional txn_sender query parameter, which filters the bridges by the
+//     sender of the bridge transaction (tx.from); a value that is not a hex address is answered with 400
+const CurrentAPIRevision = 2

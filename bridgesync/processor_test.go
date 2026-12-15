@@ -966,7 +966,7 @@ func TestGetBridgesPaged(t *testing.T) {
 			t.Parallel()
 
 			ctx := context.Background()
-			bridges, count, err := p.GetBridgesPaged(ctx, tc.page, tc.pageSize, tc.depositCount, tc.networkIDs, tc.fromAddress)
+			bridges, count, err := p.GetBridgesPaged(ctx, tc.page, tc.pageSize, tc.depositCount, tc.networkIDs, tc.fromAddress, "")
 
 			if tc.expectedError != "" {
 				require.ErrorContains(t, err, tc.expectedError)
@@ -1881,12 +1881,12 @@ func TestProcessor_ErrorPathLogging(t *testing.T) {
 		require.NoError(t, p.ProcessBlock(context.Background(), testBlock))
 
 		// Test invalid page number (page 10 with only 1 record and page size 5)
-		_, _, err := p.GetBridgesPaged(context.Background(), 10, 5, nil, nil, "")
+		_, _, err := p.GetBridgesPaged(context.Background(), 10, 5, nil, nil, "", "")
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "invalid page number")
 
 		// Test successful case with valid page
-		bridges, count, err := p.GetBridgesPaged(context.Background(), 1, 5, nil, nil, "")
+		bridges, count, err := p.GetBridgesPaged(context.Background(), 1, 5, nil, nil, "", "")
 		require.NoError(t, err)
 		require.Len(t, bridges, 1)
 		require.Equal(t, 1, count)
@@ -2089,7 +2089,7 @@ func TestProcessor_CalculateOffsetErrors(t *testing.T) {
 		require.NoError(t, p.ProcessBlock(context.Background(), testBlock))
 
 		// Test with page number that would result in offset >= total records
-		_, _, err := p.GetBridgesPaged(context.Background(), 10, 5, nil, nil, "") // page 10 with only 1 record and page size 5
+		_, _, err := p.GetBridgesPaged(context.Background(), 10, 5, nil, nil, "", "") // page 10 with only 1 record and page size 5
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "invalid page number")
 	})

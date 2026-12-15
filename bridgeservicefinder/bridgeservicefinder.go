@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 
 	"github.com/0xPolygon/cdk-contracts-tooling/contracts/aggchain-multisig/agglayermanager"
@@ -142,6 +143,10 @@ func buildNetworkSet(ids []uint32) map[uint32]struct{} {
 func New(cfg Config, opts Options) (Finder, error) {
 	cfg = applyConfigDefaults(cfg)
 
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+
 	filter, err := newNetworkFilter(cfg)
 	if err != nil {
 		return nil, err
@@ -173,8 +178,20 @@ func New(cfg Config, opts Options) (Finder, error) {
 
 	healthChecker := opts.HealthChecker
 	if healthChecker == nil {
-		healthChecker = newHTTPHealthChecker(
-			opts.HTTPClient, cfg.HealthCheckPath, cfg.HealthCheckTimeout.Duration, logger)
+		healthChecker = newHTTPHealthChecker(opts.HTTPClient, cfg, logger)
+	}
+
+	for _, networkID := range sortedNetworkIDs(cfg.BridgeHeaders) {
+		headers := cfg.BridgeHeaders[networkID]
+		if len(headers) == 0 {
+			continue
+		}
+		// names only: the values are secrets
+		logger.Infof("network %d: sending HTTP headers %v to its bridge service", networkID, headers.Names())
+		if !strings.HasPrefix(strings.ToLower(cfg.BridgeURLs[networkID]), "https://") {
+			logger.Warnf("network %d: BridgeHeaders are sent to a bridge service URL that is not HTTPS, "+
+				"so their values travel in clear text", networkID)
+		}
 	}
 
 	logFilterer := opts.LogFilterer
@@ -410,7 +427,7 @@ func (f *finder) probeAll(ctx context.Context) int {
 			continue
 		}
 
-		healthy := f.healthChecker.IsHealthy(ctx, entry.url)
+		healthy := f.healthChecker.IsHealthy(ctx, networkID, entry.url)
 		entry.healthy = healthy
 		f.cache.entries[networkID] = entry
 
@@ -440,7 +457,11 @@ func (f *finder) GetURL(networkID uint32) (NetworkURLs, error) {
 		return NetworkURLs{}, fmt.Errorf("%w: network %d", ErrURLNotFound, networkID)
 	}
 
-	return NetworkURLs{BridgeURL: entry.url, JSONRPCURL: entry.jsonRPCURL}, nil
+	return NetworkURLs{
+		BridgeURL:     entry.url,
+		JSONRPCURL:    entry.jsonRPCURL,
+		BridgeHeaders: f.cfg.bridgeHeadersFor(networkID, entry.url),
+	}, nil
 }
 
 // PendingNetworks returns the networks discovered after Start that were not activated because

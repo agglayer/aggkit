@@ -561,9 +561,9 @@ func newTrackingHealthChecker(healthy map[string]bool) *trackingHealthChecker {
 	return &trackingHealthChecker{mapHealthChecker: newMapHealthChecker(healthy), probed: map[string]bool{}}
 }
 
-func (t *trackingHealthChecker) IsHealthy(ctx context.Context, baseURL string) bool {
+func (t *trackingHealthChecker) IsHealthy(ctx context.Context, networkID uint32, baseURL string) bool {
 	t.probed[baseURL] = true
-	return t.mapHealthChecker.IsHealthy(ctx, baseURL)
+	return t.mapHealthChecker.IsHealthy(ctx, networkID, baseURL)
 }
 
 // TestStart_IgnoreNetworkIDs_SkipsHealthProbe verifies that a networkID listed in

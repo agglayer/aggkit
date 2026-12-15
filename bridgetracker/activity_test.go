@@ -85,7 +85,7 @@ type activityScanResult struct {
 }
 
 func (f *fakeActivityScanner) BridgesFrom(
-	_ context.Context, _ common.Address, known map[domain.BridgeKey]domain.KnownBridge,
+	_ context.Context, _ domain.ActivityOwner, known map[domain.BridgeKey]domain.KnownBridge,
 ) ([]*domain.ScannedBridge, []domain.BridgeKey, []domain.ActivityWarning, error) {
 	f.mu.Lock()
 	f.calls++
@@ -203,7 +203,7 @@ func mustRegisterActivity(
 	t *testing.T, registry ActivitySupervisedStore, addr common.Address, timeout time.Duration,
 ) bool {
 	t.Helper()
-	ready, err := registry.RegisterAndAwait(addr, false, timeout)
+	ready, err := registry.RegisterAndAwait(domain.FromOwner(addr), false, timeout)
 	require.NoError(t, err)
 	return ready
 }
@@ -219,13 +219,13 @@ func refreshAndGet(
 ) ([]*domain.ActivityEntry, []domain.ActivityWarning, error) {
 	t.Helper()
 	ctx := t.Context()
-	if _, err := registry.RegisterAndAwait(addr, includeTracking, 0); err != nil {
+	if _, err := registry.RegisterAndAwait(domain.FromOwner(addr), includeTracking, 0); err != nil {
 		return nil, nil, err
 	}
-	if err := registry.RefreshAddress(ctx, addr); err != nil {
+	if err := registry.RefreshAddress(ctx, domain.FromOwner(addr)); err != nil {
 		return nil, nil, err
 	}
-	entries, _, warnings, err := registry.GetActivity(ctx, addr, includeTracking, filter, allActivity)
+	entries, _, warnings, err := registry.GetActivity(ctx, domain.FromOwner(addr), includeTracking, filter, allActivity)
 	return entries, warnings, err
 }
 
@@ -240,8 +240,8 @@ func TestActivityCache_UnclaimedBridgeIsRecheckedEveryCall(t *testing.T) {
 	mustRegisterActivity(t, cache, testFromAddress, 0)
 
 	for range 2 {
-		require.NoError(t, cache.RefreshAddress(t.Context(), testFromAddress))
-		entries, _, _, err := cache.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll, allActivity)
+		require.NoError(t, cache.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)))
+		entries, _, _, err := cache.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll, allActivity)
 		require.NoError(t, err)
 		require.Len(t, entries, 1)
 		require.Equal(t, types.ClaimStatusUnclaimed, entries[0].ClaimStatus)
@@ -262,16 +262,16 @@ func TestActivityCache_GetActivityIsCacheOnly(t *testing.T) {
 	cache := newTestActivityCache(scanner, claims)
 	mustRegisterActivity(t, cache, testFromAddress, 0)
 
-	entries, _, _, err := cache.GetActivity(t.Context(), testFromAddress, true, types.ActivityFilterAll, allActivity)
+	entries, _, _, err := cache.GetActivity(t.Context(), domain.FromOwner(testFromAddress), true, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.Empty(t, entries, "nothing has been refreshed yet")
 	require.Equal(t, 0, scanner.calls, "GetActivity must never scan")
 	require.Equal(t, 0, claims.isClaimedCalls, "GetActivity must never consult claims")
 
-	require.NoError(t, cache.RefreshAddress(t.Context(), testFromAddress))
+	require.NoError(t, cache.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)))
 	require.Equal(t, 1, scanner.calls, "RefreshAddress is the one that scans")
 
-	entries, _, _, err = cache.GetActivity(t.Context(), testFromAddress, true, types.ActivityFilterAll, allActivity)
+	entries, _, _, err = cache.GetActivity(t.Context(), domain.FromOwner(testFromAddress), true, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
 	require.Equal(t, 1, scanner.calls, "a later GetActivity must still never scan")
@@ -497,16 +497,16 @@ func TestActivityCache_SettledBridgeIsNeverRechecked(t *testing.T) {
 	cache := newTestActivityCache(scanner, claims)
 	mustRegisterActivity(t, cache, testFromAddress, 0)
 
-	require.NoError(t, cache.RefreshAddress(t.Context(), testFromAddress))
-	entries, _, _, err := cache.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll, allActivity)
+	require.NoError(t, cache.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)))
+	entries, _, _, err := cache.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.Equal(t, types.ClaimStatusClaimed, entries[0].ClaimStatus)
 	require.Equal(t, claim, entries[0].Claim)
 	require.Equal(t, types.TrackerClaimStatusClaimedFinalized, entries[0].TrackerClaimStatus)
 	require.True(t, entries[0].Finalized)
 
-	require.NoError(t, cache.RefreshAddress(t.Context(), testFromAddress))
-	entries, _, _, err = cache.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll, allActivity)
+	require.NoError(t, cache.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)))
+	entries, _, _, err = cache.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.Equal(t, claim, entries[0].Claim)
 	require.Equal(t, 1, claims.isClaimedCalls)
@@ -535,7 +535,7 @@ func TestActivityCache_FlushActivityForcesRecheck(t *testing.T) {
 
 	// a plain refresh would leave the settled entry untouched (see
 	// TestActivityCache_ClaimedAndIndexedBridgeIsNeverRechecked) -- flushing forces a recheck
-	cache.FlushActivity(testFromAddress)
+	cache.FlushActivity(domain.FromOwner(testFromAddress))
 	entries, _, err = refreshAndGet(t, cache, testFromAddress, false, types.ActivityFilterAll)
 	require.NoError(t, err)
 	require.Equal(t, types.ClaimStatusClaimed, entries[0].ClaimStatus)
@@ -544,7 +544,7 @@ func TestActivityCache_FlushActivityForcesRecheck(t *testing.T) {
 	require.Equal(t, 2, claims.claimInfoCalls)
 
 	// flushing an address with nothing cached is a harmless no-op
-	require.NotPanics(t, func() { cache.FlushActivity(common.HexToAddress("0x02")) })
+	require.NotPanics(t, func() { cache.FlushActivity(domain.FromOwner(common.HexToAddress("0x02"))) })
 }
 
 // TestActivityCache_ClaimedButNotYetIndexedBridgeIsRetried verifies a bridge reported as claimed
@@ -563,14 +563,14 @@ func TestActivityCache_ClaimedButNotYetIndexedBridgeIsRetried(t *testing.T) {
 	cache := newTestActivityCache(scanner, claims)
 	mustRegisterActivity(t, cache, testFromAddress, 0)
 
-	require.NoError(t, cache.RefreshAddress(t.Context(), testFromAddress))
-	entries, _, _, err := cache.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll, allActivity)
+	require.NoError(t, cache.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)))
+	entries, _, _, err := cache.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.Equal(t, types.ClaimStatusClaimed, entries[0].ClaimStatus)
 	require.Nil(t, entries[0].Claim)
 
-	require.NoError(t, cache.RefreshAddress(t.Context(), testFromAddress))
-	entries, _, _, err = cache.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll, allActivity)
+	require.NoError(t, cache.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)))
+	entries, _, _, err = cache.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.Equal(t, types.ClaimStatusClaimed, entries[0].ClaimStatus)
 	require.Equal(t, claim, entries[0].Claim)
@@ -586,7 +586,7 @@ func TestActivityCache_ScannerErrorFailsTheRefresh(t *testing.T) {
 	cache := newTestActivityCache(scanner, &fakeActivityClaims{})
 	mustRegisterActivity(t, cache, testFromAddress, 0)
 
-	err := cache.RefreshAddress(t.Context(), testFromAddress)
+	err := cache.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress))
 	require.ErrorIs(t, err, wantErr)
 }
 
@@ -604,16 +604,16 @@ func TestActivityCache_IsClaimedFailureReportsErrorStatus(t *testing.T) {
 	cache := newTestActivityCache(scanner, claims)
 	mustRegisterActivity(t, cache, testFromAddress, 0)
 
-	require.NoError(t, cache.RefreshAddress(t.Context(), testFromAddress))
-	entries, _, _, err := cache.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll, allActivity)
+	require.NoError(t, cache.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)))
+	entries, _, _, err := cache.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.Equal(t, types.ClaimStatusError, entries[0].ClaimStatus)
 	require.Nil(t, entries[0].Claim)
 	require.Equal(t, "no bridge contract address configured for network 2", entries[0].Errors["claim"])
 
 	// the error state is not settled: it is retried on the next refresh
-	require.NoError(t, cache.RefreshAddress(t.Context(), testFromAddress))
-	entries, _, _, err = cache.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll, allActivity)
+	require.NoError(t, cache.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)))
+	entries, _, _, err = cache.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.Equal(t, types.ClaimStatusUnclaimed, entries[0].ClaimStatus)
 	require.Equal(t, 2, claims.isClaimedCalls)
@@ -741,13 +741,13 @@ func TestActivityCache_ClaimedBridgeExcludedFromPendingButVisibleUnderAll(t *tes
 
 	cache := newTestActivityCache(scanner, claims)
 	mustRegisterActivity(t, cache, testFromAddress, 0)
-	require.NoError(t, cache.RefreshAddress(t.Context(), testFromAddress))
+	require.NoError(t, cache.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)))
 
-	entries, _, _, err := cache.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterPending, allActivity)
+	entries, _, _, err := cache.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterPending, allActivity)
 	require.NoError(t, err)
 	require.Empty(t, entries, "a claimed bridge must not appear under filterBridges=pending")
 
-	entries, _, _, err = cache.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll, allActivity)
+	entries, _, _, err = cache.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
 	require.Equal(t, claim, entries[0].Claim)
@@ -766,10 +766,10 @@ func TestActivityCache_ScannerReceivesGrowingKnownSet(t *testing.T) {
 	cache := newTestActivityCache(scanner, claims)
 	mustRegisterActivity(t, cache, testFromAddress, 0)
 
-	require.NoError(t, cache.RefreshAddress(t.Context(), testFromAddress))
+	require.NoError(t, cache.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)))
 	require.Empty(t, scanner.lastKnown, "nothing cached yet on the first refresh")
 
-	require.NoError(t, cache.RefreshAddress(t.Context(), testFromAddress))
+	require.NoError(t, cache.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)))
 	require.Contains(t, scanner.lastKnown, bridge.Key())
 }
 
@@ -788,16 +788,16 @@ func TestActivityCache_SourceIsCarriedForwardAcrossRechecks(t *testing.T) {
 	cache := newTestActivityCache(scanner, claims)
 	mustRegisterActivity(t, cache, testFromAddress, 0)
 
-	require.NoError(t, cache.RefreshAddress(t.Context(), testFromAddress))
-	entries, _, _, err := cache.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll, allActivity)
+	require.NoError(t, cache.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)))
+	entries, _, _, err := cache.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
 	require.Equal(t, domain.ActivitySourceRPC, entries[0].Source)
 
 	// second refresh: the scanner no longer reports it (already known), so this exercises the
 	// synthetic recheck path, not a fresh scan result
-	require.NoError(t, cache.RefreshAddress(t.Context(), testFromAddress))
-	entries, _, _, err = cache.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll, allActivity)
+	require.NoError(t, cache.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)))
+	entries, _, _, err = cache.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
 	require.Equal(t, domain.ActivitySourceRPC, entries[0].Source, "Source must survive the recheck, not reset to empty")
@@ -815,8 +815,8 @@ func TestActivityCache_ForgetsInvalidatedBridges(t *testing.T) {
 	cache := newTestActivityCache(scanner, claims)
 	mustRegisterActivity(t, cache, testFromAddress, 0)
 
-	require.NoError(t, cache.RefreshAddress(t.Context(), testFromAddress))
-	entries, _, _, err := cache.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll, allActivity)
+	require.NoError(t, cache.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)))
+	entries, _, _, err := cache.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
 
@@ -824,8 +824,8 @@ func TestActivityCache_ForgetsInvalidatedBridges(t *testing.T) {
 	scanner.bridges = nil
 	scanner.invalidated = []domain.BridgeKey{bridge.Key()}
 
-	require.NoError(t, cache.RefreshAddress(t.Context(), testFromAddress))
-	entries, _, _, err = cache.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll, allActivity)
+	require.NoError(t, cache.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)))
+	entries, _, _, err = cache.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.Empty(t, entries, "an invalidated bridge must be forgotten, not served with stale data")
 }
@@ -881,13 +881,13 @@ func TestActivityCache_RegisterAndAwaitWaitsForRefresh(t *testing.T) {
 	}
 	done := make(chan registerResult, 1)
 	go func() {
-		ready, err := cache.RegisterAndAwait(testFromAddress, false, time.Second)
+		ready, err := cache.RegisterAndAwait(domain.FromOwner(testFromAddress), false, time.Second)
 		done <- registerResult{ready: ready, err: err}
 	}()
 
 	select {
 	case addr := <-cache.Triggers():
-		require.Equal(t, testFromAddress, addr)
+		require.Equal(t, domain.FromOwner(testFromAddress), addr)
 		require.NoError(t, cache.RefreshAddress(t.Context(), addr))
 	case <-time.After(time.Second):
 		t.Fatal("RegisterAndAwait never signaled the trigger")
@@ -901,7 +901,7 @@ func TestActivityCache_RegisterAndAwaitWaitsForRefresh(t *testing.T) {
 		t.Fatal("RegisterAndAwait never returned after the refresh completed")
 	}
 
-	entries, _, _, err := cache.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll, allActivity)
+	entries, _, _, err := cache.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
 }
@@ -930,11 +930,11 @@ func TestActivityCache_RegisterAndAwaitExistingAddressReturnsImmediately(t *test
 func TestActivityCache_RegisterAndAwaitTimeoutFallsBackToWhateverIsCached(t *testing.T) {
 	cache := newTestActivityCache(&fakeActivityScanner{}, &fakeActivityClaims{})
 
-	ready, err := cache.RegisterAndAwait(testFromAddress, false, 10*time.Millisecond)
+	ready, err := cache.RegisterAndAwait(domain.FromOwner(testFromAddress), false, 10*time.Millisecond)
 	require.NoError(t, err)
 	require.False(t, ready, "timeout elapsed before any refresh completed")
 
-	entries, _, _, err := cache.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll, allActivity)
+	entries, _, _, err := cache.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.Empty(t, entries)
 }
@@ -950,7 +950,7 @@ func TestActivityCache_GetActiveAddresses(t *testing.T) {
 
 	addrs, err := cache.GetActiveAddresses()
 	require.NoError(t, err)
-	require.ElementsMatch(t, []common.Address{testFromAddress, other}, addrs)
+	require.ElementsMatch(t, []domain.ActivityOwner{domain.FromOwner(testFromAddress), domain.FromOwner(other)}, addrs)
 
 	pruned, err := cache.PruneIdle(time.Now().Add(time.Hour))
 	require.NoError(t, err)
@@ -972,8 +972,8 @@ func TestActivityCache_TimestampsTrackCreationAndLastUpdate(t *testing.T) {
 	t1 := time.Now()
 	cache.now = func() time.Time { return t1 }
 
-	require.NoError(t, cache.RefreshAddress(t.Context(), testFromAddress))
-	entries, _, _, err := cache.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll, allActivity)
+	require.NoError(t, cache.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)))
+	entries, _, _, err := cache.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.True(t, entries[0].CreatedAt.Equal(t1))
 	require.True(t, entries[0].UpdatedAt.Equal(t1))
@@ -981,8 +981,8 @@ func TestActivityCache_TimestampsTrackCreationAndLastUpdate(t *testing.T) {
 	t2 := t1.Add(time.Minute)
 	cache.now = func() time.Time { return t2 }
 
-	require.NoError(t, cache.RefreshAddress(t.Context(), testFromAddress))
-	entries, _, _, err = cache.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll, allActivity)
+	require.NoError(t, cache.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)))
+	entries, _, _, err = cache.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.True(t, entries[0].CreatedAt.Equal(t1), "creation time must not change")
 	require.True(t, entries[0].UpdatedAt.Equal(t2), "update time must advance on every recheck")
@@ -1003,8 +1003,8 @@ func TestActivityCache_CreatedAtUsesBridgeBlockTimestamp(t *testing.T) {
 	now := time.Now()
 	cache.now = func() time.Time { return now }
 
-	require.NoError(t, cache.RefreshAddress(t.Context(), testFromAddress))
-	entries, _, _, err := cache.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll, allActivity)
+	require.NoError(t, cache.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)))
+	entries, _, _, err := cache.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.True(t, entries[0].CreatedAt.Equal(time.Unix(int64(bridge.BlockTimestamp), 0)),
 		"the deposit's own block timestamp, not the tick's now")
@@ -1025,15 +1025,15 @@ func TestActivityCache_TimestampsFreezeOnceSettled(t *testing.T) {
 	t1 := time.Now()
 	cache.now = func() time.Time { return t1 }
 
-	require.NoError(t, cache.RefreshAddress(t.Context(), testFromAddress))
-	entries, _, _, err := cache.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll, allActivity)
+	require.NoError(t, cache.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)))
+	entries, _, _, err := cache.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.True(t, entries[0].UpdatedAt.Equal(t1))
 
 	cache.now = func() time.Time { return t1.Add(time.Minute) }
 
-	require.NoError(t, cache.RefreshAddress(t.Context(), testFromAddress))
-	entries, _, _, err = cache.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll, allActivity)
+	require.NoError(t, cache.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)))
+	entries, _, _, err = cache.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.True(t, entries[0].UpdatedAt.Equal(t1), "a settled entry is never refreshed again")
 }
@@ -1070,7 +1070,7 @@ func TestActivityCache_BridgeNetworkIDUsesScannedNetworkNotBridgeOriginNetwork(t
 // comment 4060973095's "a refresh can run to completion against a detached cache" scenario for
 // this implementation specifically. It is a no-op today because RefreshAddress/upsert/
 // finishRefresh close over the *activityAddrCache captured at the very start of the run and
-// write straight into that struct, never re-resolving fromAddress through a.byAddr again — a
+// write straight into that struct, never re-resolving fromAddress through a.byOwner again — a
 // flush_cache + re-register meanwhile only ever replaces the *map entry*, leaving the stale
 // refresh's captured pointer detached and harmless (its writes land on an orphaned struct
 // nothing else can reach). The comment's real, cross-implementation-relevant fix is
@@ -1104,7 +1104,7 @@ func TestActivityCache_StaleRefreshDoesNotCorruptNewRegistrationAfterFlush(t *te
 	mustRegisterActivity(t, cache, testFromAddress, 0)
 
 	staleDone := make(chan error, 1)
-	go func() { staleDone <- cache.RefreshAddress(t.Context(), testFromAddress) }()
+	go func() { staleDone <- cache.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)) }()
 
 	// wait until the stale refresh has captured its *activityAddrCache and reached the scanner
 	// call, where it now sits blocked on release
@@ -1116,14 +1116,14 @@ func TestActivityCache_StaleRefreshDoesNotCorruptNewRegistrationAfterFlush(t *te
 
 	// a flush_cache=true request racing in: delete + re-register replaces the map entry with a
 	// brand-new *activityAddrCache, detaching the one the stale refresh is holding
-	cache.FlushActivity(testFromAddress)
+	cache.FlushActivity(domain.FromOwner(testFromAddress))
 	mustRegisterActivity(t, cache, testFromAddress, 0)
 
 	// the new registration gets its own, independent refresh (call 2 above, bridge #2) — the
 	// stale refresh's eventual write (bridge #1) is trivially distinguishable from this one's
-	require.NoError(t, cache.RefreshAddress(t.Context(), testFromAddress))
+	require.NoError(t, cache.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)))
 
-	entries, _, _, err := cache.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll, allActivity)
+	entries, _, _, err := cache.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
 	require.Equal(t, testScannedBridge(2).Bridge.GlobalIndex, entries[0].Bridge.GlobalIndex)
@@ -1132,7 +1132,7 @@ func TestActivityCache_StaleRefreshDoesNotCorruptNewRegistrationAfterFlush(t *te
 	close(release)
 	require.NoError(t, <-staleDone)
 
-	entries, _, _, err = cache.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll, allActivity)
+	entries, _, _, err = cache.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.Len(t, entries, 1, "the stale refresh must not add bridge #1 back into the new registration's cache")
 	require.Equal(t, testScannedBridge(2).Bridge.GlobalIndex, entries[0].Bridge.GlobalIndex,

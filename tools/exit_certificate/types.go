@@ -278,6 +278,10 @@ type TokenBalanceCheck struct {
 	// (options.skipSCLockedValue) and discounted from this token's LBT/agglayer amounts before the
 	// comparison (see discountSkippedSCLocked). Empty when no discount was applied.
 	SkippedSCLockedAmount string `json:"skippedSCLockedAmount,omitempty"`
+	// AgglayerBalanceCheckSkipped is true when this token was NOT compared against the agglayer balance
+	// (delta mode, options.useAgglayerAdminToStepFCheck=false with --permissive): AgglayerAmount is empty
+	// and Match is false because nothing was compared. Absent otherwise.
+	AgglayerBalanceCheckSkipped bool `json:"agglayerBalanceCheckSkipped,omitempty"`
 	// RemainingBalance is the cap budget for this token: min(LBT, agglayer), minus the omitted
 	// SC-locked amount when options.skipSCLockedValue discounts it.
 	// Not persisted to JSON; used internally by capCertificateExits.
@@ -293,6 +297,9 @@ type StepFResult struct {
 	// Bridge exits are trimmed so their per-token sum equals min(agglayer, lbt); the allocation
 	// order is controlled by Options.CapMode (see capCertificateExits).
 	CappedCertificate *agglayertypes.Certificate `json:"cappedCertificate,omitempty"`
+	// AgglayerBalanceCheckSkipped is true when the delta Step F did not query the agglayer
+	// (options.useAgglayerAdminToStepFCheck=false with --permissive): Checks only carry the exits' sums.
+	AgglayerBalanceCheckSkipped bool `json:"agglayerBalanceCheckSkipped,omitempty"`
 }
 
 // StepCheckResult holds the output of Step CHECK (prerequisite verification).

@@ -76,7 +76,7 @@ func TestActivityCache_LegacyGlobalIndexCollisionKeepsBothEntries(t *testing.T) 
 
 			want := domain.ActivityRevision{}.
 				Add(domain.HashActivityEntry(byNetwork[0])).Add(domain.HashActivityEntry(byNetwork[1]))
-			revision, err := cache.GetActivityRevision(t.Context(), testFromAddress)
+			revision, err := cache.GetActivityRevision(t.Context(), domain.FromOwner(testFromAddress))
 			require.NoError(t, err)
 			require.Equal(t, want.String(), revision)
 
@@ -87,7 +87,7 @@ func TestActivityCache_LegacyGlobalIndexCollisionKeepsBothEntries(t *testing.T) 
 			require.NoError(t, err)
 			require.Len(t, entries, 1)
 			require.Equal(t, uint32(0), entries[0].BridgeNetworkID)
-			revision, err = cache.GetActivityRevision(t.Context(), testFromAddress)
+			revision, err = cache.GetActivityRevision(t.Context(), domain.FromOwner(testFromAddress))
 			require.NoError(t, err)
 			require.Equal(t, domain.ActivityRevision{}.Add(domain.HashActivityEntry(entries[0])).String(), revision)
 		})

@@ -205,7 +205,7 @@ func newMapHealthChecker(healthy map[string]bool) *mapHealthChecker {
 	return &mapHealthChecker{healthy: healthy}
 }
 
-func (m *mapHealthChecker) IsHealthy(_ context.Context, baseURL string) bool {
+func (m *mapHealthChecker) IsHealthy(_ context.Context, _ uint32, baseURL string) bool {
 	return m.healthy[baseURL]
 }
 

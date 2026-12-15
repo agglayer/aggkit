@@ -1,8 +1,13 @@
 package bridgeservicefinder
 
 import (
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
 	"time"
 
+	aggkitcommon "github.com/agglayer/aggkit/common"
 	"github.com/agglayer/aggkit/config/types"
 	aggkittypes "github.com/agglayer/aggkit/types"
 	"github.com/ethereum/go-ethereum/common"
@@ -81,8 +86,31 @@ type Config struct {
 	// BlockChunkSize is the maximum number of blocks queried per FilterLogs request while scanning.
 	BlockChunkSize uint64 `mapstructure:"BlockChunkSize"`
 
+	// BridgeHeaders maps a networkID to the extra HTTP headers sent on EVERY request made to that
+	// network's bridge service (the health probe, the bridge service client of the tracker and the
+	// requests the proxy forwards), for a bridge service that sits behind an authenticating reverse
+	// proxy, e.g. 1 = { "X-API-Key" = "..." }. They are never sent to another network's bridge
+	// service. A network without an entry gets no extra header.
+	//
+	// The values are secrets: they are masked wherever the config is printed or serialized (see
+	// aggkitcommon.HTTPHeaders), so they do not take part in the config fingerprint either. Header
+	// names are case-insensitive and sent in their canonical form (http.CanonicalHeaderKey).
+	//
+	// A network listed here MUST have its bridge service URL pinned in BridgeURLs: the headers are
+	// only ever sent to that URL, never to a URL resolved on-chain, which whoever controls the
+	// rollup's contracts could point anywhere. See Validate for the rest of the rules.
+	BridgeHeaders map[uint32]aggkitcommon.HTTPHeaders `mapstructure:"BridgeHeaders"`
+
 	// HealthCheckPath is the HTTP path appended to a resolved bridge service URL to probe liveness.
 	HealthCheckPath string `mapstructure:"HealthCheckPath"`
+
+	// HealthCheckPaths overrides HealthCheckPath for single networks (networkID -> path, which must
+	// start with "/"), for a bridge service whose HealthCheckPath does not answer 2xx, e.g. one
+	// served by a reverse proxy that does not route "/". A network without an entry is probed on
+	// HealthCheckPath. The probe carries the network's BridgeHeaders, and the network is only
+	// recorded healthy if it answers 2xx. As for any network, an unhealthy one is still resolved by
+	// GetURL unless RequireAllHealthyOnStart makes Start fail (see the health gating rule in doc.go).
+	HealthCheckPaths map[uint32]string `mapstructure:"HealthCheckPaths"`
 
 	// HealthCheckTimeout is the timeout applied to each health-check HTTP request.
 	HealthCheckTimeout types.Duration `mapstructure:"HealthCheckTimeout"`
@@ -123,4 +151,70 @@ type Config struct {
 	// allowlist (every network is permitted). It is mutually exclusive with IgnoreNetworkIDs: New
 	// returns ErrConflictingNetworkFilters if both are set.
 	AllowNetworkIDs []uint32 `mapstructure:"AllowNetworkIDs"`
+}
+
+// ErrInvalidConfig is returned by Config.Validate (and so by New) for an invalid configuration.
+var ErrInvalidConfig = errors.New("bridgeservicefinder: invalid config")
+
+// Validate checks the settings that cannot be told right from wrong by their type alone:
+//
+//   - BridgeHeaders: every header must be valid (see aggkitcommon.HTTPHeaders.Validate: a valid
+//     header name, used once, with a non-empty value free of control characters), and its network
+//     must have a bridge service URL in BridgeURLs.
+//   - HealthCheckPaths: every path must start with "/".
+//
+// Errors never include a header value.
+func (c Config) Validate() error {
+	for _, networkID := range sortedNetworkIDs(c.BridgeHeaders) {
+		headers := c.BridgeHeaders[networkID]
+		if len(headers) == 0 {
+			continue
+		}
+		if err := headers.Validate(); err != nil {
+			return fmt.Errorf("%w: BridgeHeaders of network %d: %w", ErrInvalidConfig, networkID, err)
+		}
+		if c.BridgeURLs[networkID] == "" {
+			return fmt.Errorf("%w: BridgeHeaders of network %d: the network has no BridgeURLs entry "+
+				"(headers are only sent to a bridge service URL set in the config)", ErrInvalidConfig, networkID)
+		}
+	}
+	for _, networkID := range sortedNetworkIDs(c.HealthCheckPaths) {
+		if path := c.HealthCheckPaths[networkID]; !strings.HasPrefix(path, "/") {
+			return fmt.Errorf("%w: HealthCheckPaths of network %d: %q does not start with \"/\"",
+				ErrInvalidConfig, networkID, path)
+		}
+	}
+	return nil
+}
+
+// healthCheckPathFor returns the path probed for networkID: its HealthCheckPaths entry, or
+// HealthCheckPath.
+func (c Config) healthCheckPathFor(networkID uint32) string {
+	if path, ok := c.HealthCheckPaths[networkID]; ok && path != "" {
+		return path
+	}
+	return c.HealthCheckPath
+}
+
+// bridgeHeadersFor returns the headers to send to the bridge service of networkID reachable at
+// bridgeURL: the network's BridgeHeaders, but only when bridgeURL is the URL BridgeURLs sets for
+// it. Any other URL (one resolved on-chain) gets none, so the secrets only ever go to the URL the
+// operator chose. The returned map is shared: callers must not modify it.
+func (c Config) bridgeHeadersFor(networkID uint32, bridgeURL string) aggkitcommon.HTTPHeaders {
+	headers := c.BridgeHeaders[networkID]
+	if len(headers) == 0 || bridgeURL == "" || c.BridgeURLs[networkID] != bridgeURL {
+		return nil
+	}
+	return headers
+}
+
+// sortedNetworkIDs returns the keys of m in ascending order, so validation reports the same error
+// for the same config.
+func sortedNetworkIDs[V any](m map[uint32]V) []uint32 {
+	ids := make([]uint32, 0, len(m))
+	for id := range m {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	return ids
 }

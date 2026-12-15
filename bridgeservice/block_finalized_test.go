@@ -45,7 +45,7 @@ func TestBlockFinalizedInResponses(t *testing.T) {
 		bridgeMocks.bridgeL1.EXPECT().IsBlockFinalized(mock.Anything, uint64(10), blockHash).Return(true, true, nil).Maybe()
 		bridgeMocks.bridgeL1.EXPECT().IsBlockFinalized(mock.Anything, uint64(11), blockHash).Return(false, true, nil).Maybe()
 		bridgeMocks.bridgeL1.EXPECT().
-			GetBridgesPaged(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+			GetBridgesPaged(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
 			Return([]*bridgesync.Bridge{
 				{BlockNum: 10, BlockHash: blockHash, Amount: common.Big0},
 				{BlockNum: 11, BlockHash: blockHash, Amount: common.Big0},
@@ -70,7 +70,7 @@ func TestBlockFinalizedInResponses(t *testing.T) {
 		expectBridgeBlockFinalized(bridgeMocks.bridgeL2, 10, blockHash, false)
 
 		bridgeMocks.bridgeL2.EXPECT().
-			GetBridgesPaged(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+			GetBridgesPaged(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
 			Return([]*bridgesync.Bridge{{BlockNum: 10, BlockHash: blockHash, Amount: common.Big0}}, 1, nil)
 		bridgeMocks.upgradeQuerier.EXPECT().GetUpgradeBlock(mock.Anything, mock.Anything).Return(uint64(0))
 
@@ -89,7 +89,7 @@ func TestBlockFinalizedInResponses(t *testing.T) {
 		// finalized only for another hash of the same block number
 		expectBridgeBlockFinalized(bridgeMocks.bridgeL1, 10, otherBlockHash, true)
 		bridgeMocks.bridgeL1.EXPECT().
-			GetBridgesPaged(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+			GetBridgesPaged(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
 			Return([]*bridgesync.Bridge{{BlockNum: 10, BlockHash: blockHash, Amount: common.Big0}}, 1, nil)
 		bridgeMocks.upgradeQuerier.EXPECT().GetUpgradeBlock(mock.Anything, mock.Anything).Return(uint64(0))
 
@@ -105,7 +105,7 @@ func TestBlockFinalizedInResponses(t *testing.T) {
 		bridgeMocks.bridgeL1.EXPECT().IsBlockFinalized(mock.Anything, mock.Anything, mock.Anything).
 			Return(false, false, errors.New("db down"))
 		bridgeMocks.bridgeL1.EXPECT().
-			GetBridgesPaged(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+			GetBridgesPaged(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
 			Return([]*bridgesync.Bridge{{BlockNum: 10, BlockHash: blockHash, Amount: common.Big0}}, 1, nil)
 		bridgeMocks.upgradeQuerier.EXPECT().GetUpgradeBlock(mock.Anything, mock.Anything).Return(uint64(0))
 

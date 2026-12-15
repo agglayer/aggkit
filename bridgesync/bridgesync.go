@@ -400,14 +400,19 @@ func (s *BridgeSync) Start(ctx context.Context) {
 	s.driver.Sync(ctx, &s.cfg.InitialBlockNum)
 }
 
+// GetBridgesPaged returns a page of bridges, newest first, and the total number of bridges matching the filters.
+// Every filter is optional (nil, empty slice or empty string means no filter) and they are combined with AND.
+// fromAddress is the direct caller of the bridge contract; txnSender is the sender of the transaction
+// (tx.from), which differs from fromAddress for bridges made through an intermediate contract.
+// A non-empty address filter that is not a hex address is an error.
 func (s *BridgeSync) GetBridgesPaged(
 	ctx context.Context,
 	page, pageSize uint32,
-	depositCount *uint64, networkIDs []uint32, fromAddress string) ([]*Bridge, int, error) {
+	depositCount *uint64, networkIDs []uint32, fromAddress, txnSender string) ([]*Bridge, int, error) {
 	if s.processor.isHalted() {
 		return nil, 0, sync.ErrInconsistentState
 	}
-	return s.processor.GetBridgesPaged(ctx, page, pageSize, depositCount, networkIDs, fromAddress)
+	return s.processor.GetBridgesPaged(ctx, page, pageSize, depositCount, networkIDs, fromAddress, txnSender)
 }
 
 func (s *BridgeSync) GetLastProcessedBlock(ctx context.Context) (uint64, bool, error) {

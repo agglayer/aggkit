@@ -17,13 +17,13 @@ import (
 func TestActivityCache_GetActivityRevision(t *testing.T) {
 	cache := NewActivityCache(nil, nil, nil, nil, nil)
 
-	revision, err := cache.GetActivityRevision(t.Context(), testFromAddress)
+	revision, err := cache.GetActivityRevision(t.Context(), domain.FromOwner(testFromAddress))
 	require.NoError(t, err)
 	require.Equal(t, domain.EmptyActivityRevision, revision, "an address with nothing cached is empty")
 
-	_, err = cache.RegisterAndAwait(testFromAddress, false, 0)
+	_, err = cache.RegisterAndAwait(domain.FromOwner(testFromAddress), false, 0)
 	require.NoError(t, err)
-	revision, err = cache.GetActivityRevision(t.Context(), testFromAddress)
+	revision, err = cache.GetActivityRevision(t.Context(), domain.FromOwner(testFromAddress))
 	require.NoError(t, err)
 	require.Equal(t, domain.EmptyActivityRevision, revision)
 
@@ -31,15 +31,15 @@ func TestActivityCache_GetActivityRevision(t *testing.T) {
 		Bridge: &bridgeservicetypes.BridgeResponse{GlobalIndex: "1", TxHash: "0xaa", BlockNum: 7},
 	})
 	cache.mu.Lock()
-	cache.byAddr[testFromAddress].revision = cache.byAddr[testFromAddress].revision.Add(entryHash)
-	want := cache.byAddr[testFromAddress].revision.String()
+	cache.byOwner[domain.FromOwner(testFromAddress)].revision = cache.byOwner[domain.FromOwner(testFromAddress)].revision.Add(entryHash)
+	want := cache.byOwner[domain.FromOwner(testFromAddress)].revision.String()
 	cache.mu.Unlock()
-	revision, err = cache.GetActivityRevision(t.Context(), testFromAddress)
+	revision, err = cache.GetActivityRevision(t.Context(), domain.FromOwner(testFromAddress))
 	require.NoError(t, err)
 	require.Equal(t, want, revision)
 	require.NotEqual(t, domain.EmptyActivityRevision, revision)
 
-	revision, err = cache.GetActivityRevision(t.Context(), common.HexToAddress("0x2222222222222222222222222222222222222222"))
+	revision, err = cache.GetActivityRevision(t.Context(), domain.FromOwner(common.HexToAddress("0x2222222222222222222222222222222222222222")))
 	require.NoError(t, err)
 	require.Equal(t, domain.EmptyActivityRevision, revision, "the revision is per address")
 }
@@ -50,16 +50,16 @@ func TestActivityCache_GetActivityRevisionIsNotAnAccess(t *testing.T) {
 	cache := NewActivityCache(nil, nil, nil, nil, nil)
 	start := time.Unix(1_700_000_000, 0)
 	cache.now = func() time.Time { return start }
-	_, err := cache.RegisterAndAwait(testFromAddress, false, 0)
+	_, err := cache.RegisterAndAwait(domain.FromOwner(testFromAddress), false, 0)
 	require.NoError(t, err)
 
 	cache.now = func() time.Time { return start.Add(time.Hour) }
-	_, err = cache.GetActivityRevision(t.Context(), testFromAddress)
+	_, err = cache.GetActivityRevision(t.Context(), domain.FromOwner(testFromAddress))
 	require.NoError(t, err)
 
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
-	require.Equal(t, start, cache.byAddr[testFromAddress].lastAccess)
+	require.Equal(t, start, cache.byOwner[domain.FromOwner(testFromAddress)].lastAccess)
 }
 
 // TestMatchesFilter_ClaimedIncludesClaimedFinalized verifies filterBridges=claimed keeps matching

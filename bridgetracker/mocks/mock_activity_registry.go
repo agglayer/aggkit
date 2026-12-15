@@ -5,10 +5,7 @@ package mocks
 import (
 	context "context"
 
-	common "github.com/ethereum/go-ethereum/common"
-
 	domain "github.com/agglayer/aggkit/bridgetracker/domain"
-
 	mock "github.com/stretchr/testify/mock"
 
 	time "time"
@@ -29,9 +26,9 @@ func (_m *ActivityRegistry) EXPECT() *ActivityRegistry_Expecter {
 	return &ActivityRegistry_Expecter{mock: &_m.Mock}
 }
 
-// FlushActivity provides a mock function with given fields: fromAddress
-func (_m *ActivityRegistry) FlushActivity(fromAddress common.Address) {
-	_m.Called(fromAddress)
+// FlushActivity provides a mock function with given fields: owner
+func (_m *ActivityRegistry) FlushActivity(owner domain.ActivityOwner) {
+	_m.Called(owner)
 }
 
 // ActivityRegistry_FlushActivity_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'FlushActivity'
@@ -40,14 +37,14 @@ type ActivityRegistry_FlushActivity_Call struct {
 }
 
 // FlushActivity is a helper method to define mock.On call
-//   - fromAddress common.Address
-func (_e *ActivityRegistry_Expecter) FlushActivity(fromAddress interface{}) *ActivityRegistry_FlushActivity_Call {
-	return &ActivityRegistry_FlushActivity_Call{Call: _e.mock.On("FlushActivity", fromAddress)}
+//   - owner domain.ActivityOwner
+func (_e *ActivityRegistry_Expecter) FlushActivity(owner interface{}) *ActivityRegistry_FlushActivity_Call {
+	return &ActivityRegistry_FlushActivity_Call{Call: _e.mock.On("FlushActivity", owner)}
 }
 
-func (_c *ActivityRegistry_FlushActivity_Call) Run(run func(fromAddress common.Address)) *ActivityRegistry_FlushActivity_Call {
+func (_c *ActivityRegistry_FlushActivity_Call) Run(run func(owner domain.ActivityOwner)) *ActivityRegistry_FlushActivity_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(common.Address))
+		run(args[0].(domain.ActivityOwner))
 	})
 	return _c
 }
@@ -57,29 +54,29 @@ func (_c *ActivityRegistry_FlushActivity_Call) Return() *ActivityRegistry_FlushA
 	return _c
 }
 
-func (_c *ActivityRegistry_FlushActivity_Call) RunAndReturn(run func(common.Address)) *ActivityRegistry_FlushActivity_Call {
+func (_c *ActivityRegistry_FlushActivity_Call) RunAndReturn(run func(domain.ActivityOwner)) *ActivityRegistry_FlushActivity_Call {
 	_c.Run(run)
 	return _c
 }
 
 // GetActiveAddresses provides a mock function with no fields
-func (_m *ActivityRegistry) GetActiveAddresses() ([]common.Address, error) {
+func (_m *ActivityRegistry) GetActiveAddresses() ([]domain.ActivityOwner, error) {
 	ret := _m.Called()
 
 	if len(ret) == 0 {
 		panic("no return value specified for GetActiveAddresses")
 	}
 
-	var r0 []common.Address
+	var r0 []domain.ActivityOwner
 	var r1 error
-	if rf, ok := ret.Get(0).(func() ([]common.Address, error)); ok {
+	if rf, ok := ret.Get(0).(func() ([]domain.ActivityOwner, error)); ok {
 		return rf()
 	}
-	if rf, ok := ret.Get(0).(func() []common.Address); ok {
+	if rf, ok := ret.Get(0).(func() []domain.ActivityOwner); ok {
 		r0 = rf()
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).([]common.Address)
+			r0 = ret.Get(0).([]domain.ActivityOwner)
 		}
 	}
 
@@ -109,19 +106,19 @@ func (_c *ActivityRegistry_GetActiveAddresses_Call) Run(run func()) *ActivityReg
 	return _c
 }
 
-func (_c *ActivityRegistry_GetActiveAddresses_Call) Return(_a0 []common.Address, _a1 error) *ActivityRegistry_GetActiveAddresses_Call {
+func (_c *ActivityRegistry_GetActiveAddresses_Call) Return(_a0 []domain.ActivityOwner, _a1 error) *ActivityRegistry_GetActiveAddresses_Call {
 	_c.Call.Return(_a0, _a1)
 	return _c
 }
 
-func (_c *ActivityRegistry_GetActiveAddresses_Call) RunAndReturn(run func() ([]common.Address, error)) *ActivityRegistry_GetActiveAddresses_Call {
+func (_c *ActivityRegistry_GetActiveAddresses_Call) RunAndReturn(run func() ([]domain.ActivityOwner, error)) *ActivityRegistry_GetActiveAddresses_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
-// GetActivity provides a mock function with given fields: ctx, fromAddress, includeTracking, filter, page
-func (_m *ActivityRegistry) GetActivity(ctx context.Context, fromAddress common.Address, includeTracking bool, filter types.ActivityFilter, page domain.ActivityPage) ([]*domain.ActivityEntry, int, []domain.ActivityWarning, error) {
-	ret := _m.Called(ctx, fromAddress, includeTracking, filter, page)
+// GetActivity provides a mock function with given fields: ctx, owner, includeTracking, filter, page
+func (_m *ActivityRegistry) GetActivity(ctx context.Context, owner domain.ActivityOwner, includeTracking bool, filter types.ActivityFilter, page domain.ActivityPage) ([]*domain.ActivityEntry, int, []domain.ActivityWarning, error) {
+	ret := _m.Called(ctx, owner, includeTracking, filter, page)
 
 	if len(ret) == 0 {
 		panic("no return value specified for GetActivity")
@@ -131,33 +128,33 @@ func (_m *ActivityRegistry) GetActivity(ctx context.Context, fromAddress common.
 	var r1 int
 	var r2 []domain.ActivityWarning
 	var r3 error
-	if rf, ok := ret.Get(0).(func(context.Context, common.Address, bool, types.ActivityFilter, domain.ActivityPage) ([]*domain.ActivityEntry, int, []domain.ActivityWarning, error)); ok {
-		return rf(ctx, fromAddress, includeTracking, filter, page)
+	if rf, ok := ret.Get(0).(func(context.Context, domain.ActivityOwner, bool, types.ActivityFilter, domain.ActivityPage) ([]*domain.ActivityEntry, int, []domain.ActivityWarning, error)); ok {
+		return rf(ctx, owner, includeTracking, filter, page)
 	}
-	if rf, ok := ret.Get(0).(func(context.Context, common.Address, bool, types.ActivityFilter, domain.ActivityPage) []*domain.ActivityEntry); ok {
-		r0 = rf(ctx, fromAddress, includeTracking, filter, page)
+	if rf, ok := ret.Get(0).(func(context.Context, domain.ActivityOwner, bool, types.ActivityFilter, domain.ActivityPage) []*domain.ActivityEntry); ok {
+		r0 = rf(ctx, owner, includeTracking, filter, page)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).([]*domain.ActivityEntry)
 		}
 	}
 
-	if rf, ok := ret.Get(1).(func(context.Context, common.Address, bool, types.ActivityFilter, domain.ActivityPage) int); ok {
-		r1 = rf(ctx, fromAddress, includeTracking, filter, page)
+	if rf, ok := ret.Get(1).(func(context.Context, domain.ActivityOwner, bool, types.ActivityFilter, domain.ActivityPage) int); ok {
+		r1 = rf(ctx, owner, includeTracking, filter, page)
 	} else {
 		r1 = ret.Get(1).(int)
 	}
 
-	if rf, ok := ret.Get(2).(func(context.Context, common.Address, bool, types.ActivityFilter, domain.ActivityPage) []domain.ActivityWarning); ok {
-		r2 = rf(ctx, fromAddress, includeTracking, filter, page)
+	if rf, ok := ret.Get(2).(func(context.Context, domain.ActivityOwner, bool, types.ActivityFilter, domain.ActivityPage) []domain.ActivityWarning); ok {
+		r2 = rf(ctx, owner, includeTracking, filter, page)
 	} else {
 		if ret.Get(2) != nil {
 			r2 = ret.Get(2).([]domain.ActivityWarning)
 		}
 	}
 
-	if rf, ok := ret.Get(3).(func(context.Context, common.Address, bool, types.ActivityFilter, domain.ActivityPage) error); ok {
-		r3 = rf(ctx, fromAddress, includeTracking, filter, page)
+	if rf, ok := ret.Get(3).(func(context.Context, domain.ActivityOwner, bool, types.ActivityFilter, domain.ActivityPage) error); ok {
+		r3 = rf(ctx, owner, includeTracking, filter, page)
 	} else {
 		r3 = ret.Error(3)
 	}
@@ -172,17 +169,17 @@ type ActivityRegistry_GetActivity_Call struct {
 
 // GetActivity is a helper method to define mock.On call
 //   - ctx context.Context
-//   - fromAddress common.Address
+//   - owner domain.ActivityOwner
 //   - includeTracking bool
 //   - filter types.ActivityFilter
 //   - page domain.ActivityPage
-func (_e *ActivityRegistry_Expecter) GetActivity(ctx interface{}, fromAddress interface{}, includeTracking interface{}, filter interface{}, page interface{}) *ActivityRegistry_GetActivity_Call {
-	return &ActivityRegistry_GetActivity_Call{Call: _e.mock.On("GetActivity", ctx, fromAddress, includeTracking, filter, page)}
+func (_e *ActivityRegistry_Expecter) GetActivity(ctx interface{}, owner interface{}, includeTracking interface{}, filter interface{}, page interface{}) *ActivityRegistry_GetActivity_Call {
+	return &ActivityRegistry_GetActivity_Call{Call: _e.mock.On("GetActivity", ctx, owner, includeTracking, filter, page)}
 }
 
-func (_c *ActivityRegistry_GetActivity_Call) Run(run func(ctx context.Context, fromAddress common.Address, includeTracking bool, filter types.ActivityFilter, page domain.ActivityPage)) *ActivityRegistry_GetActivity_Call {
+func (_c *ActivityRegistry_GetActivity_Call) Run(run func(ctx context.Context, owner domain.ActivityOwner, includeTracking bool, filter types.ActivityFilter, page domain.ActivityPage)) *ActivityRegistry_GetActivity_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(context.Context), args[1].(common.Address), args[2].(bool), args[3].(types.ActivityFilter), args[4].(domain.ActivityPage))
+		run(args[0].(context.Context), args[1].(domain.ActivityOwner), args[2].(bool), args[3].(types.ActivityFilter), args[4].(domain.ActivityPage))
 	})
 	return _c
 }
@@ -192,7 +189,7 @@ func (_c *ActivityRegistry_GetActivity_Call) Return(entries []*domain.ActivityEn
 	return _c
 }
 
-func (_c *ActivityRegistry_GetActivity_Call) RunAndReturn(run func(context.Context, common.Address, bool, types.ActivityFilter, domain.ActivityPage) ([]*domain.ActivityEntry, int, []domain.ActivityWarning, error)) *ActivityRegistry_GetActivity_Call {
+func (_c *ActivityRegistry_GetActivity_Call) RunAndReturn(run func(context.Context, domain.ActivityOwner, bool, types.ActivityFilter, domain.ActivityPage) ([]*domain.ActivityEntry, int, []domain.ActivityWarning, error)) *ActivityRegistry_GetActivity_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -253,17 +250,17 @@ func (_c *ActivityRegistry_PruneIdle_Call) RunAndReturn(run func(time.Time) (int
 	return _c
 }
 
-// RefreshAddress provides a mock function with given fields: ctx, fromAddress
-func (_m *ActivityRegistry) RefreshAddress(ctx context.Context, fromAddress common.Address) error {
-	ret := _m.Called(ctx, fromAddress)
+// RefreshAddress provides a mock function with given fields: ctx, owner
+func (_m *ActivityRegistry) RefreshAddress(ctx context.Context, owner domain.ActivityOwner) error {
+	ret := _m.Called(ctx, owner)
 
 	if len(ret) == 0 {
 		panic("no return value specified for RefreshAddress")
 	}
 
 	var r0 error
-	if rf, ok := ret.Get(0).(func(context.Context, common.Address) error); ok {
-		r0 = rf(ctx, fromAddress)
+	if rf, ok := ret.Get(0).(func(context.Context, domain.ActivityOwner) error); ok {
+		r0 = rf(ctx, owner)
 	} else {
 		r0 = ret.Error(0)
 	}
@@ -278,14 +275,14 @@ type ActivityRegistry_RefreshAddress_Call struct {
 
 // RefreshAddress is a helper method to define mock.On call
 //   - ctx context.Context
-//   - fromAddress common.Address
-func (_e *ActivityRegistry_Expecter) RefreshAddress(ctx interface{}, fromAddress interface{}) *ActivityRegistry_RefreshAddress_Call {
-	return &ActivityRegistry_RefreshAddress_Call{Call: _e.mock.On("RefreshAddress", ctx, fromAddress)}
+//   - owner domain.ActivityOwner
+func (_e *ActivityRegistry_Expecter) RefreshAddress(ctx interface{}, owner interface{}) *ActivityRegistry_RefreshAddress_Call {
+	return &ActivityRegistry_RefreshAddress_Call{Call: _e.mock.On("RefreshAddress", ctx, owner)}
 }
 
-func (_c *ActivityRegistry_RefreshAddress_Call) Run(run func(ctx context.Context, fromAddress common.Address)) *ActivityRegistry_RefreshAddress_Call {
+func (_c *ActivityRegistry_RefreshAddress_Call) Run(run func(ctx context.Context, owner domain.ActivityOwner)) *ActivityRegistry_RefreshAddress_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(context.Context), args[1].(common.Address))
+		run(args[0].(context.Context), args[1].(domain.ActivityOwner))
 	})
 	return _c
 }
@@ -295,14 +292,14 @@ func (_c *ActivityRegistry_RefreshAddress_Call) Return(_a0 error) *ActivityRegis
 	return _c
 }
 
-func (_c *ActivityRegistry_RefreshAddress_Call) RunAndReturn(run func(context.Context, common.Address) error) *ActivityRegistry_RefreshAddress_Call {
+func (_c *ActivityRegistry_RefreshAddress_Call) RunAndReturn(run func(context.Context, domain.ActivityOwner) error) *ActivityRegistry_RefreshAddress_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
-// RegisterAndAwait provides a mock function with given fields: fromAddress, includeTracking, timeout
-func (_m *ActivityRegistry) RegisterAndAwait(fromAddress common.Address, includeTracking bool, timeout time.Duration) (bool, error) {
-	ret := _m.Called(fromAddress, includeTracking, timeout)
+// RegisterAndAwait provides a mock function with given fields: owner, includeTracking, timeout
+func (_m *ActivityRegistry) RegisterAndAwait(owner domain.ActivityOwner, includeTracking bool, timeout time.Duration) (bool, error) {
+	ret := _m.Called(owner, includeTracking, timeout)
 
 	if len(ret) == 0 {
 		panic("no return value specified for RegisterAndAwait")
@@ -310,17 +307,17 @@ func (_m *ActivityRegistry) RegisterAndAwait(fromAddress common.Address, include
 
 	var r0 bool
 	var r1 error
-	if rf, ok := ret.Get(0).(func(common.Address, bool, time.Duration) (bool, error)); ok {
-		return rf(fromAddress, includeTracking, timeout)
+	if rf, ok := ret.Get(0).(func(domain.ActivityOwner, bool, time.Duration) (bool, error)); ok {
+		return rf(owner, includeTracking, timeout)
 	}
-	if rf, ok := ret.Get(0).(func(common.Address, bool, time.Duration) bool); ok {
-		r0 = rf(fromAddress, includeTracking, timeout)
+	if rf, ok := ret.Get(0).(func(domain.ActivityOwner, bool, time.Duration) bool); ok {
+		r0 = rf(owner, includeTracking, timeout)
 	} else {
 		r0 = ret.Get(0).(bool)
 	}
 
-	if rf, ok := ret.Get(1).(func(common.Address, bool, time.Duration) error); ok {
-		r1 = rf(fromAddress, includeTracking, timeout)
+	if rf, ok := ret.Get(1).(func(domain.ActivityOwner, bool, time.Duration) error); ok {
+		r1 = rf(owner, includeTracking, timeout)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -334,16 +331,16 @@ type ActivityRegistry_RegisterAndAwait_Call struct {
 }
 
 // RegisterAndAwait is a helper method to define mock.On call
-//   - fromAddress common.Address
+//   - owner domain.ActivityOwner
 //   - includeTracking bool
 //   - timeout time.Duration
-func (_e *ActivityRegistry_Expecter) RegisterAndAwait(fromAddress interface{}, includeTracking interface{}, timeout interface{}) *ActivityRegistry_RegisterAndAwait_Call {
-	return &ActivityRegistry_RegisterAndAwait_Call{Call: _e.mock.On("RegisterAndAwait", fromAddress, includeTracking, timeout)}
+func (_e *ActivityRegistry_Expecter) RegisterAndAwait(owner interface{}, includeTracking interface{}, timeout interface{}) *ActivityRegistry_RegisterAndAwait_Call {
+	return &ActivityRegistry_RegisterAndAwait_Call{Call: _e.mock.On("RegisterAndAwait", owner, includeTracking, timeout)}
 }
 
-func (_c *ActivityRegistry_RegisterAndAwait_Call) Run(run func(fromAddress common.Address, includeTracking bool, timeout time.Duration)) *ActivityRegistry_RegisterAndAwait_Call {
+func (_c *ActivityRegistry_RegisterAndAwait_Call) Run(run func(owner domain.ActivityOwner, includeTracking bool, timeout time.Duration)) *ActivityRegistry_RegisterAndAwait_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(common.Address), args[1].(bool), args[2].(time.Duration))
+		run(args[0].(domain.ActivityOwner), args[1].(bool), args[2].(time.Duration))
 	})
 	return _c
 }
@@ -353,7 +350,7 @@ func (_c *ActivityRegistry_RegisterAndAwait_Call) Return(ready bool, err error) 
 	return _c
 }
 
-func (_c *ActivityRegistry_RegisterAndAwait_Call) RunAndReturn(run func(common.Address, bool, time.Duration) (bool, error)) *ActivityRegistry_RegisterAndAwait_Call {
+func (_c *ActivityRegistry_RegisterAndAwait_Call) RunAndReturn(run func(domain.ActivityOwner, bool, time.Duration) (bool, error)) *ActivityRegistry_RegisterAndAwait_Call {
 	_c.Call.Return(run)
 	return _c
 }

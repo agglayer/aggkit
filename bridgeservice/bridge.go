@@ -59,6 +59,7 @@ const (
 	pageSizeParam              = "page_size"
 	depositCountParam          = "deposit_count"
 	fromAddressParam           = "from_address"
+	txnSenderParam             = "txn_sender"
 	originTokenAddrParam       = "origin_token_address"
 	leafIndexParam             = "leaf_index"
 	includeAllFields           = "include_all_fields"
@@ -326,12 +327,16 @@ func (b *BridgeService) GetPublicConfigHandler(c *gin.Context) {
 //
 // @Summary Get bridges
 // @Description Returns a paginated list of bridge events for the specified network.
+// @Description All filters are optional and combined with AND. from_address is the direct caller of the bridge
+// @Description contract and txn_sender the sender of the transaction (tx.from): they differ for bridges made through
+// @Description an intermediate contract (e.g. Vault Bridge deposits), where only txn_sender is the user.
 // @Tags bridges
 // @Param network_id query uint32 true "Origin network ID"
 // @Param page_number query uint32 false "Page number (default 1)"
 // @Param page_size query uint32 false "Page size (default 100)"
 // @Param deposit_count query uint64 false "Filter by deposit count"
-// @Param from_address query string false "Filter by from address"
+// @Param from_address query string false "Filter by from address (direct caller of the bridge contract)"
+// @Param txn_sender query string false "Filter by the sender of the bridge transaction (tx.from)"
 // @Param network_ids query []uint32 false "Filter by one or more destination network IDs (maximum 5 allowed)"
 // @Produce json
 // @Success 200 {object} types.BridgesResult
@@ -377,6 +382,14 @@ func (b *BridgeService) GetBridgesHandler(c *gin.Context) {
 		return
 	}
 
+	txnSender, err := parseOptionalAddressQuery(c, txnSenderParam)
+	if err != nil {
+		b.logger.Warnf("invalid %s parameter: %q", txnSenderParam, c.Query(txnSenderParam))
+		statusCode = http.StatusBadRequest
+		c.JSON(statusCode, gin.H{"error": err.Error()})
+		return
+	}
+
 	networkIDs, err := parseNetworkIDSliceParam(c, networkIDsParam)
 	if err != nil {
 		b.logger.Warnf("invalid network IDs parameter: %v", err)
@@ -395,8 +408,9 @@ func (b *BridgeService) GetBridgesHandler(c *gin.Context) {
 	defer cancel()
 
 	b.logger.Debugf(
-		"fetching bridges (network id=%d, page=%d, size=%d, deposit_count=%v, network_ids=%v, from_address=%s)",
-		networkID, pageNumber, pageSize, depositCountPtr, networkIDs, fromAddress)
+		"fetching bridges (network id=%d, page=%d, size=%d, deposit_count=%v, network_ids=%v, from_address=%s, "+
+			"txn_sender=%s)",
+		networkID, pageNumber, pageSize, depositCountPtr, networkIDs, fromAddress, txnSender)
 
 	var (
 		bridges []*bridgesync.Bridge
@@ -411,7 +425,8 @@ func (b *BridgeService) GetBridgesHandler(c *gin.Context) {
 			return
 		}
 
-		bridges, count, err = b.bridgeL1.GetBridgesPaged(ctx, pageNumber, pageSize, depositCountPtr, networkIDs, fromAddress)
+		bridges, count, err = b.bridgeL1.GetBridgesPaged(ctx, pageNumber, pageSize, depositCountPtr, networkIDs,
+			fromAddress, txnSender)
 		if err != nil {
 			b.logger.Errorf("failed to get bridges for L1 network: %v", err)
 			statusCode = http.StatusInternalServerError
@@ -425,7 +440,8 @@ func (b *BridgeService) GetBridgesHandler(c *gin.Context) {
 			return
 		}
 
-		bridges, count, err = b.bridgeL2.GetBridgesPaged(ctx, pageNumber, pageSize, depositCountPtr, networkIDs, fromAddress)
+		bridges, count, err = b.bridgeL2.GetBridgesPaged(ctx, pageNumber, pageSize, depositCountPtr, networkIDs,
+			fromAddress, txnSender)
 		if err != nil {
 			b.logger.Errorf("failed to get bridges for L2 network (ID=%d): %v", networkID, err)
 			statusCode = http.StatusInternalServerError
@@ -1472,7 +1488,7 @@ func (b *BridgeService) populateNetworkSyncInfo(
 	}
 
 	// Get the last bridge from database
-	_, bridgesCount, err := bridge.GetBridgesPaged(ctx, 1, 1, nil, nil, "")
+	_, bridgesCount, err := bridge.GetBridgesPaged(ctx, 1, 1, nil, nil, "", "")
 	if err != nil {
 		return fmt.Errorf("failed to get bridges from %s database: %w", networkName, err)
 	}

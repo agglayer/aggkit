@@ -15,11 +15,12 @@ import (
 )
 
 // ErrActivityRegistryFull is returned by ActivitySupervisedStore.RegisterAndAwait when
-// registering a new from_address would exceed the store's configured capacity (see
-// ErrRegistryFull for the tracker's equivalent and the same DoS-protection reasoning: without
-// this bound, an unauthenticated caller could register an unbounded number of distinct
-// addresses, each staying supervised — and periodically rescanned by the ActivityEngine — until
-// its idle timeout elapses)
+// registering a new owner (see ActivityOwner: lookup kind + address) would exceed the store's
+// configured capacity, which counts owners — the same address looked up through both activity
+// endpoints takes two slots (see ErrRegistryFull for the tracker's equivalent and the same
+// DoS-protection reasoning: without this bound, an unauthenticated caller could register an
+// unbounded number of distinct owners, each staying supervised — and periodically rescanned by
+// the ActivityEngine — until its idle timeout elapses)
 var ErrActivityRegistryFull = errors.New("activity registry is full")
 
 // BridgeTrackingID is the TrackingID of one bridge reported by networkID's bridge service (or
@@ -72,7 +73,7 @@ type ScannedBridge struct {
 	Source ActivitySourceKind
 }
 
-// BridgeKey identifies one bridge within one from_address's activity: the leaf it occupies in the
+// BridgeKey identifies one bridge within one owner's activity (see ActivityOwner): the leaf it occupies in the
 // local exit tree of the network that emitted it — the network whose bridge service (or RPC
 // fallback) reported it (ScannedBridge.NetworkID, ActivityEntry.BridgeNetworkID), never
 // Bridge.OriginNetwork — and its deposit count there. Every activity cache, the change detection
@@ -116,7 +117,7 @@ func (b *ScannedBridge) Key() BridgeKey {
 	return key
 }
 
-// ActivityEntry is one bridge found for a from_address, as of the last time it was (re)checked
+// ActivityEntry is one bridge found for an activity owner (see ActivityOwner), as of the last time it was (re)checked
 // (see ActivityQuerier). Bridge and Claim are stored exactly as the bridge service returned
 // them — this feature is a cache over that data, not a reinterpretation of it (see
 // bridgeservice/types.BridgeResponse/ClaimResponse)
@@ -173,7 +174,7 @@ type ActivityEntry struct {
 	// isClaimed() check itself failed), "readiness" when IsReadyToClaim itself failed (Claimed
 	// then conservatively stays "pending"). nil while nothing has failed. Values are the raw
 	// error strings, backend URLs included: redaction happens at the API layer, where this map
-	// becomes client-facing as GET /activity/from/{from_address}'s "errors" object (see
+	// becomes client-facing as the activity endpoints' "errors" object (see
 	// api.ActivityItem.MarshalJSON)
 	Errors map[string]string
 	// CreatedAt is when this bridge was created: Bridge's own origin deposit block timestamp,
@@ -270,7 +271,7 @@ type ActivityWarning struct {
 	NetworkID uint32
 	// Message is the error encountered while scanning NetworkID, the raw error string with
 	// backend URLs included: redaction happens at the API layer, where this value becomes
-	// client-facing as GET /activity/from/{from_address}'s "warnings[].message" (see
+	// client-facing as the activity endpoints' "warnings[].message" (see
 	// api.ActivityWarningItem.MarshalJSON)
 	Message string
 }
@@ -351,11 +352,12 @@ func (k KnownBridge) SameBridge(b *bridgeservicetypes.BridgeResponse) bool {
 	return SameBridge(&cached, b)
 }
 
-// ActivityBridgeScanner is the driven port to the raw bridge-service data behind the
-// GET /activity/from/{from_address} endpoint: it scans every bridge service the tracker knows
-// about for bridges sent by fromAddress
+// ActivityBridgeScanner is the driven port to the raw bridge-service data behind the activity
+// endpoints (GET /activity/from/{from_address} and GET /activity/txn_sender/{txn_sender}): it
+// scans every bridge service the tracker knows about for the bridges of one owner
 type ActivityBridgeScanner interface {
-	// BridgesFrom returns every bridge whose sender is fromAddress, across every configured
+	// BridgesFrom returns every bridge of owner — whose from_address (ActivityLookupFrom) or
+	// whose txn_sender (ActivityLookupTxnSender) is owner.Address — across every configured
 	// bridge service: every bridge not yet in known (a genuinely new one), every bridge in known
 	// that is not final yet (KnownBridge.Final false), re-read with the data the bridge service
 	// serves now — whether or not it changed, so the caller always works with the latest
@@ -365,7 +367,7 @@ type ActivityBridgeScanner interface {
 	// contents for it. The caller overwrites its entry with the returned data (a correction never
 	// duplicates an entry: they share the BridgeKey).
 	//
-	// known is the caller's full set of already-cached bridges for fromAddress, keyed by BridgeKey
+	// known is the caller's full set of already-cached bridges for owner, keyed by BridgeKey
 	// (the emitting network and deposit count — never the GlobalIndex, which is ambiguous under the
 	// legacy pre-Etrog encoding, see BridgeKey). Each network's bridge service lists bridges by
 	// deposit_count descending and finality is monotonic, so only the non-final head of that list
@@ -394,7 +396,7 @@ type ActivityBridgeScanner interface {
 	// kept as they are until a later call can scan it, so one misbehaving network never hides
 	// every other network's activity.
 	BridgesFrom(
-		ctx context.Context, fromAddress common.Address, known map[BridgeKey]KnownBridge,
+		ctx context.Context, owner ActivityOwner, known map[BridgeKey]KnownBridge,
 	) (found []*ScannedBridge, invalidated []BridgeKey, warnings []ActivityWarning, err error)
 }
 
@@ -420,51 +422,52 @@ type ActivityClaimChecker interface {
 	IsReadyToClaim(ctx context.Context, bridge *ScannedBridge) (bool, error)
 }
 
-// ActivityQuerier is the driven port the GET /activity/from/{from_address} HTTP command
-// depends on for reading. Unlike before ActivitySupervisedStore existed, GetActivity is a
-// cache-only read: it never scans a bridge service or consults claims/the tracker itself — that
-// work is done in the background by whatever refreshes the address's cache (see
-// ActivitySupervisedStore.RefreshAddress, driven by ActivityEngine), the same way
-// SupervisedStore.Get never resolves a tracker bridge on the caller's behalf either
+// ActivityQuerier is the driven port the activity HTTP command (both endpoints) depends on for
+// reading. Unlike before ActivitySupervisedStore existed, GetActivity is a cache-only read: it
+// never scans a bridge service or consults claims/the tracker itself — that work is done in the
+// background by whatever refreshes the owner's cache (see ActivitySupervisedStore.RefreshAddress,
+// driven by ActivityEngine), the same way SupervisedStore.Get never resolves a tracker bridge on
+// the caller's behalf either
 type ActivityQuerier interface {
-	// GetActivity returns page of whatever is currently cached for fromAddress, filtered per filter
+	// GetActivity returns page of whatever is currently cached for owner, filtered per filter
 	// (see types.ActivityFilter), in CompareActivityEntries order, plus total: how many cached
 	// entries match filter across every page. A page past the end is an empty slice with the real
 	// total. The store applies the page itself: the work of one request is
-	// bounded by the page, not by the address's whole history — the SQLite store filters, counts,
+	// bounded by the page, not by the owner's whole history — the SQLite store filters, counts,
 	// orders and pages in SQL and decodes only the page's rows. ctx bounds the read: a cancelled ctx
 	// returns its error (context.Canceled) instead of finishing the work. includeTracking
-	// additionally marks fromAddress as wanting tracking enrichment (see ActivityEntry.Tracking) for
+	// additionally marks owner as wanting tracking enrichment (see ActivityEntry.Tracking) for
 	// future background refreshes — the very first response after this flag flips may still be
 	// missing Tracking for a given bridge until the next refresh populates it, the same "poll
 	// again" precedent the tracker itself established for a freshly registered bridge's
 	// BridgeStatus. The returned []ActivityWarning is whatever the last background refresh
 	// recorded for a network it could not scan — the result is still whatever every other network
 	// reported, just possibly incomplete for the networks listed. Returns an empty result, not an
-	// error, for an address that is not (yet) supervised — callers reach this port only after
+	// error, for an owner that is not (yet) supervised — callers reach this port only after
 	// ActivitySupervisedStore.RegisterAndAwait
 	GetActivity(
-		ctx context.Context, fromAddress common.Address, includeTracking bool, filter types.ActivityFilter,
+		ctx context.Context, owner ActivityOwner, includeTracking bool, filter types.ActivityFilter,
 		page ActivityPage,
 	) (entries []*ActivityEntry, total int, warnings []ActivityWarning, err error)
 
-	// FlushActivity discards whatever is cached for fromAddress, forcing every bridge found for
+	// FlushActivity discards whatever is cached for owner, forcing every bridge found for
 	// it to be freshly rechecked (claim state re-verified, tracker re-consulted) on the next
-	// background refresh, instead of reusing anything cached so far. Safe to call for an address
-	// with nothing cached (no-op). The activity endpoint's ?flush_cache=true parameter uses it
-	// to force a fresh recheck
-	FlushActivity(fromAddress common.Address)
+	// background refresh, instead of reusing anything cached so far. Only owner's cache: the same
+	// address under the other lookup kind is not touched. Safe to call for an owner with nothing
+	// cached (no-op). The activity endpoints' ?flush_cache=true parameter uses it to force a fresh
+	// recheck
+	FlushActivity(owner ActivityOwner)
 }
 
-// ActivitySupervisedStore is the driven port to the supervised from_addresses list behind
-// GET /activity/from/{from_address} — the engine-facing counterpart of ActivityQuerier,
+// ActivitySupervisedStore is the driven port to the list of supervised owners (see ActivityOwner)
+// behind the activity endpoints — the engine-facing counterpart of ActivityQuerier,
 // mirroring SupervisedStore for tracked tx IDs (see SupervisedStore's doc for the same idea
 // applied there).
 //
 // Implementations must be safe for concurrent use.
 type ActivitySupervisedStore interface {
 	// RegisterAndAwait behaves like SupervisedStore.GetAndAwait: on an already-registered
-	// address, immediate return, no trigger, no wait. On a newly registered address, it
+	// owner, immediate return, no trigger, no wait. On a newly registered owner, it
 	// additionally wakes the ActivityEngine to refresh it right away (see ActivityTriggerable)
 	// instead of leaving it for the next poll tick, and waits up to timeout for that first
 	// refresh to finish before returning. timeout <= 0 skips the wait entirely.
@@ -474,29 +477,29 @@ type ActivitySupervisedStore interface {
 	// GetActivity call — so even the very first refresh a caller with timeout > 0 blocks on
 	// already enriches tracking, instead of requiring one more refresh after that to take effect.
 	//
-	// ready reports whether fromAddress has completed at least one refresh (successful or not)
-	// as of the moment this call returns — an already-registered address reports whatever its
+	// ready reports whether owner has completed at least one refresh (successful or not)
+	// as of the moment this call returns — an already-registered owner reports whatever its
 	// current state is (no wait either way), a newly registered one is false unless the wait
 	// above resolved before timeout. A caller getting back false has nothing meaningful to show
 	// yet and should tell the client to retry later (e.g. HTTP 503 + Retry-After) instead of
 	// answering with an empty result indistinguishable from "no activity at all" — see
-	// ActivityCommand.Execute. Returns ErrActivityRegistryFull if fromAddress is new and the
+	// ActivityCommand.Execute. Returns ErrActivityRegistryFull if owner is new and the
 	// store is at capacity
-	RegisterAndAwait(fromAddress common.Address, includeTracking bool, timeout time.Duration) (ready bool, err error)
+	RegisterAndAwait(owner ActivityOwner, includeTracking bool, timeout time.Duration) (ready bool, err error)
 
-	// GetActiveAddresses returns every currently supervised from_address, for
+	// GetActiveAddresses returns every currently supervised owner (both lookup kinds), for
 	// ActivityEngine's poll tick to iterate (mirrors SupervisedStore.GetTrackerActives)
-	GetActiveAddresses() ([]common.Address, error)
+	GetActiveAddresses() ([]ActivityOwner, error)
 
 	// RefreshAddress performs the actual scan (ActivityBridgeScanner.BridgesFrom) plus
-	// claim/tracking recheck for fromAddress — what GetActivity itself used to do inline — and
+	// claim/tracking recheck for owner — what GetActivity itself used to do inline — and
 	// notifies whoever is blocked in RegisterAndAwait for it. Only ever called by ActivityEngine,
-	// never directly by an HTTP handler, and never twice at once for the same fromAddress (the
+	// never directly by an HTTP handler, and never twice at once for the same owner (the
 	// plan a refresh applies is computed from the entries it read before scanning, see
-	// PlanActivityRefresh, so overlapping refreshes of one address could apply a stale plan)
-	RefreshAddress(ctx context.Context, fromAddress common.Address) error
+	// PlanActivityRefresh, so overlapping refreshes of one owner could apply a stale plan)
+	RefreshAddress(ctx context.Context, owner ActivityOwner) error
 
-	// PruneIdle forgets addresses whose cache has not been accessed (GetActivity/
+	// PruneIdle forgets owners whose cache has not been accessed (GetActivity/
 	// RegisterAndAwait) since before olderThan, returning how many were forgotten — mirrors
 	// SupervisedStore.PruneIdle, driven by ActivityEngine's own poll tick instead of a
 	// sweep-on-every-request
@@ -504,30 +507,30 @@ type ActivitySupervisedStore interface {
 }
 
 // ActivityTriggerable is an optional capability of an ActivitySupervisedStore: it exposes the
-// from_addresses that were just registered, so ActivityEngine can refresh them immediately
+// owners that were just registered, so ActivityEngine can refresh them immediately
 // instead of waiting for its next poll tick (see RegisterAndAwait and ActivityEngine.Start).
 // Mirrors Triggerable for tracked tx IDs
 type ActivityTriggerable interface {
-	// Triggers returns the channel of freshly registered from_addresses ActivityEngine should
-	// refresh right away. A send may be dropped if the channel is full — that address is not
-	// lost, it is simply left for the next regular poll tick like before
-	Triggers() <-chan common.Address
+	// Triggers returns the channel of freshly registered owners ActivityEngine should refresh
+	// right away. A send may be dropped if the channel is full — that owner is not lost, it is
+	// simply left for the next regular poll tick like before
+	Triggers() <-chan ActivityOwner
 }
 
 // ActivityRevisionReader is an optional capability of an ActivityQuerier (like
-// ActivityTriggerable is for an ActivitySupervisedStore): it serves the address's revision, so
+// ActivityTriggerable is for an ActivitySupervisedStore): it serves the owner's revision, so
 // the activity HTTP command can report it as api.ActivityResponse.Revision. A querier that does
 // not implement it is served as EmptyActivityRevision.
 //
-// The revision is an opaque string, a hash of the address's activity (see ActivityRevision and
+// The revision is an opaque string, a hash of the owner's activity (see ActivityRevision and
 // HashActivityEntry for exactly what is hashed), not a counter: it changes whenever a bridge is
 // added or removed, changes claim_status or is corrected after a reorg, wherever the entry sits
 // in the sorted result, and it does NOT change when an entry only goes from not final to final
 // (ActivityEntry.Finalized false -> true, claimed -> claimed_finalized). It lets a client that
 // has loaded several pages detect a change beyond page 1 with one cheap request. It covers all
-// the bridges of the address, independent of the filterBridges/page of the request. Being a pure
+// the bridges of the owner, independent of the filterBridges/page of the request. Being a pure
 // function of the entries it needs no persistence: it is the same after a restart, after the
-// address's cache is rebuilt and on every instance holding the same data. Consumers must compare
+// owner's cache is rebuilt and on every instance holding the same data. Consumers must compare
 // it for equality only.
 //
 // Callers that also read the entries must call GetActivityRevision BEFORE
@@ -538,9 +541,10 @@ type ActivityTriggerable interface {
 // Both implementations (bridgetracker.ActivityCache and the SQLite store) keep it up to date on
 // every addition, removal and change of an entry, and give the same value for the same entries
 type ActivityRevisionReader interface {
-	// GetActivityRevision returns fromAddress's current revision: EmptyActivityRevision, not an
-	// error, for an address with nothing cached
-	GetActivityRevision(ctx context.Context, fromAddress common.Address) (string, error)
+	// GetActivityRevision returns owner's current revision: EmptyActivityRevision, not an
+	// error, for an owner with nothing cached. The same address under the two lookup kinds has two
+	// independent revisions
+	GetActivityRevision(ctx context.Context, owner ActivityOwner) (string, error)
 }
 
 // ActivityRegistry is the full activity subsystem: state (ActivitySupervisedStore) plus reads

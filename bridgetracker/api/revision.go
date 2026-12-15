@@ -60,4 +60,13 @@ package api
 //     say. Additive: the body is unchanged and a client that sends no If-None-Match never
 //     receives a 304. A 304 says nothing about what the revision does not cover (finalized,
 //     last_updated_timestamp, tracking, warnings)
-const CurrentAPIRevision = 8
+//   - 9: new endpoint GET /tracker/v1/activity/txn_sender/{txn_sender}: the same request and
+//     response as GET /activity/from/{from_address} (query parameters, pagination, revision, ETag/304,
+//     warnings, 503 + Retry-After), but matching each bridge's txn_sender (the EOA that signed the
+//     bridge transaction, tx.from) instead of its from_address (the direct caller of the bridge
+//     contract), so a bridge sent through an intermediate contract is found under the signer. Its
+//     ActivityResponse carries the requested address in a new optional top-level txn_sender field
+//     and omits from_address. The two lookups of one address are independent (cache, revision,
+//     readiness, flush_cache). Additive: GET /activity/from/{from_address} and its body are
+//     unchanged (from_address always present, no txn_sender)
+const CurrentAPIRevision = 9

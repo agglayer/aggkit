@@ -164,7 +164,7 @@ func TestWSInitialStatusWhenKnown(t *testing.T) {
 // "running" is pushed as freshly "registered" (bridge_status null) again on connect, exactly as
 // if it had never been requested before
 func TestWSFlushCacheResetsTracking(t *testing.T) {
-	tracker, router := newTestTracker(t)
+	tracker, router := newTestTrackerWithDeveloperMode(t, true) // flush_cache needs developer mode
 	server := httptest.NewServer(router)
 	t.Cleanup(server.Close)
 

@@ -10,7 +10,6 @@ import (
 	bridgeservicetypes "github.com/agglayer/aggkit/bridgeservice/types"
 	"github.com/agglayer/aggkit/bridgetracker/domain"
 	"github.com/agglayer/aggkit/bridgetracker/types"
-	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 )
 
@@ -23,7 +22,7 @@ type fakeRevisionActivityRegistry struct {
 	revisionErr error
 }
 
-func (f *fakeRevisionActivityRegistry) GetActivityRevision(context.Context, common.Address) (string, error) {
+func (f *fakeRevisionActivityRegistry) GetActivityRevision(context.Context, domain.ActivityOwner) (string, error) {
 	f.calls = append(f.calls, "GetActivityRevision")
 	return f.revision, f.revisionErr
 }
@@ -108,7 +107,7 @@ func TestActivityCommandExecute_RevisionReadBeforeEntries(t *testing.T) {
 	const revision = "v1:00000000000000000000000000000000000000000000000000000000000000ab"
 	registry := &fakeRevisionActivityRegistry{fakeActivityRegistry: newFakeActivityRegistry(), revision: revision}
 	registry.getActivityEntries = []*domain.ActivityEntry{activityEntryAt("1", time.Now())}
-	cmd := &activityCommand{registry: registry}
+	cmd := &activityCommand{kind: domain.ActivityLookupFrom, registry: registry}
 
 	// the cheap poll a client sends to watch the revision, and a request for another page: both
 	// carry the same revision, which is independent of the page
@@ -128,7 +127,7 @@ func TestActivityCommandExecute_RevisionReadBeforeEntries(t *testing.T) {
 // implement domain.ActivityRevisionReader is served as the empty-activity revision, not as an
 // error
 func TestActivityCommandExecute_EmptyRevisionWithoutReader(t *testing.T) {
-	cmd := &activityCommand{registry: newFakeActivityRegistry()}
+	cmd := &activityCommand{kind: domain.ActivityLookupFrom, registry: newFakeActivityRegistry()}
 
 	code, obj, errData := cmd.Execute(newActivityTestContext(""))
 	require.Nil(t, errData)
@@ -142,7 +141,7 @@ func TestActivityCommandExecute_EmptyRevisionWithoutReader(t *testing.T) {
 // a 500 and never reaches GetActivity
 func TestActivityCommandExecute_RevisionErrorIs500(t *testing.T) {
 	registry := &fakeRevisionActivityRegistry{fakeActivityRegistry: newFakeActivityRegistry(), revisionErr: errBoom}
-	cmd := &activityCommand{registry: registry}
+	cmd := &activityCommand{kind: domain.ActivityLookupFrom, registry: registry}
 
 	code, _, errData := cmd.Execute(newActivityTestContext(""))
 	require.NotNil(t, errData)

@@ -19,7 +19,7 @@ func TestActivityCache_GetActivityHonorsContext(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	entries, _, _, err := cache.GetActivity(ctx, testFromAddress, false, types.ActivityFilterAll,
+	entries, _, _, err := cache.GetActivity(ctx, domain.FromOwner(testFromAddress), false, types.ActivityFilterAll,
 		domain.ActivityPage{PageNumber: 1, PageSize: 10})
 	require.ErrorIs(t, err, context.Canceled)
 	require.Nil(t, entries)

@@ -69,7 +69,7 @@ type fakeActivityScanner struct {
 }
 
 func (f *fakeActivityScanner) BridgesFrom(
-	_ context.Context, _ common.Address, known map[domain.BridgeKey]domain.KnownBridge,
+	_ context.Context, _ domain.ActivityOwner, known map[domain.BridgeKey]domain.KnownBridge,
 ) ([]*domain.ScannedBridge, []domain.BridgeKey, []domain.ActivityWarning, error) {
 	f.mu.Lock()
 	f.calls++
@@ -181,7 +181,7 @@ func mustRegisterActivity(
 	t *testing.T, registry domain.ActivitySupervisedStore, addr common.Address, timeout time.Duration,
 ) bool {
 	t.Helper()
-	ready, err := registry.RegisterAndAwait(addr, false, timeout)
+	ready, err := registry.RegisterAndAwait(domain.FromOwner(addr), false, timeout)
 	require.NoError(t, err)
 	return ready
 }
@@ -197,13 +197,13 @@ func refreshAndGet(
 ) ([]*domain.ActivityEntry, []domain.ActivityWarning, error) {
 	t.Helper()
 	ctx := t.Context()
-	if _, err := store.RegisterAndAwait(addr, includeTracking, 0); err != nil {
+	if _, err := store.RegisterAndAwait(domain.FromOwner(addr), includeTracking, 0); err != nil {
 		return nil, nil, err
 	}
-	if err := store.RefreshAddress(ctx, addr); err != nil {
+	if err := store.RefreshAddress(ctx, domain.FromOwner(addr)); err != nil {
 		return nil, nil, err
 	}
-	entries, _, warnings, err := store.GetActivity(ctx, addr, includeTracking, filter, allActivity)
+	entries, _, warnings, err := store.GetActivity(ctx, domain.FromOwner(addr), includeTracking, filter, allActivity)
 	return entries, warnings, err
 }
 
@@ -217,8 +217,8 @@ func TestSQLiteActivityStoreUnclaimedBridgeIsRecheckedEveryCall(t *testing.T) {
 	mustRegisterActivity(t, store, testFromAddress, 0)
 
 	for range 2 {
-		require.NoError(t, store.RefreshAddress(t.Context(), testFromAddress))
-		entries, _, _, err := store.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll, allActivity)
+		require.NoError(t, store.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)))
+		entries, _, _, err := store.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll, allActivity)
 		require.NoError(t, err)
 		require.Len(t, entries, 1)
 		require.Equal(t, types.ClaimStatusUnclaimed, entries[0].ClaimStatus)
@@ -237,15 +237,15 @@ func TestSQLiteActivityStoreGetActivityIsCacheOnly(t *testing.T) {
 	store := newTestSQLiteActivityStore(t, scanner, claims)
 	mustRegisterActivity(t, store, testFromAddress, 0)
 
-	entries, _, _, err := store.GetActivity(t.Context(), testFromAddress, true, types.ActivityFilterAll, allActivity)
+	entries, _, _, err := store.GetActivity(t.Context(), domain.FromOwner(testFromAddress), true, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.Empty(t, entries, "nothing has been refreshed yet")
 	require.Equal(t, 0, scanner.calls, "GetActivity must never scan")
 
-	require.NoError(t, store.RefreshAddress(t.Context(), testFromAddress))
+	require.NoError(t, store.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)))
 	require.Equal(t, 1, scanner.calls, "RefreshAddress is the one that scans")
 
-	entries, _, _, err = store.GetActivity(t.Context(), testFromAddress, true, types.ActivityFilterAll, allActivity)
+	entries, _, _, err = store.GetActivity(t.Context(), domain.FromOwner(testFromAddress), true, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
 	require.Equal(t, 1, scanner.calls, "a later GetActivity must still never scan")
@@ -345,7 +345,7 @@ func TestSQLiteActivityStoreTrackerClaimedNeedsOnChainConfirmation(t *testing.T)
 	require.NotNil(t, entries[0].Tracking)
 	require.Equal(t, types.TrackerClaimStatusPending, entries[0].TrackerClaimStatus)
 
-	claimedOnly, _, _, err := store.GetActivity(t.Context(), testFromAddress, true, types.ActivityFilterClaimed, allActivity)
+	claimedOnly, _, _, err := store.GetActivity(t.Context(), domain.FromOwner(testFromAddress), true, types.ActivityFilterClaimed, allActivity)
 	require.NoError(t, err)
 	require.Empty(t, claimedOnly, "an on-chain unclaimed bridge must not be listed as claimed")
 }
@@ -361,16 +361,16 @@ func TestSQLiteActivityStoreSettledBridgeIsNeverRechecked(t *testing.T) {
 	store := newTestSQLiteActivityStore(t, scanner, claims)
 	mustRegisterActivity(t, store, testFromAddress, 0)
 
-	require.NoError(t, store.RefreshAddress(t.Context(), testFromAddress))
-	entries, _, _, err := store.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll, allActivity)
+	require.NoError(t, store.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)))
+	entries, _, _, err := store.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.Equal(t, types.ClaimStatusClaimed, entries[0].ClaimStatus)
 	require.Equal(t, claim, entries[0].Claim)
 	require.Equal(t, types.TrackerClaimStatusClaimedFinalized, entries[0].TrackerClaimStatus)
 	require.True(t, entries[0].Finalized)
 
-	require.NoError(t, store.RefreshAddress(t.Context(), testFromAddress))
-	entries, _, _, err = store.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll, allActivity)
+	require.NoError(t, store.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)))
+	entries, _, _, err = store.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.Equal(t, claim, entries[0].Claim)
 	require.Equal(t, 1, claims.isClaimedCalls)
@@ -390,14 +390,14 @@ func TestSQLiteActivityStoreIsClaimedFailureReportsErrorStatus(t *testing.T) {
 	store := newTestSQLiteActivityStore(t, scanner, claims)
 	mustRegisterActivity(t, store, testFromAddress, 0)
 
-	require.NoError(t, store.RefreshAddress(t.Context(), testFromAddress))
-	entries, _, _, err := store.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll, allActivity)
+	require.NoError(t, store.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)))
+	entries, _, _, err := store.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.Equal(t, types.ClaimStatusError, entries[0].ClaimStatus)
 	require.Equal(t, "no bridge contract address configured for network 2", entries[0].Errors["claim"])
 
-	require.NoError(t, store.RefreshAddress(t.Context(), testFromAddress))
-	entries, _, _, err = store.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll, allActivity)
+	require.NoError(t, store.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)))
+	entries, _, _, err = store.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.Equal(t, types.ClaimStatusUnclaimed, entries[0].ClaimStatus)
 	require.Equal(t, 2, claims.isClaimedCalls)
@@ -445,7 +445,7 @@ func TestSQLiteActivityStoreIsClaimedFailureRedactsSensitiveTokensAcrossInstance
 	require.True(t, ok)
 	t.Cleanup(func() { require.NoError(t, secondSQLite.Close()) })
 
-	entries, _, _, err = second.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll, allActivity)
+	entries, _, _, err = second.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
 	require.Equal(t, rawErr, entries[0].Errors["claim"], "in-memory value read back from disk")
@@ -490,7 +490,7 @@ func TestSQLiteActivityStoreReadinessFailureRedactsSensitiveTokensAcrossInstance
 	require.True(t, ok)
 	t.Cleanup(func() { require.NoError(t, secondSQLite.Close()) })
 
-	entries, _, _, err = second.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll, allActivity)
+	entries, _, _, err = second.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
 	require.Equal(t, rawErr, entries[0].Errors["readiness"], "in-memory value read back from disk")
@@ -543,7 +543,7 @@ func TestSQLiteActivityStoreLastWarningsRedactsSensitiveTokensAcrossInstances(t 
 	require.True(t, ok)
 	t.Cleanup(func() { require.NoError(t, secondSQLite.Close()) })
 
-	_, _, warnings, err = second.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll, allActivity)
+	_, _, warnings, err = second.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.Len(t, warnings, 1)
 	require.Equal(t, rawWarning, warnings[0].Message, "in-memory value read back from disk")
@@ -651,10 +651,10 @@ func TestSQLiteActivityStoreScannerReceivesGrowingKnownSet(t *testing.T) {
 	store := newTestSQLiteActivityStore(t, scanner, claims)
 	mustRegisterActivity(t, store, testFromAddress, 0)
 
-	require.NoError(t, store.RefreshAddress(t.Context(), testFromAddress))
+	require.NoError(t, store.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)))
 	require.Empty(t, scanner.lastKnown, "nothing cached yet on the first refresh")
 
-	require.NoError(t, store.RefreshAddress(t.Context(), testFromAddress))
+	require.NoError(t, store.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)))
 	require.Contains(t, scanner.lastKnown, bridge.Key())
 }
 
@@ -666,7 +666,7 @@ func TestSQLiteActivityStoreScannerErrorFailsTheRefresh(t *testing.T) {
 	store := newTestSQLiteActivityStore(t, scanner, &fakeActivityClaims{})
 	mustRegisterActivity(t, store, testFromAddress, 0)
 
-	err := store.RefreshAddress(t.Context(), testFromAddress)
+	err := store.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress))
 	require.ErrorIs(t, err, wantErr)
 }
 
@@ -680,16 +680,16 @@ func TestSQLiteActivityStoreTimestampsTrackCreationAndLastUpdate(t *testing.T) {
 
 	t1 := time.Now()
 	store.now = func() time.Time { return t1 }
-	require.NoError(t, store.RefreshAddress(t.Context(), testFromAddress))
-	entries, _, _, err := store.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll, allActivity)
+	require.NoError(t, store.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)))
+	entries, _, _, err := store.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.True(t, entries[0].CreatedAt.Equal(t1))
 	require.True(t, entries[0].UpdatedAt.Equal(t1))
 
 	t2 := t1.Add(time.Minute)
 	store.now = func() time.Time { return t2 }
-	require.NoError(t, store.RefreshAddress(t.Context(), testFromAddress))
-	entries, _, _, err = store.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll, allActivity)
+	require.NoError(t, store.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)))
+	entries, _, _, err = store.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.True(t, entries[0].CreatedAt.Equal(t1), "creation time must not change")
 	require.True(t, entries[0].UpdatedAt.Equal(t2), "update time must advance on every recheck")
@@ -710,8 +710,8 @@ func TestSQLiteActivityStoreCreatedAtUsesBridgeBlockTimestamp(t *testing.T) {
 
 	now := time.Now()
 	store.now = func() time.Time { return now }
-	require.NoError(t, store.RefreshAddress(t.Context(), testFromAddress))
-	entries, _, _, err := store.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll, allActivity)
+	require.NoError(t, store.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)))
+	entries, _, _, err := store.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.True(t, entries[0].CreatedAt.Equal(time.Unix(int64(bridge.BlockTimestamp), 0)),
 		"the deposit's own block timestamp, not the tick's now")
@@ -762,7 +762,7 @@ func TestSQLiteActivityStoreGetActiveAddresses(t *testing.T) {
 
 	addrs, err := store.GetActiveAddresses()
 	require.NoError(t, err)
-	require.ElementsMatch(t, []common.Address{testFromAddress, other}, addrs)
+	require.ElementsMatch(t, []domain.ActivityOwner{domain.FromOwner(testFromAddress), domain.FromOwner(other)}, addrs)
 
 	pruned, err := store.PruneIdle(time.Now().Add(time.Hour))
 	require.NoError(t, err)
@@ -790,7 +790,7 @@ func TestSQLiteActivityStoreRegisterAddressConcurrentSameAddressCountsOnce(t *te
 	for range racers {
 		go func() {
 			defer wg.Done()
-			created, err := store.registerAddress(testFromAddress.Hex(), now)
+			created, err := store.registerAddress(domain.FromOwner(testFromAddress), now)
 			require.NoError(t, err)
 			if created {
 				atomic.AddInt32(&createdCount, 1)
@@ -820,13 +820,13 @@ func TestSQLiteActivityStoreRegisterAndAwaitWaitsForRefresh(t *testing.T) {
 	}
 	done := make(chan registerResult, 1)
 	go func() {
-		ready, err := store.RegisterAndAwait(testFromAddress, false, time.Second)
+		ready, err := store.RegisterAndAwait(domain.FromOwner(testFromAddress), false, time.Second)
 		done <- registerResult{ready: ready, err: err}
 	}()
 
 	select {
 	case addr := <-store.Triggers():
-		require.Equal(t, testFromAddress, addr)
+		require.Equal(t, domain.FromOwner(testFromAddress), addr)
 		require.NoError(t, store.RefreshAddress(t.Context(), addr))
 	case <-time.After(time.Second):
 		t.Fatal("RegisterAndAwait never signaled the trigger")
@@ -840,7 +840,7 @@ func TestSQLiteActivityStoreRegisterAndAwaitWaitsForRefresh(t *testing.T) {
 		t.Fatal("RegisterAndAwait never returned after the refresh completed")
 	}
 
-	entries, _, _, err := store.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll, allActivity)
+	entries, _, _, err := store.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
 }
@@ -875,7 +875,7 @@ func TestSQLiteActivityStorePersistsAcrossInstances(t *testing.T) {
 	require.True(t, ok)
 	t.Cleanup(func() { require.NoError(t, secondSQLite.Close()) })
 
-	entries, _, _, err = second.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll, allActivity)
+	entries, _, _, err = second.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
 	require.Equal(t, claim, entries[0].Claim)
@@ -915,7 +915,7 @@ func TestSQLiteActivityStorePersistsSource(t *testing.T) {
 	require.True(t, ok)
 	t.Cleanup(func() { require.NoError(t, secondSQLite.Close()) })
 
-	entries, _, _, err = second.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll, allActivity)
+	entries, _, _, err = second.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
 	require.Equal(t, domain.ActivitySourceRPC, entries[0].Source)
@@ -932,7 +932,7 @@ func TestSQLiteActivityStoreRecordsScanWarnings(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []domain.ActivityWarning{warning}, warnings)
 
-	row, err := store.selectAddressRow(testFromAddress.Hex())
+	row, err := store.selectAddressRow(domain.FromOwner(testFromAddress))
 	require.NoError(t, err)
 	scanState, err := decodeScanState(row.ScanState)
 	require.NoError(t, err)
@@ -954,14 +954,14 @@ func TestSQLiteActivityStoreWarningsReflectLastRefresh(t *testing.T) {
 
 	// a later GetActivity call on its own (no refresh in between) still reports the same
 	// last-persisted warnings, since GetActivity is a cache-only read
-	_, _, warnings, err = store.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll, allActivity)
+	_, _, warnings, err = store.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.Equal(t, []domain.ActivityWarning{warning}, warnings)
 
 	// a subsequent clean refresh overwrites last_warnings with the new (empty) result
 	scanner.warnings = nil
-	require.NoError(t, store.RefreshAddress(t.Context(), testFromAddress))
-	_, _, warnings, err = store.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll, allActivity)
+	require.NoError(t, store.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)))
+	_, _, warnings, err = store.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.Empty(t, warnings)
 }
@@ -984,7 +984,7 @@ func TestSQLiteActivityStoreIncludeTrackingPersistsAcrossRestart(t *testing.T) {
 	mustRegisterActivity(t, first, testFromAddress, 0)
 	// prime the sticky flag without refreshing yet, exactly like activityCommand.Execute's
 	// RegisterAndAwait-then-GetActivity ordering
-	primed, _, _, err := first.GetActivity(t.Context(), testFromAddress, true, types.ActivityFilterAll, allActivity)
+	primed, _, _, err := first.GetActivity(t.Context(), domain.FromOwner(testFromAddress), true, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.Empty(t, primed, "nothing refreshed yet")
 	firstSQLite, ok := first.(*sqliteActivityStore)
@@ -997,8 +997,8 @@ func TestSQLiteActivityStoreIncludeTrackingPersistsAcrossRestart(t *testing.T) {
 	require.True(t, ok)
 	t.Cleanup(func() { require.NoError(t, secondSQLite.Close()) })
 
-	require.NoError(t, second.RefreshAddress(t.Context(), testFromAddress))
-	entries, _, _, err := second.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll, allActivity)
+	require.NoError(t, second.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)))
+	entries, _, _, err := second.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
 	require.NotNil(t, entries[0].Tracking, "include_tracking must survive the restart")
@@ -1032,8 +1032,8 @@ func TestSQLiteActivityStoreSchemaVersionMismatchIsAMiss(t *testing.T) {
 	store := newTestSQLiteActivityStore(t, scanner, claims)
 	mustRegisterActivity(t, store, testFromAddress, 0)
 
-	require.NoError(t, store.RefreshAddress(t.Context(), testFromAddress))
-	entries, _, _, err := store.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll, allActivity)
+	require.NoError(t, store.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)))
+	entries, _, _, err := store.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.Equal(t, types.ClaimStatusClaimed, entries[0].ClaimStatus)
 
@@ -1042,8 +1042,8 @@ func TestSQLiteActivityStoreSchemaVersionMismatchIsAMiss(t *testing.T) {
 
 	// a settled (claimed) bridge whose row is now stale must be re-scanned/re-refreshed from
 	// scratch, not read back as claimed straight from the stale row
-	require.NoError(t, store.RefreshAddress(t.Context(), testFromAddress))
-	entries, _, _, err = store.GetActivity(t.Context(), testFromAddress, false, types.ActivityFilterAll, allActivity)
+	require.NoError(t, store.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)))
+	entries, _, _, err = store.GetActivity(t.Context(), domain.FromOwner(testFromAddress), false, types.ActivityFilterAll, allActivity)
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
 	require.Equal(t, types.ClaimStatusUnclaimed, entries[0].ClaimStatus)
@@ -1073,7 +1073,7 @@ func TestSQLiteActivityStoreRefreshDoesNotMarkStaleGenerationReady(t *testing.T)
 	mustRegisterActivity(t, store, testFromAddress, 0)
 
 	staleDone := make(chan error, 1)
-	go func() { staleDone <- store.RefreshAddress(t.Context(), testFromAddress) }()
+	go func() { staleDone <- store.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)) }()
 
 	// wait until the stale refresh has captured its row's generation and reached the scanner
 	// call, where it now sits blocked on release
@@ -1084,14 +1084,14 @@ func TestSQLiteActivityStoreRefreshDoesNotMarkStaleGenerationReady(t *testing.T)
 	}
 
 	// a flush_cache=true request racing in: delete + re-register bumps the row's generation
-	store.FlushActivity(testFromAddress)
+	store.FlushActivity(domain.FromOwner(testFromAddress))
 	mustRegisterActivity(t, store, testFromAddress, 0)
 
 	// only now let the stale refresh (still working off the OLD generation) resume and finish
 	close(release)
 	require.NoError(t, <-staleDone)
 
-	require.False(t, store.isRefreshed(testFromAddress.Hex()),
+	require.False(t, store.isRefreshed(domain.FromOwner(testFromAddress)),
 		"a refresh started against the old registration must not mark the NEW registration's row as refreshed")
 }
 
@@ -1108,16 +1108,16 @@ func TestSQLiteActivityStoreStaleSchemaResetReportsCreatedTrue(t *testing.T) {
 	store := newTestSQLiteActivityStore(t, scanner, claims)
 
 	mustRegisterActivity(t, store, testFromAddress, 0)
-	require.NoError(t, store.RefreshAddress(t.Context(), testFromAddress))
-	require.True(t, store.isRefreshed(testFromAddress.Hex()), "must be refreshed before the schema bump below")
+	require.NoError(t, store.RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)))
+	require.True(t, store.isRefreshed(domain.FromOwner(testFromAddress)), "must be refreshed before the schema bump below")
 
 	_, err := store.db.Exec("UPDATE activity_address SET schema_version = ?", activitySchemaVersion+1)
 	require.NoError(t, err)
 
-	created, err := store.registerAddress(testFromAddress.Hex(), store.now())
+	created, err := store.registerAddress(domain.FromOwner(testFromAddress), store.now())
 	require.NoError(t, err)
 	require.True(t, created, "a stale-schema reset is a genuine re-registration and must report created=true")
-	require.False(t, store.isRefreshed(testFromAddress.Hex()), "the reset must have zeroed refreshed")
+	require.False(t, store.isRefreshed(domain.FromOwner(testFromAddress)), "the reset must have zeroed refreshed")
 }
 
 // TestSQLiteActivityStorePruneIdleSkipsAddressWithWaiter verifies PruneIdle never deletes an
@@ -1134,19 +1134,19 @@ func TestSQLiteActivityStorePruneIdleSkipsAddressWithWaiter(t *testing.T) {
 	// register directly at the DB layer (bypassing RegisterAndAwait) so last_access is already
 	// long past olderThan, then add a waiter by hand exactly like RegisterAndAwait would for an
 	// in-flight call with a positive timeout
-	_, err := store.registerAddress(testFromAddress.Hex(), past)
+	_, err := store.registerAddress(domain.FromOwner(testFromAddress), past)
 	require.NoError(t, err)
 
 	ch := make(chan struct{})
 	store.subMu.Lock()
-	store.addWaiterLocked(testFromAddress, ch)
+	store.addWaiterLocked(domain.FromOwner(testFromAddress), ch)
 	store.subMu.Unlock()
-	t.Cleanup(func() { store.removeWaiter(testFromAddress, ch) })
+	t.Cleanup(func() { store.removeWaiter(domain.FromOwner(testFromAddress), ch) })
 
 	pruned, err := store.PruneIdle(store.now())
 	require.NoError(t, err)
 	require.Equal(t, 0, pruned, "an address with an in-flight waiter must never be pruned")
 
-	_, err = store.selectAddressRow(testFromAddress.Hex())
+	_, err = store.selectAddressRow(domain.FromOwner(testFromAddress))
 	require.NoError(t, err, "the row must still exist")
 }

@@ -16,6 +16,7 @@ import (
 	"testing/iotest"
 	"time"
 
+	"github.com/agglayer/aggkit/bridgeservicefinder"
 	"github.com/agglayer/aggkit/common/mocks"
 	"github.com/agglayer/aggkit/config/types"
 	"github.com/agglayer/aggkit/log"
@@ -641,7 +642,7 @@ func TestUpstreamErrorLogLevel(t *testing.T) {
 		logger := mocks.NewLogger(t)
 		logger.EXPECT().Info(mock.Anything).Once()
 		svc := New(Config{Logger: logger}, fakeResolver{})
-		p, err := svc.proxyFor("http://backend")
+		p, err := svc.proxyFor(1, bridgeservicefinder.NetworkURLs{BridgeURL: "http://backend"})
 		require.NoError(t, err)
 		return p, logger
 	}

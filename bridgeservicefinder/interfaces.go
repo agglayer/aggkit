@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/0xPolygon/cdk-contracts-tooling/contracts/aggchain-multisig/agglayermanager"
+	aggkitcommon "github.com/agglayer/aggkit/common"
 	aggkittypes "github.com/agglayer/aggkit/types"
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
@@ -68,6 +69,11 @@ type NetworkURLs struct {
 	BridgeURL string
 	// JSONRPCURL is the network's JSON-RPC endpoint (config override or raw trustedSequencerURL).
 	JSONRPCURL string
+	// BridgeHeaders are the extra HTTP headers (Config.BridgeHeaders) that must be sent on every
+	// request to BridgeURL, and to nothing else: they authenticate against this network's bridge
+	// service. Nil for a network without any. The values are secrets and print masked (see
+	// aggkitcommon.HTTPHeaders). The map is shared: callers must not modify it.
+	BridgeHeaders aggkitcommon.HTTPHeaders
 }
 
 // PendingNetwork is a network the finder saw appear after Start but did not activate because
@@ -193,11 +199,13 @@ type LogFilterer interface {
 }
 
 // HealthChecker probes whether a resolved bridge service URL is reachable and healthy. The default
-// implementation issues an HTTP GET against Config.HealthCheckPath with Config.HealthCheckTimeout and
-// reports healthy iff the response status is 2xx. It is injectable so tests can stub health results.
+// implementation issues an HTTP GET against the network's health path (Config.HealthCheckPaths, or
+// Config.HealthCheckPath) with Config.HealthCheckTimeout, carrying the network's Config.BridgeHeaders,
+// and reports healthy iff the response status is 2xx. It is injectable so tests can stub health
+// results.
 type HealthChecker interface {
-	// IsHealthy reports whether the bridge service reachable at baseURL is healthy. It must never block
-	// longer than its configured timeout and returns false (rather than an error) for any failure,
-	// so callers can use the boolean directly in the health-gating rule.
-	IsHealthy(ctx context.Context, baseURL string) bool
+	// IsHealthy reports whether the bridge service of networkID reachable at baseURL is healthy. It
+	// must never block longer than its configured timeout and returns false (rather than an error)
+	// for any failure, so callers can use the boolean directly in the health-gating rule.
+	IsHealthy(ctx context.Context, networkID uint32, baseURL string) bool
 }

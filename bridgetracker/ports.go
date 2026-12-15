@@ -140,12 +140,13 @@ type ClaimSource interface {
 	ClaimFor(ctx context.Context, bridge *BridgeInfo) (*types.ClaimResult, error)
 }
 
-// ActivityEntry is one bridge found for a from_address by the GET /activity/from/{from_address}
-// endpoint, enriched with its claim/tracking state; see domain.ActivityEntry
+// ActivityEntry is one bridge found for an activity owner (a from_address or a txn_sender lookup,
+// see domain.ActivityOwner) by the activity endpoints, enriched with its claim/tracking state; see
+// domain.ActivityEntry
 type ActivityEntry = domain.ActivityEntry
 
 // ActivityBridgeScanner is the driven port to the raw bridge-service data behind the activity
-// endpoint: every bridge sent by a given address, across every configured bridge service
+// endpoints: every bridge of a given owner, across every configured bridge service
 type ActivityBridgeScanner = domain.ActivityBridgeScanner
 
 // ActivityClaimChecker is the driven port to a bridge's claim state on its destination network
@@ -154,12 +155,12 @@ type ActivityClaimChecker = domain.ActivityClaimChecker
 // ActivityQuerier is the driven port the activity endpoint depends on for reading
 type ActivityQuerier = domain.ActivityQuerier
 
-// ActivitySupervisedStore is the driven port to the supervised from_addresses list behind the
-// activity endpoint — the engine-facing counterpart of ActivityQuerier
+// ActivitySupervisedStore is the driven port to the supervised owners list behind the
+// activity endpoints — the engine-facing counterpart of ActivityQuerier
 type ActivitySupervisedStore = domain.ActivitySupervisedStore
 
 // ActivityTriggerable is an optional capability of an ActivitySupervisedStore: it exposes
-// freshly registered from_addresses so ActivityEngine can refresh them immediately
+// freshly registered owners so ActivityEngine can refresh them immediately
 type ActivityTriggerable = domain.ActivityTriggerable
 
 // ActivityRegistry is the full activity subsystem: state plus reads, what the activity HTTP
@@ -167,7 +168,7 @@ type ActivityTriggerable = domain.ActivityTriggerable
 type ActivityRegistry = domain.ActivityRegistry
 
 // ErrActivityRegistryFull is returned by ActivitySupervisedStore.RegisterAndAwait when
-// registering a new from_address would exceed the store's configured capacity
+// registering a new owner would exceed the store's configured capacity
 var ErrActivityRegistryFull = domain.ErrActivityRegistryFull
 
 // BridgeAddressResolver is the driven port the bridge-address endpoint depends on: it resolves

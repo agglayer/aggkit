@@ -89,7 +89,7 @@ func newActivityStack(
 
 	gin.SetMode(gin.TestMode)
 	s.router = gin.New()
-	api.NewAPI(logger, "sha1", supervised, s.store, nil, 0, 0, time.Second, aggkitcommon.CORSConfig{}, nil).
+	api.NewAPI(logger, "sha1", supervised, s.store, nil, 0, 0, time.Second, aggkitcommon.CORSConfig{}, nil, true, nil).
 		RegisterRoutes(s.router)
 	return s
 }
@@ -98,9 +98,9 @@ func newActivityStack(
 func (s *activityStack) refresh(addr string) {
 	s.tb.Helper()
 	from := common.HexToAddress(addr)
-	_, err := s.store.RegisterAndAwait(from, false, 0)
+	_, err := s.store.RegisterAndAwait(domain.FromOwner(from), false, 0)
 	require.NoError(s.tb, err)
-	require.NoError(s.tb, s.store.RefreshAddress(context.Background(), from))
+	require.NoError(s.tb, s.store.RefreshAddress(context.Background(), domain.FromOwner(from)))
 }
 
 // get calls GET /tracker/v1/activity/from/{addr}?query with the given If-None-Match header (none if

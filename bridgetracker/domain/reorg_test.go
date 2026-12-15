@@ -771,12 +771,14 @@ func TestReverifyStepsClaimReincludedAtSameHeight(t *testing.T) {
 func TestReverifyStepsClaimOpenedButGone(t *testing.T) {
 	checkers := newReorgCheckers(t)
 	tracking := trackingAt(types.BridgeTypeL2ToL1, types.StepClaimed, false)
-	require.Equal(t, types.TrackerClaimStatusPending, tracking.ClaimStatus())
+	require.Equal(t, types.TrackerClaimStatusClaimed, tracking.ClaimStatus(),
+		"StepClaimed open: claimed on-chain, its record not indexed yet")
 	checkers.claimed.EXPECT().IsClaimed(mock.Anything, mock.Anything).Return(false, nil).Once()
 	checkers.expectReadinessPresent(types.BridgeTypeL2ToL1)
 
 	updated := domain.ReverifySteps(t.Context(), reorgLogger, checkers.ports(), tracking, reorgNow)
 	requireRewoundTo(t, updated, types.StepWaitingClaim)
+	require.Equal(t, types.TrackerClaimStatusReadyToClaim, updated.ClaimStatus(), "claimed -> readyToClaim")
 
 	// still claimed: the forward resolution fetches the record, nothing else is asked here
 	checkers.claimed.EXPECT().IsClaimed(mock.Anything, mock.Anything).Return(true, nil).Once()
@@ -816,6 +818,64 @@ func TestReverifyStepsClaimGoneReopensSkippedSteps(t *testing.T) {
 	}
 }
 
+// TestReverifyStepsClaimGoneReopensStepsSkippedWhilePending pins the reorg path of a skip made
+// while the current step was only pending (agglayer/aggkit#2020): ResolveSteps finds the bridge
+// claimed while StepWaitingGERInjection is still pending and skips to StepClaimed; the claim is
+// then reorged out, so the tracking goes back to the step it skipped from, which is resolved
+// again by the forward path, whose next claim check (every tick) finds the claim re-included
+func TestReverifyStepsClaimGoneReopensStepsSkippedWhilePending(t *testing.T) {
+	for _, bridgeType := range []types.BridgeType{types.BridgeTypeL1ToL2, types.BridgeTypeL2ToL2} {
+		t.Run(bridgeType.String(), func(t *testing.T) {
+			checkers := newReorgCheckers(t)
+			resolvers := map[types.BridgeStep]domain.StepResolver{
+				types.StepWaitingGERInjection: domain.NewWaitingGERInjectionResolver(checkers.leaves),
+				types.StepClaimed:             domain.NewClaimedResolver(checkers.claims),
+			}
+			resolve := func(tracking *domain.TrackingData, now time.Time) *domain.TrackingData {
+				t.Helper()
+				resolved, err := domain.ResolveSteps(
+					t.Context(), reorgLogger, resolvers, checkers.claimed, time.Minute, tracking, now)
+				require.NoError(t, err)
+				return resolved
+			}
+			// the injection is not indexed by the destination's bridge service: the step is pending
+			checkers.leaves.EXPECT().InjectedGERAtIndex(mock.Anything, mock.Anything, uint32(5)).Return(nil, nil)
+
+			// pending for an hour (see trackingAt) and claimed on-chain, the record not indexed yet
+			pending := trackingAt(bridgeType, types.StepWaitingGERInjection, false)
+			checkers.claimed.EXPECT().IsClaimed(mock.Anything, pending.Info()).Return(true, nil).Once()
+			checkers.claims.EXPECT().ClaimFor(mock.Anything, pending.Info()).Return(nil, nil).Once()
+			skipped := resolve(pending, reorgNow)
+			require.Equal(t, types.StepClaimed, currentStepOf(t, skipped))
+			require.Equal(t, types.StepStatusSkipped, stepOf(t, skipped, types.StepWaitingGERInjection).Status)
+			require.Equal(t, types.StepStatusDone, stepOf(t, skipped, types.StepWaitingClaim).Status)
+
+			// next tick: the claim was reorged out. No readiness check is asked: the skipped steps
+			// are resolved again by the forward path
+			nextTick := reorgNow.Add(10 * time.Second)
+			checkers.claimed.EXPECT().IsClaimed(mock.Anything, pending.Info()).Return(false, nil).Once()
+			rewound := domain.ReverifySteps(t.Context(), reorgLogger, checkers.ports(), skipped, nextTick)
+			requireRewoundTo(t, rewound, types.StepWaitingGERInjection)
+			require.Equal(t, types.TrackerClaimStatusPending, rewound.ClaimStatus(),
+				"claimed -> pending: the reorged-out claim is no longer reported")
+			require.Equal(t, &nextTick, stepOf(t, rewound, types.StepWaitingGERInjection).StartDate,
+				"reopened now: it was skipped, so when it first started is no longer known")
+
+			// the forward path resolves the reopened step again (still pending) and asks the claim
+			// again in the same tick: still not claimed, so it stays pending
+			checkers.claimed.EXPECT().IsClaimed(mock.Anything, pending.Info()).Return(false, nil).Once()
+			require.Same(t, rewound, resolve(rewound, nextTick))
+
+			// the next tick's check finds the claim re-included after the reorg
+			checkers.claimed.EXPECT().IsClaimed(mock.Anything, pending.Info()).Return(true, nil).Once()
+			checkers.claims.EXPECT().ClaimFor(mock.Anything, pending.Info()).Return(nil, nil).Once()
+			again := resolve(rewound, nextTick.Add(10*time.Second))
+			require.Equal(t, types.StepClaimed, currentStepOf(t, again))
+			require.Equal(t, types.TrackerClaimStatusClaimed, again.ClaimStatus())
+		})
+	}
+}
+
 func TestReverifyStepsBeforeReadyToClaimChecksNothing(t *testing.T) {
 	checkers := newReorgCheckers(t)
 	tracking := trackingAt(types.BridgeTypeL2ToL2, types.StepWaitingL1InfoLeafAvailable, false)
@@ -845,4 +905,41 @@ func TestStepsForTx(t *testing.T) {
 	steps := []domain.BridgeStepPath{{Step: types.StepClaimed}}
 	require.Nil(t, domain.StepsForTx(domain.TrackingBridgeTx{}, steps))
 	require.Equal(t, steps, domain.StepsForTx(domain.TrackingBridgeTx{Info: &domain.BridgeInfo{}}, steps))
+}
+
+// TestReverifyStepsClaimGoneAfterBackfill pins the reorg path once the skipped steps have been
+// backfilled (see domain.BackfillSkippedSteps): the tracking goes back to the first step still
+// Skipped (a partial backfill), or to StepWaitingClaim when all were backfilled, where the Done
+// GER injection and leaf are re-checked as usual
+func TestReverifyStepsClaimGoneAfterBackfill(t *testing.T) {
+	t.Run("partial backfill: back to the first step still skipped", func(t *testing.T) {
+		checkers := newReorgCheckers(t)
+		tracking := trackingAt(types.BridgeTypeL1ToL2, types.StepClaimed, false)
+		steps := append([]domain.BridgeStepPath(nil), tracking.AllSteps()...)
+		for i, sp := range steps {
+			if sp.Step == types.StepWaitingL1InfoLeafAvailable {
+				steps[i] = domain.BridgeStepPath{Step: sp.Step, Status: types.StepStatusSkipped}
+			}
+		}
+		tracking = domain.NewTrackingData(tracking.ID(), tracking.BridgeTx(), steps)
+		require.Equal(t, types.TrackerClaimStatusClaimed, tracking.ClaimStatus())
+		checkers.claimed.EXPECT().IsClaimed(mock.Anything, mock.Anything).Return(false, nil).Once()
+
+		updated := domain.ReverifySteps(t.Context(), reorgLogger, checkers.ports(), tracking, reorgNow)
+		requireRewoundTo(t, updated, types.StepWaitingL1InfoLeafAvailable)
+		require.Equal(t, types.StepStatusDone, stepOf(t, updated, types.StepWaitingGERInjection).Status,
+			"the backfilled injection before it is kept")
+		require.Equal(t, types.TrackerClaimStatusPending, updated.ClaimStatus())
+	})
+
+	t.Run("full backfill: back to WaitingClaim, readiness re-checked", func(t *testing.T) {
+		checkers := newReorgCheckers(t)
+		tracking := trackingAt(types.BridgeTypeL1ToL2, types.StepClaimed, false)
+		checkers.claimed.EXPECT().IsClaimed(mock.Anything, mock.Anything).Return(false, nil).Once()
+		checkers.expectReadinessPresent(types.BridgeTypeL1ToL2)
+
+		updated := domain.ReverifySteps(t.Context(), reorgLogger, checkers.ports(), tracking, reorgNow)
+		requireRewoundTo(t, updated, types.StepWaitingClaim)
+		require.Equal(t, types.TrackerClaimStatusReadyToClaim, updated.ClaimStatus())
+	})
 }

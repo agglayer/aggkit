@@ -48,7 +48,7 @@ func TestActivity_LegacyGlobalIndexCollisionKeepsBothBridges(t *testing.T) {
 			source := mustNewActivitySource(t, fakeNetworkLister{networkIDs: networkIDs, url: svc.start(t)}, nil,
 				testLogger)
 
-			items, invalidated, warnings, err := source.BridgesFrom(t.Context(), from, nil)
+			items, invalidated, warnings, err := source.BridgesFrom(t.Context(), domain.FromOwner(from), nil)
 			require.NoError(t, err)
 			require.Empty(t, invalidated)
 			require.Empty(t, warnings)
@@ -58,10 +58,10 @@ func TestActivity_LegacyGlobalIndexCollisionKeepsBothBridges(t *testing.T) {
 			claims.EXPECT().IsClaimed(mock.Anything, mock.Anything).Return(false, nil)
 			claims.EXPECT().IsReadyToClaim(mock.Anything, mock.Anything).Return(false, nil)
 			cache := bridgetracker.NewActivityCache(source, claims, bridgetracker.NewMemoryRegistry(10), nil, testLogger)
-			_, err = cache.RegisterAndAwait(from, false, 0)
+			_, err = cache.RegisterAndAwait(domain.FromOwner(from), false, 0)
 			require.NoError(t, err)
-			require.NoError(t, cache.RefreshAddress(t.Context(), from))
-			entries, _, _, err := cache.GetActivity(t.Context(), from, false, types.ActivityFilterAll, allActivity)
+			require.NoError(t, cache.RefreshAddress(t.Context(), domain.FromOwner(from)))
+			entries, _, _, err := cache.GetActivity(t.Context(), domain.FromOwner(from), false, types.ActivityFilterAll, allActivity)
 			require.NoError(t, err)
 			require.Len(t, entries, 2)
 			byNetwork := map[uint32]*bridgeservicetypes.BridgeResponse{}
@@ -95,7 +95,7 @@ func TestActivitySource_RPCNeverDisplacesTheBridgeService(t *testing.T) {
 		svc.setBridges(1, authentic)
 		source := activitySourceWithRPC(fakeNetworkLister{networkIDs: []uint32{1}, url: svc.start(t)}, rpc)
 
-		items, _, warnings, err := source.BridgesFrom(t.Context(), common.HexToAddress(testFromAddress), nil)
+		items, _, warnings, err := source.BridgesFrom(t.Context(), domain.FromOwner(common.HexToAddress(testFromAddress)), nil)
 		require.NoError(t, err)
 		require.Empty(t, warnings)
 		require.Len(t, items, 1)
@@ -110,7 +110,7 @@ func TestActivitySource_RPCNeverDisplacesTheBridgeService(t *testing.T) {
 			keyOf(authentic): knownBridge(authentic, domain.ActivitySourceBridgeService, false),
 		}
 
-		items, invalidated, _, err := source.BridgesFrom(t.Context(), common.HexToAddress(testFromAddress), known)
+		items, invalidated, _, err := source.BridgesFrom(t.Context(), domain.FromOwner(common.HexToAddress(testFromAddress)), known)
 		require.NoError(t, err)
 		require.Empty(t, items)
 		require.Empty(t, invalidated)
@@ -142,7 +142,7 @@ func TestActivitySource_SameLocationWithOtherContentsIsACorrection(t *testing.T)
 				keyOf(cached): knownBridge(cached, domain.ActivitySourceRPC, false),
 			}
 
-			items, _, _, err := source.BridgesFrom(t.Context(), common.HexToAddress(testFromAddress), known)
+			items, _, _, err := source.BridgesFrom(t.Context(), domain.FromOwner(common.HexToAddress(testFromAddress)), known)
 			require.NoError(t, err)
 			require.Len(t, items, 1, "a cached RPC record must not stay frozen just because tx and block match")
 			require.Equal(t, &observed, items[0].Bridge)

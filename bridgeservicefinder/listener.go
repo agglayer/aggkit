@@ -406,7 +406,7 @@ func (l *listener) refreshFromChain(ctx context.Context, networkID uint32, addr 
 		return
 	}
 
-	healthy := l.healthChecker.IsHealthy(ctx, urls.BridgeURL)
+	healthy := l.healthChecker.IsHealthy(ctx, networkID, urls.BridgeURL)
 	if exists && cur.healthy && !healthy {
 		l.logger.Debugf("network %d: keeping current healthy url %s over unhealthy fallback %s",
 			networkID, cur.url, urls.BridgeURL)
@@ -566,7 +566,7 @@ func (l *listener) discoverRollup(ctx context.Context, rollupID uint32, addr com
 		return
 	}
 
-	healthy := l.healthChecker.IsHealthy(ctx, urls.BridgeURL)
+	healthy := l.healthChecker.IsHealthy(ctx, rollupID, urls.BridgeURL)
 
 	l.cache.set(rollupID, cacheEntry{
 		url: urls.BridgeURL, jsonRPCURL: urls.JSONRPCURL, source: source, healthy: healthy})
@@ -700,7 +700,7 @@ func (l *listener) applyUpdate(
 		return
 	}
 
-	newHealthy := l.healthChecker.IsHealthy(ctx, candidateURL)
+	newHealthy := l.healthChecker.IsHealthy(ctx, networkID, candidateURL)
 
 	if exists && cur.healthy && !newHealthy {
 		// The current URL is reachable; do not displace it with an unreachable candidate.

@@ -41,6 +41,19 @@ introduced the field.
 Newest first. Each entry lists what changed with respect to the previous revision and what a client should
 do about it.
 
+### Revision 2
+
+- `GET /bridges` accepts an optional `txn_sender` query parameter: it returns only the bridges whose
+  transaction was sent by that address (`tx.from`, the `txn_sender` field of each bridge). It is combined
+  with AND with the other filters (`deposit_count`, `network_ids`, `from_address`), is case-insensitive,
+  and a value that is not a hex address is answered with `400 Bad Request` naming the parameter. Unlike
+  `from_address`, the direct caller of the bridge contract, it matches the user of bridges made through an
+  intermediate contract (e.g. Vault Bridge deposits), where `from_address` is that contract.
+
+What a client should do: only send `txn_sender` to an instance with `api_revision` >= 2. An older instance
+does not know the parameter and ignores it, so it would answer with the **unfiltered** page (every bridge
+of the network) rather than an error.
+
 ### Revision 1
 
 The contract of the release that introduced `api_revision`; there is nothing to compare it with. Instances

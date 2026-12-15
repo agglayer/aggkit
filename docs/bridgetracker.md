@@ -79,6 +79,84 @@ initial resolution itself, failed terminally), or `finished` (claimed, and the c
 final: `claim_status` `claimed_finalized`). A bridge claimed with a claim that is not final yet is
 still `running`, with `claim_status` `claimed`.
 
+### Bridges already claimed: skipped steps
+
+The tracker advances step by step on what its own sources report, and some of them lag behind the
+chain: a bridge service that only indexes finalized blocks reports a GER injection (and the claim
+itself) well after a claimer working on the latest block has used it. So the tracker also asks the
+destination bridge contract directly, `isClaimed()`, the same call the activity endpoint uses, for
+a current step before `Claimed`:
+
+- the step **failed** (a real error, new or recorded): asked every time the step is evaluated;
+- the step is only **pending** (its milestone has not happened yet for the tracker's sources):
+  asked on every tick too, through the [shared claim state](#shared-claim-state-tracker-and-activity),
+  so it costs an on-chain call only once the known value is older than `ClaimStateTTL`. Not at
+  `WaitingClaim`, which needs no extra call: `isClaimed()` is its own check.
+
+If the bridge is claimed:
+
+- `WaitingClaim` becomes `"done"`: its whole check is `isClaimed()`, which just reported the claim
+  (no `end_date`: the claim's own time belongs to `Claimed`);
+- every step from the current one up to `WaitingClaim` gets `status` `"skipped"` (no `end_date`;
+  the step that failed keeps its `error`, a step that was only pending has none);
+- `Claimed` becomes the current step and the only one in progress: it completes when the
+  destination's bridge service lists the claim (`GET /bridge/v1/claims`). Until then it is
+  `inProgress`, `step_index` points at it and `claim_status` is already `claimed`.
+
+If the bridge is not claimed, or the call fails or does not answer within 5 s
+(`DefaultEnginePendingClaimCheckTimeout`; it is only an opportunistic shortcut, so a destination
+whose RPC hangs does not hold the engine's round), nothing changes: the step stays pending, and a
+failed call is never recorded as an error of that step.
+
+**Backfill.** While the claim is not final, every tick tries again to fill in the skipped steps
+with their real facts, in path order: each one through its own resolver, only if the step before
+it is `done` (the GER injection is looked up from the GER update's leaf index), stopping at the
+first one that cannot be resolved yet. A resolved step goes from `"skipped"` straight to `"done"`
+with its `result` and on-chain dates (the GER injection's `end_date` is its L2 block time; the L1
+info leaf has none of its own). A skipped step never becomes `inProgress`, so `step_index` and
+`claim_status` stay at `Claimed`. Only the cheap destination-side steps are backfilled,
+`WaitingGERInjection` and `WaitingL1InfoLeafAvailable` (one bridge-service request each); the
+certificate and settlement steps of routes leaving an L2 stay `"skipped"`. A failed backfill is
+silent: no `error`, no retry count, no change to `tracking_status`; it is tried again next tick.
+Each attempt has its own 5 s deadline (`DefaultEngineBackfillTimeout`) outside the bridge's
+resolution budget, so a bridge service that hangs on a skipped step never leaves the claim's own
+checks (re-check, finality) without time.
+The backfill runs before anything can decide the claim is final, so the tick in which the claim
+becomes final gets one last attempt (on a destination whose bridge service follows finalized
+blocks, the GER injection and the claim's finality show up at about the same time). Once the claim
+is final, whatever is still `"skipped"` stays so.
+
+Skipped steps were only inferred from the claim, so a claim removed by a reorg reopens the first
+step still `"skipped"`, or `WaitingClaim` if all were backfilled (where the `done` GER injection
+and leaf are re-checked as usual, see [Reorgs](#reorgs-re-evaluation-and-backward-transitions)).
+
+### Shared claim state (tracker and activity)
+
+The tracker and the activity endpoint share one claim state per bridge (destination network,
+network of the bridge, deposit count), so the two endpoints agree on whether a bridge is claimed
+and each one notices a claim, or a claim removed by a reorg, that the other saw first. Every
+`isClaimed()` call of both goes through it, in two ways:
+
+- **Activity: fresh read, then write.** Each background refresh of an address calls `isClaimed()`
+  on-chain for every bridge whose claim is not final, never served from the shared state, and
+  writes the result into it.
+- **Tracker: cached read with a TTL.** `WaitingClaim`, the claim check of a failed or pending step
+  and the re-check of an open `Claimed` step read the shared state: a value checked less than
+  `ClaimStateTTL` ago (default `10s`, the tracker's poll interval) is used as is; past that, one
+  `isClaimed()` call is made, shared by every tracker check asking for the same bridge meanwhile,
+  and its result is written too.
+
+Results are written in the order their calls started, so an older, slower answer never overwrites
+a newer one, and the callers of that older call get the newer stored value instead. A failed call writes nothing: the last known value is kept and the error is reported
+as before. When a written value differs from the one before (unclaimed → claimed, or claimed →
+unclaimed after a reorg), the other side is told right away: the tracker re-evaluates the bridge's
+active trackings, and the activity engine refreshes the `from_address` lookup of the bridge's
+`from_address` and the `txn_sender` lookup of its `txn_sender` (each only if someone is watching it),
+instead of waiting for their next cycle. These notifications are bounded and never block a call (a missed
+one is caught by the regular cycle). The shared state knows nothing about finality: a final claim
+is simply no longer asked about by either side, as before, and everything else expires after the
+TTL. It is in memory only.
+
 ### Step dates
 
 Each step's `start_date`/`end_date` prefer a deterministic on-chain fact (the block the step's
@@ -148,6 +226,11 @@ at `readyToClaim`, one `injected-l1-info-leaf` and one `l1-info-tree-index` requ
 route, and only until they report it final: the injection on L1 → L2 and L2 → L2, the leaf itself
 on L2 → L1 (then none). Against a bridge service that never reports `block_finalized`, an L2 → L1
 tracking keeps making both requests on every tick until its claim is final;
+while a step before `WaitingClaim` is pending, the claim check (see [Bridges already
+claimed](#bridges-already-claimed-skipped-steps)), at most one `isClaimed()` call per
+`ClaimStateTTL` shared with every other check of the same bridge; while skipped steps can still be
+backfilled, one bridge-service request per tick for the first of them (one more per step that
+resolves);
 once claimed, one `isClaimed()` call and one `GET /bridge/v1/claims` (the finality resolver costs
 no call when the bridge service reports `block_finalized`, otherwise one receipt once the claim's
 block is at or below the finalized head, which is fetched at most once every 5 s per network). A
@@ -167,6 +250,24 @@ All routes are served under `/tracker/v1`.
 | GET | `/tracker/v1/health` | Health status, instance identity and build info. |
 | GET | `/tracker/v1/network/{network_id}/tx/{tx_hash}` | Registers (or looks up) the bridge and returns its current `TrackingData`. |
 | GET | `/tracker/v1/network/{network_id}/tx/{tx_hash}/ws` | Same bridge, pushed as a `status` WebSocket message on every change instead of polled. |
+| GET | `/tracker/v1/activity/from/{from_address}` | Every bridge whose `from_address` (the caller of the bridge contract) is the address, across every known network, with its claim state. Opt-in. |
+| GET | `/tracker/v1/activity/txn_sender/{txn_sender}` | Same, for every bridge whose `txn_sender` (the EOA that signed the bridge transaction, `tx.from`) is the address. Opt-in. |
+
+The two activity endpoints are one feature with two lookups (see
+[API.md](bridgetracker/API.md#activity)). A bridge sent through an intermediate contract (e.g. a
+vault bridge deposit: the user calls a token contract, which calls `bridgeAsset`) has the contract
+as `from_address` and the user's EOA as `txn_sender`, so it is listed under the contract on
+`/activity/from/` and under the user on `/activity/txn_sender/`. A bridge sent through a relayer or
+a smart-account bundler is signed by the relayer, so `/activity/txn_sender/` lists it under the
+relayer, not the user. Each lookup is an independent owner (`domain.ActivityOwner`: lookup kind +
+address) in the activity subsystem: the same address on both endpoints has its own cached bridges,
+`revision`, readiness, warnings, `includeTracking`, idle eviction and `flush_cache`, and takes two
+slots of the registry's capacity. The SQLite store keys both of its tables by
+`(lookup_kind, from_address)` (migration `bridgetracker0010`; the `from_address` column holds the
+`txn_sender` for a `txn_sender` lookup); rows written before it are `from` lookups and keep being
+served to `/activity/from/`. The bridge-service scan filters `GET /bridge/v1/bridges` by
+`from_address` or by `txn_sender` (never both); `txn_sender` needs bridge services that support that
+filter, and a network whose bridge service ignores it is reported as a warning.
 
 The response, both over REST and as each WebSocket `status` message, is a `TrackingData`: its
 `bridge_status` field stays `null` until the tracker resolves the creating tx, and `all_steps` is
@@ -203,6 +304,8 @@ section:
 RetentionPeriod = "10m"
 IdleTimeout = "30m"
 RegisterResolveTimeout = "3s"
+ClaimStateTTL = "10s"
+DeveloperMode = false
 L1BlockFinality = "LatestBlock"
 L2BlockFinality = "LatestBlock"
 L1FinalizedBlock = "FinalizedBlock"
@@ -241,6 +344,16 @@ UseTLS = false
 - `RegisterResolveTimeout`: how long the first request for a freshly registered tx waits for the
   engine's immediate resolution attempt before answering, so it has a shot at real progress
   instead of the bare `registered` state; a lookup of an already-registered tx never waits.
+- `ClaimStateTTL` (default `"10s"`): how long the tracker reuses a bridge's claim state before
+  asking `isClaimed()` again (see [Shared claim state](#shared-claim-state-tracker-and-activity)).
+  The activity refresh always asks on-chain and is not affected.
+- `DeveloperMode` (default `false`): enables the developer-mode features of the tracker API. Today
+  that is the `flush_cache=true` query parameter of the tx status endpoint, its WebSocket and the
+  activity endpoints, a debugging aid that discards the cached state behind the request (on the
+  tracker endpoints this includes the freshness of the bridge's shared claim state, so the next
+  claim check goes on-chain). With
+  `false` the parameter is ignored and the request is served from the cache as usual. Keep it
+  `false` in production.
 - `L1BlockFinality` / `L2BlockFinality`: the finality a bridge's creating tx receipt must reach
   before the tracker accepts it. A resolved bridge whose origin block is not final yet is re-checked
   on every tick anyway (see [Reorgs](#reorgs-re-evaluation-and-backward-transitions)), so the
@@ -329,7 +442,8 @@ Bridges found through the RPC log scan fallback of the activity endpoint never c
 
 ### Activity endpoint and reorgs
 
-The activity endpoint (`GET /tracker/v1/activity/from/{from_address}`) uses the same resolver
+The activity endpoints (`GET /tracker/v1/activity/from/{from_address}` and
+`GET /tracker/v1/activity/txn_sender/{txn_sender}`) use the same resolver
 (see [API.md](bridgetracker/API.md#caching-and-eviction) for the client-facing behaviour):
 
 - **Scan.** Each network's `GET /bridge/v1/bridges` listing is read newest first down to the first
@@ -348,14 +462,17 @@ The activity endpoint (`GET /tracker/v1/activity/from/{from_address}`) uses the 
 - **RPC fallback.** It keeps scanning its recent window on every refresh and is ignored for every
   bridge the bridge service lists (or has cached). An entry it alone found is never final; it is
   removed when the window no longer has it or once the bridge service lists a later deposit of the
-  same sender without it.
+  same sender without it. It never traces: for a `from_address` lookup it matches the resolved
+  depositor, so an Asset bridge sent through an intermediate contract is left to the bridge service;
+  for a `txn_sender` lookup it matches `tx.from`, so that bridge is found, without a
+  `from_address` until the bridge service's version (same bridge, same revision) replaces it.
 - **Settled.** An entry stops being refreshed only once it is claimed, its claim record is fetched,
   and both the bridge's block (origin network) and the claim's block (destination network) are
   final; it is then `claimed_finalized` / `finalized`. Until then `isClaimed()` and the claim record
   are checked again on every refresh, and readiness (`l1-info-tree-index` +
   `injected-l1-info-leaf`) is re-checked on every refresh while unclaimed. The finality of the
   injected L1 info leaf is not needed: a final claim implies a final injection.
-- **Revision.** Both stores keep the per-address revision up to date on every addition, removal or
+- **Revision.** Both stores keep the per-owner (lookup kind + address) revision up to date on every addition, removal or
   change of an entry (the SQLite store keeps one hash per row and sums them, nothing else is
   persisted), so both give the same value for the same entries, also after a restart. A restart of
   the SQLite store in the middle of a non-final state resumes it: finality flags are stored with
@@ -377,6 +494,8 @@ works](#how-it-works)) and its own on-chain rollup discovery. Its keys are:
 | `PollInterval` | `30s` | Period between event-scan iterations of the listener loop. |
 | `BlockChunkSize` | `10000` | Maximum number of blocks queried per `FilterLogs` request while scanning. |
 | `HealthCheckPath` | `/` | HTTP path appended to a resolved bridge service URL to probe liveness. The bridge service serves the same always-200 health handler on both `/` and `/health`. |
+| `HealthCheckPaths` | `{}` | Per-network override of `HealthCheckPath` (network ID to path, which must start with `/`), for a bridge service that does not answer 2xx on `HealthCheckPath`. Networks without an entry use `HealthCheckPath`. See [Bridge services behind an authenticating reverse proxy](#bridge-services-behind-an-authenticating-reverse-proxy). |
+| `BridgeHeaders` | `{}` | Per-network extra HTTP headers (network ID to a table of header name to value) sent on every request to that network's bridge service. The values are secrets. See [Bridge services behind an authenticating reverse proxy](#bridge-services-behind-an-authenticating-reverse-proxy). |
 | `HealthCheckTimeout` | `5s` | Timeout applied to each health-check HTTP request. |
 | `RequireAllHealthyOnStart` | `false` | When `true`, finder startup fails if any resolved bridge service is unreachable; when `false`, unreachable services are cached as unhealthy and may heal from a later on-chain update. |
 | `AutoRegisterNewNetworks` | `true` | Controls whether networks discovered after `Start` are served — see below. |
@@ -410,6 +529,90 @@ one field that changes what the tracker's health endpoint reports:
 [BridgeServiceFinder]
 AutoRegisterNewNetworks = true
 ```
+
+### Bridge services behind an authenticating reverse proxy
+
+A chain may serve its bridge service behind a reverse proxy that requires an API key in an HTTP
+header (for example `X-API-Key`) and exposes it under a path prefix. Three settings cover it:
+
+```toml
+[BridgeServiceFinder.BridgeURLs]
+# the path prefix is part of the base URL: requests go to https://bridge.example.com/prefix/bridge/v1/...
+1 = "https://bridge.example.com/prefix"
+
+[BridgeServiceFinder.BridgeHeaders.1]
+X-API-Key = "<secret>"
+
+[BridgeServiceFinder.HealthCheckPaths]
+1 = "/bridge/v1/sync-status"
+```
+
+**Where the headers go.** The headers of network `N` are set on every request `aggkit-proxy` makes
+to the bridge service of network `N`, and on no other request:
+
+- the finder's health probe;
+- the bridge service client of the `TRACKER` component (tracker and activity sources);
+- the requests the `PROXY` component forwards for `network_id=N`. A header of the same name sent
+  by the client is dropped, so a client can neither override the configured value nor have its own
+  forwarded next to it. Should the bridge service echo a configured value back in the header it
+  came in, that exact value is removed from the response; any other value of a response header of
+  the same name (say, the bridge service's own `Cache-Control`) is relayed untouched. Note that this makes `/bridge/v1/*` of an authenticated bridge service reachable through
+  `aggkit-proxy` by anyone who can reach `aggkit-proxy`: that is the point of the setting, so put
+  whatever access control you need in front of `aggkit-proxy` itself.
+
+They are only ever sent to the URL that `BridgeURLs` sets for the network: **a network with
+`BridgeHeaders` must have a `BridgeURLs` entry**, and startup fails otherwise. A bridge service
+URL resolved on-chain never receives them, since whoever controls the rollup's contracts could
+point it anywhere. For the same reason the requests that carry them do not follow a redirect to
+another scheme or host. A warning is logged at startup when the URL is not `https://`, as the
+values then travel in clear text. A network without `BridgeHeaders` behaves exactly as before.
+
+**Header names** are case-insensitive, as in HTTP, and are sent in their canonical form
+(`X-API-Key` and `x-api-key` both go out as `X-Api-Key`). Setting the same header of a network
+twice in one config file under different spellings is rejected at startup; a later `--cfg` file or
+an environment variable overriding it is fine. Startup fails on an invalid name, on a
+connection-level header (`Host`, `Content-Length`, `Connection`, ...), on a `Content-*` header
+(`Content-Type`, `Content-Encoding`, ...: these requests have no body), on a value with control
+characters or surrounding whitespace (typically the trailing newline of a secret file) and on an
+**empty value**, which is what a secret that was not templated in looks like.
+
+**Providing the secret.** Header values are secrets. Keep them out of the main config file with
+either of:
+
+- A separate TOML file holding only the `[BridgeServiceFinder.BridgeHeaders.<networkID>]` tables,
+  mounted from your secret store and passed as an additional `--cfg` (later files are merged over
+  earlier ones): `aggkit-proxy run --cfg proxy.toml --cfg /secrets/proxy-secrets.toml`.
+- An environment variable. As for every other setting it is `CDK_PROXY_` plus the key path in upper
+  case with `.` and `-` replaced by `_`, e.g.
+  `CDK_PROXY_BRIDGESERVICEFINDER_BRIDGEHEADERS_1_X_API_KEY`. An environment variable only
+  **overrides a key that a config file declares**, so declare the header with an empty placeholder
+  (`X-API-Key = ""`): if the variable is missing, startup fails on the empty value instead of
+  sending requests without the key.
+
+The values are never logged (only the header names are, once at startup) and are masked as `***`
+wherever the effective configuration is printed or serialized. As a consequence they take no part
+in `config_sha1` of `GET /tracker/v1/health`: two instances that differ only in a header value
+report the same fingerprint.
+
+**Health check.** The finder probes `GET <BridgeURL><health path>` and records the network as
+healthy only on a 2xx. The probe carries the network's `BridgeHeaders`, so the reverse proxy lets
+it through, but the path must also exist behind it: a reverse proxy that only routes the bridge
+service API answers `404` on the default `HealthCheckPath` (`/`), and the network would be recorded
+unhealthy even with a valid key. Set `HealthCheckPaths` for that network to a path that answers 2xx
+with the key, such as `/bridge/v1/sync-status` or `/health`. A missing or wrong key (`401`/`403`)
+is recorded like any other unhealthy bridge service.
+
+What an unhealthy probe does is the same as for any network, and it is **not** a gate on serving:
+
+- with `RequireAllHealthyOnStart = true`, startup fails;
+- with `RequireAllHealthyOnStart = false` (the default), a warning is logged at startup and the
+  network is **still resolved and used**: the `PROXY` component keeps forwarding to it and the
+  tracker keeps querying it, and each request then gets whatever the bridge service answers
+  (e.g. `401`). The recorded health only decides whether a URL announced later on-chain may
+  replace the current one, which never applies to a URL set in `BridgeURLs`.
+
+So for a network with `BridgeHeaders`, set `RequireAllHealthyOnStart = true` if a wrong key or
+health path must stop the process rather than surface as failing requests.
 
 ## `[Proxy]` configuration
 
@@ -451,7 +654,7 @@ The tracker exposes (unless `[Prometheus] Enabled = false`, it is enabled by def
 | -------------------------------- | -------- | ---------------------------------------------------------------------------------------------------- |
 | `bridgetracker_cache_size_bytes`    | Gauge    | On-disk size of the SQLite cache (main file plus `-wal`/`-shm`); `0` when `Tracker.DBPath` is empty (in-memory) |
 | `bridgetracker_alive_trackers`      | Gauge    | Supervised bridges not yet in a terminal state                                                       |
-| `bridgetracker_alive_activities`    | Gauge    | `from_address`es currently supervised by the activity subsystem (only present when the activity endpoint is configured) |
+| `bridgetracker_alive_activities`    | Gauge    | Activity lookups currently supervised by the activity subsystem: one per address and endpoint (`from_address` or `txn_sender`) (only present when the activity endpoints are configured) |
 | `bridgetracker_activity_reorgs_detected_total`   | Counter  | Activity scans of one network's bridge service (or RPC fallback window) that found a reorg: a cached non-final bridge corrected or removed (only present when the activity endpoint is configured) |
 | `bridgetracker_activity_entries_corrected_total` | Counter  | Activity entries re-read at a different block or transaction and corrected in place |
 | `bridgetracker_activity_entries_removed_total`   | Counter  | Activity entries removed because a reorg dropped their bridge |

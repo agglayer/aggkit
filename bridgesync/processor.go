@@ -578,13 +578,16 @@ func (p *processor) GetBridges(
 
 func (p *processor) GetBridgesPaged(
 	ctx context.Context, pageNumber, pageSize uint32,
-	depositCount *uint64, networkIDs []uint32, fromAddress string,
+	depositCount *uint64, networkIDs []uint32, fromAddress, txnSender string,
 ) ([]*Bridge, int, error) {
 	if err := validateOptionalAddress("from address", fromAddress); err != nil {
 		return nil, 0, err
 	}
+	if err := validateOptionalAddress("txn sender", txnSender); err != nil {
+		return nil, 0, err
+	}
 
-	whereClause, whereArgs := p.buildBridgesFilterClause(depositCount, networkIDs, fromAddress)
+	whereClause, whereArgs := p.buildBridgesFilterClause(depositCount, networkIDs, fromAddress, txnSender)
 	orderByClause := "deposit_count DESC"
 
 	bridgesCount, err := p.GetTotalNumberOfRecordsWithParams(ctx, bridgeTableName, whereClause, whereArgs)
@@ -631,11 +634,11 @@ func (p *processor) GetBridgesPaged(
 }
 
 // buildBridgesFilterClause builds the WHERE clause for the bridges table
-// based on the provided depositCount, networkIDs, fromAddress and globalIndex
+// based on the provided depositCount, networkIDs, fromAddress and txnSender.
 // Returns the WHERE clause with placeholders and the corresponding arguments for parameterized queries
 func (p *processor) buildBridgesFilterClause(depositCount *uint64, networkIDs []uint32,
-	fromAddress string) (string, []interface{}) {
-	const clauseCapacity = 3
+	fromAddress, txnSender string) (string, []interface{}) {
+	const clauseCapacity = 4
 	clauses := make([]string, 0, clauseCapacity)
 	args := make([]interface{}, 0, clauseCapacity)
 	paramIndex := 1
@@ -662,6 +665,16 @@ func (p *processor) buildBridgesFilterClause(depositCount *uint64, networkIDs []
 		// Use UPPER for case-insensitive comparison (addresses stored in checksum format)
 		clauses = append(clauses, fmt.Sprintf("UPPER(from_address) = UPPER($%d)", paramIndex))
 		args = append(args, fromAddress)
+		paramIndex++
+	}
+
+	if txnSender != "" {
+		// txn_sender is always stored EIP-55 checksummed (the address meddler and the txn_sender
+		// backfill both write common.Address.Hex()), so the input is normalized to that same form
+		// instead of wrapping the column in UPPER(): the comparison stays case-insensitive for the
+		// caller and the plain index idx_bridge_txn_sender can be used.
+		clauses = append(clauses, fmt.Sprintf("txn_sender = $%d", paramIndex))
+		args = append(args, common.HexToAddress(txnSender).Hex())
 	}
 
 	if len(clauses) > 0 {
