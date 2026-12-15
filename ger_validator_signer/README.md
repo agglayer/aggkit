@@ -47,3 +47,4 @@ target/ger_validator_signer run --cfg config.toml
 # From another terminal: call it (see "Calling a validator by hand" in docs/gervalidator.md)
 target/ger_validator_signer client info --url http://localhost:8080
 ```
+
