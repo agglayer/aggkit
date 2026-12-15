@@ -203,6 +203,30 @@ It interacts with the L2 or L1 execution layer (via RPC) in order to:
 - Build the local exit tree
 - Generate merkle proofs
 
+## Listing bridges (`GET /bridge/v1/bridges`)
+
+Returns the bridges indexed for `network_id` (`0` for L1, or the instance's own L2 network id), newest
+first (by `deposit_count`), paged with `page_number` (default `1`) and `page_size` (default `100`). The
+optional filters below are combined with AND:
+
+| Query parameter | Filters by |
+| --------------- | ---------- |
+| `deposit_count` | the deposit count of the bridge |
+| `network_ids`   | the destination network; repeat it for several (`network_ids=1&network_ids=2`, at most 5) |
+| `from_address`  | `from_address`: the direct caller of `bridgeAsset`/`bridgeMessage` on the bridge contract. Bridges whose `from_address` is unknown (`null`) never match |
+| `txn_sender`    | `txn_sender`: the sender of the bridge transaction (`tx.from`) |
+
+`from_address` and `txn_sender` are the same address for a bridge sent straight to the bridge contract
+from an EOA. They differ for bridges made through an intermediate contract (e.g. Vault Bridge deposits:
+the user calls the vault token, which calls `bridgeAsset`): `from_address` is that contract and
+`txn_sender` is the user. To list the bridges a user made, whatever the path, filter by `txn_sender`.
+
+Both address filters are case-insensitive (lower case, upper case and EIP-55 checksummed inputs all match).
+An empty value means no filter, and a value that is not a hex address is answered with `400 Bad Request`
+naming the parameter, instead of being ignored. `txn_sender` is available from bridge service API revision
+`2` (see [API revisions](../bridgeservice/docs/API_REVISIONS.md)): an older instance ignores it and serves
+the unfiltered page, so check `api_revision` before relying on it.
+
 ## Health check
 
 `GET /` and `GET /health` (an explicit alias of the same handler, issue #1689) both return a
@@ -213,7 +237,7 @@ It interacts with the L2 or L1 execution layer (via RPC) in order to:
   "status": "ok",
   "time": "2025-06-05T07:30:00Z",
   "version": "v0.11.0",
-  "api_revision": 1,
+  "api_revision": 2,
   "sync_status": "pending",
   "details": {
     "l1": { "is_active": true, "is_synced": false, "is_halted": false },

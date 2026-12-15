@@ -203,7 +203,7 @@ definitions:
           client can tell which contract shape the responding instance speaks. It is independent of the
           bridge tracker's own api_revision. Purely informational, and always present, whatever the
           SyncStatus.
-        example: 1
+        example: 2
         type: integer
       details:
         allOf:
@@ -1231,7 +1231,11 @@ paths:
       - fee-estimation
   /bridges:
     get:
-      description: Returns a paginated list of bridge events for the specified network.
+      description: |-
+        Returns a paginated list of bridge events for the specified network.
+        All filters are optional and combined with AND. from_address is the direct caller of the bridge
+        contract and txn_sender the sender of the transaction (tx.from): they differ for bridges made through
+        an intermediate contract (e.g. Vault Bridge deposits), where only txn_sender is the user.
       parameters:
       - description: Origin network ID
         format: int32
@@ -1254,9 +1258,13 @@ paths:
         in: query
         name: deposit_count
         type: integer
-      - description: Filter by from address
+      - description: Filter by from address (direct caller of the bridge contract)
         in: query
         name: from_address
+        type: string
+      - description: Filter by the sender of the bridge transaction (tx.from)
+        in: query
+        name: txn_sender
         type: string
       - collectionFormat: csv
         description: Filter by one or more destination network IDs (maximum 5 allowed)

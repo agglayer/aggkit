@@ -41,7 +41,8 @@ func New(cfg *Config) *BridgeTracker {
 	// a caller can plug in a persisted implementation (see bridgetracker/db.NewSQLiteActivityStore)
 	activity := cfg.Activity
 	if activity == nil && cfg.ActivityScanner != nil && cfg.ActivityClaims != nil {
-		activity = NewActivityCache(cfg.ActivityScanner, cfg.ActivityClaims, supervised, cfg.Logger)
+		activity = NewActivityCache(
+			cfg.ActivityScanner, cfg.ActivityClaims, supervised, cfg.ActivityFinality, cfg.Logger)
 	}
 
 	// The actual value ActivityEngine will poll at once started (see NewActivityEngine's own
@@ -58,7 +59,7 @@ func New(cfg *Config) *BridgeTracker {
 		api: api.NewAPI(
 			cfg.Logger, cfg.ConfigSHA1, supervised, activity, cfg.BridgeAddressResolver,
 			cfg.RegisterResolveTimeout.Duration, cfg.ActivityRegisterResolveTimeout.Duration,
-			activityPollInterval, cfg.CORS, cfg.PendingNetworksLister),
+			activityPollInterval, cfg.CORS, cfg.PendingNetworksLister, cfg.DeveloperMode, claimStateInvalidator(cfg)),
 	}
 }
 
@@ -134,4 +135,13 @@ func Dependencies() []proxytypes.Component {
 		proxytypes.ComponentLog,
 		proxytypes.ComponentREST,
 	}
+}
+
+// claimStateInvalidator returns cfg.ClaimStates as the API's port, or a nil interface (never a
+// nil *ClaimStateCache wrapped in one) when it is not set
+func claimStateInvalidator(cfg *Config) api.ClaimStateInvalidator {
+	if cfg.ClaimStates == nil {
+		return nil
+	}
+	return cfg.ClaimStates
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/agglayer/aggkit/bridgeservice/feeestimate"
 	"github.com/agglayer/aggkit/bridgeservice/types"
 	"github.com/agglayer/aggkit/bridgesync"
+	aggkitcommon "github.com/agglayer/aggkit/common"
 	"github.com/ethereum/go-ethereum/common"
 )
 
@@ -50,12 +51,21 @@ const (
 type Client struct {
 	baseURL    string
 	httpClient *http.Client
+	// headers are the extra headers sent on every request (see Config.Headers)
+	headers aggkitcommon.HTTPHeaders
 }
 
 // Config contains configuration for the client
 type Config struct {
 	BaseURL string
 	Timeout time.Duration
+	// Headers are extra HTTP headers sent on every request, for a bridge service that sits behind
+	// an authenticating reverse proxy (e.g. "X-API-Key"). Their values are secrets: the client never
+	// logs them, and it refuses a redirect to another scheme or host, which would otherwise receive
+	// them (see aggkitcommon.RefuseCrossOriginRedirect). Names are sent in their canonical form
+	// (http.CanonicalHeaderKey). The caller validates them (aggkitcommon.HTTPHeaders.Validate).
+	// Empty (the default) sends no extra header and follows redirects as before
+	Headers aggkitcommon.HTTPHeaders
 }
 
 // New creates a new bridgeservice client
@@ -64,12 +74,32 @@ func New(cfg Config) *Client {
 		cfg.Timeout = DefaultTimeout
 	}
 
-	return &Client{
-		baseURL: strings.TrimSuffix(cfg.BaseURL, "/"),
-		httpClient: &http.Client{
-			Timeout: cfg.Timeout,
-		},
+	httpClient := &http.Client{
+		Timeout: cfg.Timeout,
 	}
+	if len(cfg.Headers) > 0 {
+		httpClient.CheckRedirect = aggkitcommon.RefuseCrossOriginRedirect
+	}
+
+	return &Client{
+		baseURL:    strings.TrimSuffix(cfg.BaseURL, "/"),
+		httpClient: httpClient,
+		headers:    cfg.Headers.Clone(),
+	}
+}
+
+// newGetRequest builds the GET request of path, with the headers every request carries
+func (c *Client) newGetRequest(ctx context.Context, path string) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
+	if err != nil {
+		return nil, fmt.Errorf("create request: %w", err)
+	}
+
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	c.headers.Apply(req.Header)
+
+	return req, nil
 }
 
 // GetBridgesParams contains parameters for GetBridges
@@ -79,7 +109,10 @@ type GetBridgesParams struct {
 	PageSize     *uint32
 	DepositCount *uint64
 	FromAddress  *string
-	NetworkIDs   []uint32
+	// TxnSender filters by the sender of the bridge transaction (tx.from), unlike FromAddress, which is the
+	// direct caller of the bridge contract: both differ when the bridge is made through an intermediate contract
+	TxnSender  *string
+	NetworkIDs []uint32
 }
 
 // GetClaimsParams contains parameters for GetClaims
@@ -159,6 +192,9 @@ func (c *Client) GetBridges(ctx context.Context, params GetBridgesParams) (*type
 	if params.FromAddress != nil {
 		query.Set("from_address", *params.FromAddress)
 	}
+	if params.TxnSender != nil {
+		query.Set("txn_sender", *params.TxnSender)
+	}
 	if len(params.NetworkIDs) > 0 {
 		ids := make([]string, 0, len(params.NetworkIDs))
 		for _, id := range params.NetworkIDs {
@@ -169,6 +205,9 @@ func (c *Client) GetBridges(ctx context.Context, params GetBridgesParams) (*type
 
 	var resp types.BridgesResult
 	if err := c.doRequest(ctx, "/bridge/v1/bridges?"+query.Encode(), &resp); err != nil {
+		return nil, err
+	}
+	if err := requireNoNullEntries("bridges", resp.Bridges); err != nil {
 		return nil, err
 	}
 	return &resp, nil
@@ -203,6 +242,9 @@ func (c *Client) GetClaims(ctx context.Context, params GetClaimsParams) (*types.
 	if err := c.doRequest(ctx, "/bridge/v1/claims?"+query.Encode(), &resp); err != nil {
 		return nil, err
 	}
+	if err := requireNoNullEntries("claims", resp.Claims); err != nil {
+		return nil, err
+	}
 	return &resp, nil
 }
 
@@ -224,6 +266,9 @@ func (c *Client) GetUnsetClaims(ctx context.Context, params GetUnsetClaimsParams
 	if err := c.doRequest(ctx, "/bridge/v1/unset-claims?"+query.Encode(), &resp); err != nil {
 		return nil, err
 	}
+	if err := requireNoNullEntries("unset_claims", resp.UnsetClaims); err != nil {
+		return nil, err
+	}
 	return &resp, nil
 }
 
@@ -243,6 +288,9 @@ func (c *Client) GetSetClaims(ctx context.Context, params GetSetClaimsParams) (*
 
 	var resp types.SetClaimsResult
 	if err := c.doRequest(ctx, "/bridge/v1/set-claims?"+query.Encode(), &resp); err != nil {
+		return nil, err
+	}
+	if err := requireNoNullEntries("set_claims", resp.SetClaims); err != nil {
 		return nil, err
 	}
 	return &resp, nil
@@ -269,6 +317,9 @@ func (c *Client) GetTokenMappings(
 	if err := c.doRequest(ctx, "/bridge/v1/token-mappings?"+query.Encode(), &resp); err != nil {
 		return nil, err
 	}
+	if err := requireNoNullEntries("token_mappings", resp.TokenMappings); err != nil {
+		return nil, err
+	}
 	return &resp, nil
 }
 
@@ -288,6 +339,9 @@ func (c *Client) GetLegacyTokenMigrations(
 
 	var resp types.LegacyTokenMigrationsResult
 	if err := c.doRequest(ctx, "/bridge/v1/legacy-token-migrations?"+query.Encode(), &resp); err != nil {
+		return nil, err
+	}
+	if err := requireNoNullEntries("legacy_token_migrations", resp.TokenMigrations); err != nil {
 		return nil, err
 	}
 	return &resp, nil
@@ -405,6 +459,9 @@ func (c *Client) GetSettlements(ctx context.Context, params GetSettlementsParams
 	if err := c.doRequestAllowNotFound(ctx, "/bridge/v1/settlements?"+query.Encode(), &resp); err != nil {
 		return nil, err
 	}
+	if err := requireNoNullEntries("settlements", resp.Settlements); err != nil {
+		return nil, err
+	}
 	return &resp, nil
 }
 
@@ -446,6 +503,9 @@ func (c *Client) GetRemoveGEREvents(
 	if err := c.doRequest(ctx, "/bridge/v1/removed-gers?"+query.Encode(), &resp); err != nil {
 		return nil, err
 	}
+	if err := requireNoNullEntries("remove_ger_events", resp.RemoveGEREvents); err != nil {
+		return nil, err
+	}
 	return &resp, nil
 }
 
@@ -469,6 +529,9 @@ func (c *Client) GetClaimsByGER(ctx context.Context, networkID uint32, ger strin
 
 	var resp types.ClaimsByGERResult
 	if err := c.doRequest(ctx, "/bridge/v1/claims-by-ger?"+query.Encode(), &resp); err != nil {
+		return nil, err
+	}
+	if err := requireNoNullEntries("claims", resp.Claims); err != nil {
 		return nil, err
 	}
 	return &resp, nil
@@ -511,6 +574,9 @@ func (c *Client) GetBridgesByContent(
 
 	var resp types.BridgesByContentResult
 	if err := c.doRequest(ctx, "/bridge/v1/bridges-by-content?"+query.Encode(), &resp); err != nil {
+		return nil, err
+	}
+	if err := requireNoNullEntries("bridges", resp.Bridges); err != nil {
 		return nil, err
 	}
 	return &resp, nil
@@ -567,15 +633,10 @@ func (c *Client) GetBridgeFeeEstimate(
 
 // doRequest performs an HTTP GET request and decodes the response
 func (c *Client) doRequest(ctx context.Context, path string, result interface{}) error {
-	reqURL := c.baseURL + path
-
-	req, err := http.NewRequestWithContext(ctx, "GET", reqURL, nil)
+	req, err := c.newGetRequest(ctx, path)
 	if err != nil {
-		return fmt.Errorf("create request: %w", err)
+		return err
 	}
-
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -607,15 +668,10 @@ func (c *Client) doRequest(ctx context.Context, path string, result interface{})
 // doRequestAllowNotFound performs an HTTP GET request and decodes the response.
 // Returns ErrNotFound for HTTP 404 responses instead of an error with status code.
 func (c *Client) doRequestAllowNotFound(ctx context.Context, path string, result interface{}) error {
-	reqURL := c.baseURL + path
-
-	req, err := http.NewRequestWithContext(ctx, "GET", reqURL, nil)
+	req, err := c.newGetRequest(ctx, path)
 	if err != nil {
-		return fmt.Errorf("create request: %w", err)
+		return err
 	}
-
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {

@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/agglayer/aggkit/bridgetracker/types"
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 )
 
@@ -61,12 +62,20 @@ func TestTrackingStatusDerivation(t *testing.T) {
 			expected: types.TrackingStatusRunning,
 		},
 		{
-			name:     "steps rule once present: claimed -> Finished",
+			name:     "steps rule once present: claimed, claim final -> Finished",
+			bridgeTx: TrackingBridgeTx{Info: info},
+			allSteps: []BridgeStepPath{
+				{Step: types.StepClaimed, Status: types.StepStatusDone, BlockFinalized: true},
+			},
+			expected: types.TrackingStatusFinished,
+		},
+		{
+			name:     "steps rule once present: claimed, claim not final -> Running (still supervised, #1970)",
 			bridgeTx: TrackingBridgeTx{Info: info},
 			allSteps: []BridgeStepPath{
 				{Step: types.StepClaimed, Status: types.StepStatusDone},
 			},
-			expected: types.TrackingStatusFinished,
+			expected: types.TrackingStatusRunning,
 		},
 		{
 			name:     "steps rule once present: step in error -> Error",
@@ -250,13 +259,13 @@ func TestClaimStatusDerivation(t *testing.T) {
 			expected: types.TrackerClaimStatusPending,
 		},
 		{
-			name:     "claimed step pending, nothing in progress -> Pending (not finished yet)",
+			name:     "claimed step pending, nothing in progress -> Claimed (seen on-chain, record not indexed yet)",
 			bridgeTx: TrackingBridgeTx{Info: info},
 			allSteps: []BridgeStepPath{
 				{Step: types.StepWaitingClaim, Status: types.StepStatusDone},
 				{Step: types.StepClaimed, Status: types.StepStatusPending},
 			},
-			expected: types.TrackerClaimStatusPending,
+			expected: types.TrackerClaimStatusClaimed,
 		},
 		{
 			name:     "done steps followed by pending ones, nothing in progress -> Pending (torn read)",
@@ -345,8 +354,29 @@ func TestStepIndexPicksFirstPendingWhenNothingInProgress(t *testing.T) {
 	for i := range allSteps {
 		allSteps[i].Status = types.StepStatusDone
 	}
+	claimed := NewTrackingData(TrackingID{NetworkID: 1}, TrackingBridgeTx{Info: &BridgeInfo{NetworkID: 1}}, allSteps)
+	require.Equal(t, len(allSteps)-1, *claimed.StepIndex(), "every step done -> the last one (Claimed)")
+	require.Equal(t, types.TrackingStatusRunning, claimed.TrackingStatus(), "claim not final yet: still supervised")
+	require.Equal(t, types.TrackerClaimStatusClaimed, claimed.ClaimStatus())
+	require.False(t, claimed.IsTerminal())
+
+	allSteps[len(allSteps)-1].BlockFinalized = true
 	finished := NewTrackingData(TrackingID{NetworkID: 1}, TrackingBridgeTx{Info: &BridgeInfo{NetworkID: 1}}, allSteps)
-	require.Equal(t, len(allSteps)-1, *finished.StepIndex(), "every step done -> the last one (Claimed)")
+	require.Equal(t, len(allSteps)-1, *finished.StepIndex())
 	require.Equal(t, types.TrackingStatusFinished, finished.TrackingStatus())
-	require.Equal(t, types.TrackerClaimStatusClaimed, finished.ClaimStatus())
+	require.Equal(t, types.TrackerClaimStatusClaimedFinalized, finished.ClaimStatus())
+	require.True(t, finished.IsFinal())
+	require.True(t, finished.IsTerminal())
+}
+
+// TestTrackingIDString pins the log rendering of a TrackingID: a tx-only id reads exactly as it
+// did before log selectors existed, a selected one names its log index
+func TestTrackingIDString(t *testing.T) {
+	txOnly := TrackingID{NetworkID: 2, TxHash: common.HexToHash("0x01")}
+	require.Equal(t, "network=2/tx="+txOnly.TxHash.Hex(), txOnly.String())
+
+	selected := txOnly
+	selected.Log = LogIndex(0)
+	require.Equal(t, "network=2/tx="+txOnly.TxHash.Hex()+"/log=0", selected.String())
+	require.NotEqual(t, txOnly, selected, "log index 0 is a selector, not the tx-only identity")
 }

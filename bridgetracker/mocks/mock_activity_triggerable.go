@@ -3,8 +3,7 @@
 package mocks
 
 import (
-	common "github.com/ethereum/go-ethereum/common"
-
+	domain "github.com/agglayer/aggkit/bridgetracker/domain"
 	mock "github.com/stretchr/testify/mock"
 )
 
@@ -22,19 +21,19 @@ func (_m *ActivityTriggerable) EXPECT() *ActivityTriggerable_Expecter {
 }
 
 // Triggers provides a mock function with no fields
-func (_m *ActivityTriggerable) Triggers() <-chan common.Address {
+func (_m *ActivityTriggerable) Triggers() <-chan domain.ActivityOwner {
 	ret := _m.Called()
 
 	if len(ret) == 0 {
 		panic("no return value specified for Triggers")
 	}
 
-	var r0 <-chan common.Address
-	if rf, ok := ret.Get(0).(func() <-chan common.Address); ok {
+	var r0 <-chan domain.ActivityOwner
+	if rf, ok := ret.Get(0).(func() <-chan domain.ActivityOwner); ok {
 		r0 = rf()
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(<-chan common.Address)
+			r0 = ret.Get(0).(<-chan domain.ActivityOwner)
 		}
 	}
 
@@ -58,12 +57,12 @@ func (_c *ActivityTriggerable_Triggers_Call) Run(run func()) *ActivityTriggerabl
 	return _c
 }
 
-func (_c *ActivityTriggerable_Triggers_Call) Return(_a0 <-chan common.Address) *ActivityTriggerable_Triggers_Call {
+func (_c *ActivityTriggerable_Triggers_Call) Return(_a0 <-chan domain.ActivityOwner) *ActivityTriggerable_Triggers_Call {
 	_c.Call.Return(_a0)
 	return _c
 }
 
-func (_c *ActivityTriggerable_Triggers_Call) RunAndReturn(run func() <-chan common.Address) *ActivityTriggerable_Triggers_Call {
+func (_c *ActivityTriggerable_Triggers_Call) RunAndReturn(run func() <-chan domain.ActivityOwner) *ActivityTriggerable_Triggers_Call {
 	_c.Call.Return(run)
 	return _c
 }

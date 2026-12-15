@@ -8,12 +8,15 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/agglayer/aggkit/bridgeservice/client"
 	bridgeservicetypes "github.com/agglayer/aggkit/bridgeservice/types"
 	"github.com/agglayer/aggkit/bridgeservicefinder"
 	"github.com/agglayer/aggkit/bridgetracker"
@@ -27,6 +30,9 @@ import (
 
 const testFromAddress = "0x1111111111111111111111111111111111111111"
 
+// testFromOwner is the from_address lookup of testFromAddress
+var testFromOwner = domain.FromOwner(common.HexToAddress(testFromAddress))
+
 // mustNewActivitySource builds an ActivitySource for tests with the RPC-based fallback disabled
 // (zero-value config, matching ActivitySource's behavior before that fallback existed), failing
 // the test immediately if construction errors — it never should for this fixed, RPC-disabled
@@ -36,13 +42,13 @@ func mustNewActivitySource(
 ) *ActivitySource {
 	t.Helper()
 	source, err := NewActivitySource(finder, ethClients, logger,
-		bridgetracker.ActivitySourceBridgeServiceConfig{}, bridgetracker.ActivitySourceRPCConfig{})
+		bridgetracker.ActivitySourceBridgeServiceConfig{}, bridgetracker.ActivitySourceRPCConfig{}, nil)
 	require.NoError(t, err)
 	return source
 }
 
 // fakeActivityBridgeService emulates the bridge-service endpoints ActivitySource consumes:
-// GET /bridge/v1/bridges (paginated, filtered by network_id/from_address) and
+// GET /bridge/v1/bridges (paginated, filtered by network_id and from_address or txn_sender) and
 // GET /bridge/v1/claims (filtered by network_id/global_index).
 type fakeActivityBridgeService struct {
 	// bridgesByNetwork holds every bridge served for a network, in page order
@@ -55,6 +61,66 @@ type fakeActivityBridgeService struct {
 	// syncStatusCalls counts GET /bridge/v1/sync-status requests received, so tests can assert it
 	// is (not) called (see scanNetwork's "skip when the RPC fallback is disabled" behavior)
 	syncStatusCalls atomic.Int32
+
+	// mu guards bridgesByNetwork (for tests that change it between scans), bridgesStatus and
+	// pages
+	mu sync.Mutex
+	// bridgesStatus, when non-zero, is the HTTP status GET /bridge/v1/bridges answers with
+	// instead of the listing (e.g. 503 while the bridge service resolves a reorg)
+	bridgesStatus int
+	// pages counts GET /bridge/v1/bridges requests per page number
+	pages map[int]int
+	// beforeBridges, if set, runs (holding mu) before each GET /bridge/v1/bridges request is
+	// served, with the requested page number: lets a test change the listing in the middle of a
+	// scan by writing bridgesByNetwork directly
+	beforeBridges func(page int)
+	// filters records the from_address and txn_sender query parameters of every GET
+	// /bridge/v1/bridges request, in order (an absent parameter is recorded as absent, not "")
+	filters []bridgesFilter
+	// ignoreTxnSender emulates a bridge service that predates the txn_sender filter: the
+	// parameter is ignored and every bridge of the network is listed
+	ignoreTxnSender bool
+}
+
+// bridgesFilter is the filter of one GET /bridge/v1/bridges request: each parameter, and whether
+// it was sent at all
+type bridgesFilter struct {
+	fromAddress, txnSender       string
+	hasFromAddress, hasTxnSender bool
+}
+
+// requestedFilters returns the filter of every GET /bridge/v1/bridges request received so far
+func (f *fakeActivityBridgeService) requestedFilters() []bridgesFilter {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.filters)
+}
+
+// setBridges replaces the listing served for networkID
+func (f *fakeActivityBridgeService) setBridges(networkID uint32, bridges ...*bridgeservicetypes.BridgeResponse) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.bridgesByNetwork == nil {
+		f.bridgesByNetwork = make(map[uint32][]*bridgeservicetypes.BridgeResponse)
+	}
+	f.bridgesByNetwork[networkID] = bridges
+}
+
+// setBridgesStatus makes GET /bridge/v1/bridges answer status (0 restores the listing)
+func (f *fakeActivityBridgeService) setBridgesStatus(status int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.bridgesStatus = status
+}
+
+// pageRequests returns how many times each page of GET /bridge/v1/bridges was requested since
+// the last call, and resets the counters
+func (f *fakeActivityBridgeService) pageRequests() map[int]int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	pages := f.pages
+	f.pages = nil
+	return pages
 }
 
 func (f *fakeActivityBridgeService) start(t *testing.T) string {
@@ -70,9 +136,32 @@ func (f *fakeActivityBridgeService) start(t *testing.T) string {
 		pageSize, err := strconv.Atoi(q.Get("page_size"))
 		require.NoError(t, err)
 
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.pages == nil {
+			f.pages = make(map[int]int)
+		}
+		f.pages[pageNumber]++
+		filter := bridgesFilter{fromAddress: q.Get("from_address"), txnSender: q.Get("txn_sender")}
+		_, filter.hasFromAddress = q["from_address"]
+		_, filter.hasTxnSender = q["txn_sender"]
+		f.filters = append(f.filters, filter)
+		if f.beforeBridges != nil {
+			f.beforeBridges(pageNumber)
+		}
+		if f.bridgesStatus != 0 {
+			w.WriteHeader(f.bridgesStatus)
+			_, _ = w.Write([]byte(`{"error":"a syncer is temporarily inconsistent (reorg being resolved), retry later"}`))
+			return
+		}
+
 		var matching []*bridgeservicetypes.BridgeResponse
 		for _, b := range f.bridgesByNetwork[uint32(networkID)] {
 			if from := q.Get("from_address"); from != "" && (b.FromAddress == nil || string(*b.FromAddress) != from) {
+				continue
+			}
+			if sender := q.Get("txn_sender"); sender != "" && !f.ignoreTxnSender &&
+				!strings.EqualFold(string(b.TxnSender), sender) {
 				continue
 			}
 			matching = append(matching, b)
@@ -141,6 +230,22 @@ func (f fakeNetworkLister) BridgeAddress(_ context.Context, networkID uint32) (c
 	return common.Address{}, fmt.Errorf("no bridge contract address configured for network %d", networkID)
 }
 
+// knownBridge is the domain.KnownBridge of b as a cache holding it from source would report it
+func knownBridge(b *bridgeservicetypes.BridgeResponse, source domain.ActivitySourceKind, final bool) domain.KnownBridge {
+	return domain.KnownBridge{
+		TxHash: b.TxHash, BlockNum: b.BlockNum, BlockTimestamp: b.BlockTimestamp, DepositCount: b.DepositCount,
+		Source: source, NetworkID: b.OriginNetwork, Final: final, BlockPos: b.BlockPos, GlobalIndex: b.GlobalIndex,
+		BridgeHash: b.BridgeHash, Amount: b.Amount, DestinationNetwork: b.DestinationNetwork,
+		DestinationAddress: b.DestinationAddress,
+	}
+}
+
+// keyOf is the domain.BridgeKey of b, a bridge built by bridgeResponse (reported by its
+// OriginNetwork's own bridge service)
+func keyOf(b *bridgeservicetypes.BridgeResponse) domain.BridgeKey {
+	return domain.BridgeKey{NetworkID: b.OriginNetwork, DepositCount: b.DepositCount}
+}
+
 func bridgeResponse(networkID, destNetwork, depositCount uint32, from string, globalIndex int64) *bridgeservicetypes.BridgeResponse {
 	fromAddr := bridgeservicetypes.Address(from)
 	return &bridgeservicetypes.BridgeResponse{
@@ -176,7 +281,7 @@ func TestActivitySource_BridgesFrom_PaginatesAndScansEveryNetwork(t *testing.T) 
 
 	source := mustNewActivitySource(t, lister, nil, testLogger)
 
-	items, _, warnings, err := source.BridgesFrom(t.Context(), common.HexToAddress(testFromAddress), nil)
+	items, _, warnings, err := source.BridgesFrom(t.Context(), domain.FromOwner(common.HexToAddress(testFromAddress)), nil)
 	require.NoError(t, err)
 	require.Empty(t, warnings)
 	require.Len(t, items, 4)
@@ -205,7 +310,7 @@ func TestActivitySource_BridgesFrom_SkipsSyncStatusWhenRPCDisabled(t *testing.T)
 	lister := fakeNetworkLister{networkIDs: []uint32{1}, url: url}
 	source := mustNewActivitySource(t, lister, nil, testLogger)
 
-	_, _, warnings, err := source.BridgesFrom(t.Context(), common.HexToAddress(testFromAddress), nil)
+	_, _, warnings, err := source.BridgesFrom(t.Context(), domain.FromOwner(common.HexToAddress(testFromAddress)), nil)
 	require.NoError(t, err)
 	require.Empty(t, warnings)
 	require.Equal(t, int32(0), svc.syncStatusCalls.Load())
@@ -229,7 +334,7 @@ func TestActivitySource_BridgesFrom_SkipsUnreachableNetworkAndWarns(t *testing.T
 
 	source := mustNewActivitySource(t, lister, nil, testLogger)
 
-	items, _, warnings, err := source.BridgesFrom(t.Context(), common.HexToAddress(testFromAddress), nil)
+	items, _, warnings, err := source.BridgesFrom(t.Context(), domain.FromOwner(common.HexToAddress(testFromAddress)), nil)
 	require.NoError(t, err)
 	require.Len(t, items, 1)
 	require.Equal(t, int64(1), items[0].Bridge.GlobalIndex.ToBigInt().Int64())
@@ -291,12 +396,12 @@ func TestActivitySource_BridgesFrom_BoundsConcurrentNetworkScans(t *testing.T) {
 
 	source, err := NewActivitySource(lister, nil, testLogger,
 		bridgetracker.ActivitySourceBridgeServiceConfig{MaxConcurrentNetworkScans: maxConcurrent},
-		bridgetracker.ActivitySourceRPCConfig{})
+		bridgetracker.ActivitySourceRPCConfig{}, nil)
 	require.NoError(t, err)
 
 	done := make(chan struct{})
 	go func() {
-		_, _, _, _ = source.BridgesFrom(context.Background(), common.HexToAddress(testFromAddress), nil)
+		_, _, _, _ = source.BridgesFrom(context.Background(), domain.FromOwner(common.HexToAddress(testFromAddress)), nil)
 		close(done)
 	}()
 
@@ -335,15 +440,15 @@ func (f fakeMixedNetworkLister) BridgeAddress(context.Context, uint32) (common.A
 	return common.Address{}, errors.New("not implemented")
 }
 
-// TestFetchNewBridgesFrom_Pagination exercises the pagination loop directly with a small page
-// size, so a short page (fewer results than requested) stops the loop.
-func TestFetchNewBridgesFrom_Pagination(t *testing.T) {
+// TestScanBridgeService_Pagination verifies a first scan (nothing known) pages through the whole
+// listing until a short page and returns every bridge
+func TestScanBridgeService_Pagination(t *testing.T) {
 	svc := &fakeActivityBridgeService{
 		bridgesByNetwork: map[uint32][]*bridgeservicetypes.BridgeResponse{
 			1: {
-				bridgeResponse(1, 2, 0, testFromAddress, 1),
-				bridgeResponse(1, 2, 1, testFromAddress, 2),
 				bridgeResponse(1, 2, 2, testFromAddress, 3),
+				bridgeResponse(1, 2, 1, testFromAddress, 2),
+				bridgeResponse(1, 2, 0, testFromAddress, 1),
 			},
 		},
 	}
@@ -353,22 +458,25 @@ func TestFetchNewBridgesFrom_Pagination(t *testing.T) {
 	client, err := source.services.aggkitBridgeClientFor(1)
 	require.NoError(t, err)
 
-	items, err := fetchNewBridgesFrom(t.Context(), client, 1, testFromAddress, 2, nil)
+	scan, err := scanBridgeService(t.Context(), client, 1, testFromOwner, 2, nil, testLogger)
 	require.NoError(t, err)
-	require.Len(t, items, 3)
+	require.Len(t, scan.bridges, 3)
+	require.Empty(t, scan.removed)
+	require.Zero(t, scan.corrected)
 }
 
-// TestFetchNewBridgesFrom_StopsAtFirstKnownBridge verifies pagination stops as soon as an
-// already-known bridge is reached, without walking further pages, and returns only the bridges
-// found before it (the newer ones, per the server's newest-first order).
-func TestFetchNewBridgesFrom_StopsAtFirstKnownBridge(t *testing.T) {
+// TestScanBridgeService_StopsAtFirstKnownFinalBridge verifies pagination stops as soon as an
+// already-known FINAL bridge is reached, without walking further pages, and returns only the
+// bridges found before it (the newer ones, per the server's newest-first order).
+func TestScanBridgeService_StopsAtFirstKnownFinalBridge(t *testing.T) {
 	// bridgesByNetwork is given newest-first (global index 3, then 2, then 1), matching the real
 	// bridge service's own deposit_count DESC order
+	known2 := bridgeResponse(1, 2, 1, testFromAddress, 2)
 	svc := &fakeActivityBridgeService{
 		bridgesByNetwork: map[uint32][]*bridgeservicetypes.BridgeResponse{
 			1: {
 				bridgeResponse(1, 2, 2, testFromAddress, 3),
-				bridgeResponse(1, 2, 1, testFromAddress, 2), // already known: pagination stops here
+				known2, // already known and final: pagination stops here
 				bridgeResponse(1, 2, 0, testFromAddress, 1), // must never be fetched
 			},
 		},
@@ -379,24 +487,28 @@ func TestFetchNewBridgesFrom_StopsAtFirstKnownBridge(t *testing.T) {
 	client, err := source.services.aggkitBridgeClientFor(1)
 	require.NoError(t, err)
 
-	known := map[string]domain.KnownBridge{"2": {Source: domain.ActivitySourceBridgeService}}
-	items, err := fetchNewBridgesFrom(t.Context(), client, 1, testFromAddress, 1, known)
+	known := map[domain.BridgeKey]domain.KnownBridge{
+		keyOf(known2): knownBridge(known2, domain.ActivitySourceBridgeService, true),
+	}
+	scan, err := scanBridgeService(t.Context(), client, 1, testFromOwner, 1, known, testLogger)
 	require.NoError(t, err)
-	require.Len(t, items, 1)
-	require.Equal(t, int64(3), items[0].Bridge.GlobalIndex.ToBigInt().Int64())
+	require.Len(t, scan.bridges, 1)
+	require.Equal(t, int64(3), scan.bridges[0].Bridge.GlobalIndex.ToBigInt().Int64())
+	require.Equal(t, map[int]int{1: 2, 2: 1}, svc.pageRequests(), "page 3 is never read; page 1 is re-read")
 }
 
-// TestFetchNewBridgesFrom_UpgradesSourceOnceBridgeServiceCatchesUp verifies a bridge known only
+// TestScanBridgeService_UpgradesSourceOnceBridgeServiceCatchesUp verifies a bridge known only
 // from the RPC fallback (Source: domain.ActivitySourceRPC — the bridge service had not indexed
 // it yet) is re-emitted, relabeled domain.ActivitySourceBridgeService, once the bridge service
-// itself reports it — so the cache is upgraded to reflect it is now the source of record —
-// while pagination still stops right there, exactly as for an already bridge-sourced bridge.
-func TestFetchNewBridgesFrom_UpgradesSourceOnceBridgeServiceCatchesUp(t *testing.T) {
+// itself reports it — so the cache is upgraded to reflect it is now the source of record — while
+// pagination still stops at the first known final bridge below it.
+func TestScanBridgeService_UpgradesSourceOnceBridgeServiceCatchesUp(t *testing.T) {
+	finalBridge := bridgeResponse(1, 2, 0, testFromAddress, 1)
 	svc := &fakeActivityBridgeService{
 		bridgesByNetwork: map[uint32][]*bridgeservicetypes.BridgeResponse{
 			1: {
 				bridgeResponse(1, 2, 1, testFromAddress, 2), // known, but only via the RPC fallback so far
-				bridgeResponse(1, 2, 0, testFromAddress, 1), // must never be fetched
+				finalBridge, // known and final: the scan stops here
 			},
 		},
 	}
@@ -406,12 +518,16 @@ func TestFetchNewBridgesFrom_UpgradesSourceOnceBridgeServiceCatchesUp(t *testing
 	client, err := source.services.aggkitBridgeClientFor(1)
 	require.NoError(t, err)
 
-	known := map[string]domain.KnownBridge{"2": {Source: domain.ActivitySourceRPC}}
-	items, err := fetchNewBridgesFrom(t.Context(), client, 1, testFromAddress, 1, known)
+	known := map[domain.BridgeKey]domain.KnownBridge{
+		{NetworkID: 1, DepositCount: 1}: {Source: domain.ActivitySourceRPC, NetworkID: 1, DepositCount: 1, TxHash: "0x2"},
+		keyOf(finalBridge):              knownBridge(finalBridge, domain.ActivitySourceBridgeService, true),
+	}
+	scan, err := scanBridgeService(t.Context(), client, 1, testFromOwner, 10, known, testLogger)
 	require.NoError(t, err)
-	require.Len(t, items, 1, "the older, already bridge-sourced bridge (index 1) is never fetched")
-	require.Equal(t, int64(2), items[0].Bridge.GlobalIndex.ToBigInt().Int64())
-	require.Equal(t, domain.ActivitySourceBridgeService, items[0].Source)
+	require.Len(t, scan.bridges, 1, "the older, final bridge (index 1) is not returned again")
+	require.Equal(t, int64(2), scan.bridges[0].Bridge.GlobalIndex.ToBigInt().Int64())
+	require.Equal(t, domain.ActivitySourceBridgeService, scan.bridges[0].Source)
+	require.Empty(t, scan.removed)
 }
 
 // TestInvalidatedBridges verifies invalidatedBridges reports exactly the known entries that:
@@ -421,17 +537,22 @@ func TestFetchNewBridgesFrom_UpgradesSourceOnceBridgeServiceCatchesUp(t *testing
 // or that has simply aged out of the window (BlockNum below the window's own FromBlock, which
 // just means it is no longer being watched, not that anything is wrong).
 func TestInvalidatedBridges(t *testing.T) {
-	known := map[string]domain.KnownBridge{
-		"1": {NetworkID: 1, Source: domain.ActivitySourceRPC, BlockNum: 150},           // in window, missing -> invalidated
-		"2": {NetworkID: 1, Source: domain.ActivitySourceRPC, BlockNum: 150},           // in window, found -> kept
-		"3": {NetworkID: 1, Source: domain.ActivitySourceRPC, BlockNum: 50},            // aged out of window -> kept
-		"4": {NetworkID: 1, Source: domain.ActivitySourceBridgeService, BlockNum: 150}, // bridge-sourced -> never invalidated
-		"5": {NetworkID: 2, Source: domain.ActivitySourceRPC, BlockNum: 150},           // different network -> kept
+	key := func(networkID, depositCount uint32) domain.BridgeKey {
+		return domain.BridgeKey{NetworkID: networkID, DepositCount: depositCount}
 	}
-	foundThisCall := map[string]struct{}{"2": {}}
+	known := map[domain.BridgeKey]domain.KnownBridge{
+		key(1, 1): {NetworkID: 1, DepositCount: 1, Source: domain.ActivitySourceRPC, BlockNum: 150}, // in window, missing -> invalidated
+		key(1, 2): {NetworkID: 1, DepositCount: 2, Source: domain.ActivitySourceRPC, BlockNum: 150}, // in window, found -> kept
+		key(1, 3): {NetworkID: 1, DepositCount: 3, Source: domain.ActivitySourceRPC, BlockNum: 50},  // aged out of window -> kept
+		// bridge-sourced -> never invalidated
+		key(1, 4): {NetworkID: 1, DepositCount: 4, Source: domain.ActivitySourceBridgeService, BlockNum: 150},
+		// different network (same deposit count as the invalidated one) -> kept
+		key(2, 1): {NetworkID: 2, DepositCount: 1, Source: domain.ActivitySourceRPC, BlockNum: 150},
+	}
+	foundThisCall := map[domain.BridgeKey]struct{}{key(1, 2): {}}
 
 	invalidated := invalidatedBridges(1, known, 100, foundThisCall)
-	require.ElementsMatch(t, []string{"1"}, invalidated)
+	require.ElementsMatch(t, []domain.BridgeKey{key(1, 1)}, invalidated)
 }
 
 // TestIsNetworkSynced verifies isNetworkSynced reads only its own side of the sync-status pair
@@ -602,7 +723,7 @@ func TestActivitySource_IsReadyToClaim(t *testing.T) {
 // TestActivitySource_ClaimInfo verifies ClaimInfo fetches the raw claim record by global index,
 // and returns nil (not an error) when the destination bridge service has not indexed it yet.
 func TestActivitySource_ClaimInfo(t *testing.T) {
-	claim := &bridgeservicetypes.ClaimResponse{TxHash: "0xclaimtx", GlobalIndex: "1"}
+	claim := &bridgeservicetypes.ClaimResponse{TxHash: "0xclaimtx", GlobalIndex: "1", DestinationNetwork: 2}
 	svc := &fakeActivityBridgeService{
 		claimsByGlobalIndex: map[string]*bridgeservicetypes.ClaimResponse{"1": claim},
 	}
@@ -631,7 +752,7 @@ type stubRPCScanner struct {
 }
 
 func (s stubRPCScanner) BridgesFrom(
-	_ context.Context, networkID uint32, _ common.Address,
+	_ context.Context, networkID uint32, _ domain.ActivityOwner,
 ) (activityRPCScanResult, error) {
 	if s.err != nil {
 		return activityRPCScanResult{}, s.err
@@ -644,13 +765,15 @@ func (s stubRPCScanner) BridgesFrom(
 // scanNetwork) without a full RPC mock (activity_rpc_test.go already covers *activityRPCScanner's
 // own scanning logic directly).
 func activitySourceWithRPC(finder NetworkLister, rpc activityBridgeRPCScanner) *ActivitySource {
+	checkers := newContractClaimCheckers(finder, nil)
 	return &ActivitySource{
 		logger:                testLogger,
 		services:              newBridgeServiceClients(finder, 0),
 		finder:                finder,
 		pageSize:              bridgetracker.DefaultActivitySourceBridgeServicePageSize,
 		rpc:                   rpc,
-		contractClaimCheckers: newContractClaimCheckers(finder, nil),
+		contractClaimCheckers: checkers,
+		claimStates:           newClaimStateCacheOver(checkers, 0),
 	}
 }
 
@@ -677,7 +800,7 @@ func TestActivitySource_BridgesFrom_RPCMerge(t *testing.T) {
 		}}
 		source := activitySourceWithRPC(lister, rpc)
 
-		items, _, warnings, err := source.BridgesFrom(t.Context(), common.HexToAddress(testFromAddress), nil)
+		items, _, warnings, err := source.BridgesFrom(t.Context(), domain.FromOwner(common.HexToAddress(testFromAddress)), nil)
 		require.NoError(t, err)
 		require.Empty(t, warnings)
 		sourceByGlobalIndex := make(map[int64]domain.ActivitySourceKind, len(items))
@@ -704,7 +827,7 @@ func TestActivitySource_BridgesFrom_RPCMerge(t *testing.T) {
 		}}
 		source := activitySourceWithRPC(lister, rpc)
 
-		items, _, warnings, err := source.BridgesFrom(t.Context(), common.HexToAddress(testFromAddress), nil)
+		items, _, warnings, err := source.BridgesFrom(t.Context(), domain.FromOwner(common.HexToAddress(testFromAddress)), nil)
 		require.NoError(t, err)
 		require.Len(t, items, 2)
 		require.Len(t, warnings, 1)
@@ -727,7 +850,7 @@ func TestActivitySource_BridgesFrom_RPCMerge(t *testing.T) {
 		}}
 		source := activitySourceWithRPC(lister, rpc)
 
-		items, _, warnings, err := source.BridgesFrom(t.Context(), common.HexToAddress(testFromAddress), nil)
+		items, _, warnings, err := source.BridgesFrom(t.Context(), domain.FromOwner(common.HexToAddress(testFromAddress)), nil)
 		require.NoError(t, err)
 		require.Len(t, items, 1)
 		require.Empty(t, warnings)
@@ -743,9 +866,9 @@ func TestActivitySource_BridgesFrom_RPCMerge(t *testing.T) {
 		url := svc.start(t)
 		lister := fakeNetworkLister{networkIDs: []uint32{1}, url: url}
 		source := activitySourceWithRPC(lister, stubRPCScanner{}) // RPC finds nothing new this time
-		known := map[string]domain.KnownBridge{"1": {Source: domain.ActivitySourceRPC}}
+		known := map[domain.BridgeKey]domain.KnownBridge{{NetworkID: 1}: {Source: domain.ActivitySourceRPC, NetworkID: 1}}
 
-		items, _, warnings, err := source.BridgesFrom(t.Context(), common.HexToAddress(testFromAddress), known)
+		items, _, warnings, err := source.BridgesFrom(t.Context(), domain.FromOwner(common.HexToAddress(testFromAddress)), known)
 		require.NoError(t, err)
 		require.Empty(t, warnings)
 		require.Len(t, items, 1)
@@ -769,9 +892,11 @@ func TestActivitySource_BridgesFrom_RPCMerge(t *testing.T) {
 		source := activitySourceWithRPC(lister, rpc)
 		// caller's cache has global index 2 (not reported by REST this call) at its original,
 		// now reorged-out block
-		known := map[string]domain.KnownBridge{"2": {TxHash: moved.TxHash, BlockNum: 100}}
+		known := map[domain.BridgeKey]domain.KnownBridge{
+			keyOf(moved): {TxHash: moved.TxHash, BlockNum: 100, NetworkID: 1, DepositCount: moved.DepositCount},
+		}
 
-		items, _, warnings, err := source.BridgesFrom(t.Context(), common.HexToAddress(testFromAddress), known)
+		items, _, warnings, err := source.BridgesFrom(t.Context(), domain.FromOwner(common.HexToAddress(testFromAddress)), known)
 		require.NoError(t, err)
 		require.Len(t, items, 2) // the REST bridge (index 1) plus the reconciled, moved one (index 2)
 		var reconciled *domain.ScannedBridge
@@ -794,7 +919,7 @@ func TestActivitySource_BridgesFrom_RPCMerge(t *testing.T) {
 		}}
 		source := activitySourceWithRPC(lister, rpc)
 
-		items, _, warnings, err := source.BridgesFrom(t.Context(), common.HexToAddress(testFromAddress), nil)
+		items, _, warnings, err := source.BridgesFrom(t.Context(), domain.FromOwner(common.HexToAddress(testFromAddress)), nil)
 		require.NoError(t, err)
 		require.Len(t, items, 1)
 		require.Equal(t, int64(3), items[0].Bridge.GlobalIndex.ToBigInt().Int64())
@@ -816,11 +941,9 @@ func TestActivitySource_BridgesFrom_RPCMerge(t *testing.T) {
 		source := activitySourceWithRPC(lister, rpc)
 		// caller's cache has global index 3 at exactly the same TxHash/BlockNum the RPC scan
 		// still reports it at
-		known := map[string]domain.KnownBridge{
-			"3": {TxHash: unchanged.TxHash, BlockNum: unchanged.BlockNum},
-		}
+		known := map[domain.BridgeKey]domain.KnownBridge{keyOf(unchanged): knownBridge(unchanged, "", false)}
 
-		items, _, warnings, err := source.BridgesFrom(t.Context(), common.HexToAddress(testFromAddress), known)
+		items, _, warnings, err := source.BridgesFrom(t.Context(), domain.FromOwner(common.HexToAddress(testFromAddress)), known)
 		require.NoError(t, err)
 		require.Len(t, items, 1)
 		require.Equal(t, int64(4), items[0].Bridge.GlobalIndex.ToBigInt().Int64())
@@ -836,11 +959,11 @@ func TestActivitySource_BridgesFrom_RPCMerge(t *testing.T) {
 		}}
 		source := activitySourceWithRPC(lister, rpc)
 		// caller's cache still has global index 3 at its original (now reorged-out) block
-		known := map[string]domain.KnownBridge{
-			"3": {TxHash: moved.TxHash, BlockNum: 100},
+		known := map[domain.BridgeKey]domain.KnownBridge{
+			keyOf(moved): {TxHash: moved.TxHash, BlockNum: 100, NetworkID: 2, DepositCount: moved.DepositCount},
 		}
 
-		items, _, warnings, err := source.BridgesFrom(t.Context(), common.HexToAddress(testFromAddress), known)
+		items, _, warnings, err := source.BridgesFrom(t.Context(), domain.FromOwner(common.HexToAddress(testFromAddress)), known)
 		require.NoError(t, err)
 		require.Len(t, items, 1, "the moved bridge must be re-surfaced so ActivityCache overwrites the stale cached BlockNum")
 		require.Equal(t, uint64(200), items[0].Bridge.BlockNum)
@@ -852,7 +975,7 @@ func TestActivitySource_BridgesFrom_RPCMerge(t *testing.T) {
 		rpc := stubRPCScanner{err: errors.New("rpc down")}
 		source := activitySourceWithRPC(lister, rpc)
 
-		items, _, warnings, err := source.BridgesFrom(t.Context(), common.HexToAddress(testFromAddress), nil)
+		items, _, warnings, err := source.BridgesFrom(t.Context(), domain.FromOwner(common.HexToAddress(testFromAddress)), nil)
 		require.NoError(t, err)
 		require.Empty(t, items)
 		require.Len(t, warnings, 1)
@@ -871,7 +994,7 @@ func TestActivitySource_BridgesFrom_RPCMerge(t *testing.T) {
 		rpc := stubRPCScanner{err: errors.New("rpc down")}
 		source := activitySourceWithRPC(lister, rpc)
 
-		items, _, warnings, err := source.BridgesFrom(t.Context(), common.HexToAddress(testFromAddress), nil)
+		items, _, warnings, err := source.BridgesFrom(t.Context(), domain.FromOwner(common.HexToAddress(testFromAddress)), nil)
 		require.NoError(t, err)
 		require.Len(t, items, 1) // other's bridge was already filtered server-side by from_address
 		require.Empty(t, warnings)
@@ -883,28 +1006,294 @@ func TestActivitySource_BridgesFrom_RPCMerge(t *testing.T) {
 		lister := fakeMixedNetworkLister{networkIDs: []uint32{2}, urls: map[uint32]string{}}
 		rpc := stubRPCScanner{bridges: map[uint32][]*domain.ScannedBridge{}, fromBlock: 100} // scans from 100, finds nothing
 		source := activitySourceWithRPC(lister, rpc)
-		known := map[string]domain.KnownBridge{
+		gone := domain.BridgeKey{NetworkID: 2, DepositCount: 9}
+		known := map[domain.BridgeKey]domain.KnownBridge{
 			// still within [100, ...) but no longer found there: reorged out, nothing has
 			// re-included it (yet)
-			"9": {NetworkID: 2, Source: domain.ActivitySourceRPC, BlockNum: 150},
+			gone: {NetworkID: 2, DepositCount: 9, Source: domain.ActivitySourceRPC, BlockNum: 150},
 		}
 
-		items, invalidated, _, err := source.BridgesFrom(t.Context(), common.HexToAddress(testFromAddress), known)
+		items, invalidated, _, err := source.BridgesFrom(t.Context(), domain.FromOwner(common.HexToAddress(testFromAddress)), known)
 		require.NoError(t, err)
 		require.Empty(t, items)
-		require.Equal(t, []string{"9"}, invalidated)
+		require.Equal(t, []domain.BridgeKey{gone}, invalidated)
 	})
 
 	t.Run("RPC bridge previously known has aged out of the scanned window -> not invalidated", func(t *testing.T) {
 		lister := fakeMixedNetworkLister{networkIDs: []uint32{2}, urls: map[uint32]string{}}
 		rpc := stubRPCScanner{bridges: map[uint32][]*domain.ScannedBridge{}, fromBlock: 200} // window moved past block 150
 		source := activitySourceWithRPC(lister, rpc)
-		known := map[string]domain.KnownBridge{
-			"9": {NetworkID: 2, Source: domain.ActivitySourceRPC, BlockNum: 150}, // below the window's FromBlock now
+		known := map[domain.BridgeKey]domain.KnownBridge{
+			// below the window's FromBlock now
+			{NetworkID: 2, DepositCount: 9}: {NetworkID: 2, DepositCount: 9, Source: domain.ActivitySourceRPC, BlockNum: 150},
 		}
 
-		_, invalidated, _, err := source.BridgesFrom(t.Context(), common.HexToAddress(testFromAddress), known)
+		_, invalidated, _, err := source.BridgesFrom(t.Context(), domain.FromOwner(common.HexToAddress(testFromAddress)), known)
 		require.NoError(t, err)
 		require.Empty(t, invalidated, "aging out of the window is expected, not a sign the bridge was reorged away")
 	})
+}
+
+// rawBridgeService serves GET /bridge/v1/bridges with raw bodies, so a test controls exactly what
+// is decoded: bridgePages[page] holds the bodies answered for that page_number, one per request
+// in order, the last one repeating. GET /bridge/v1/claims answers claims, as is
+func rawBridgeService(t *testing.T, bridgePages map[int][]string, claims string) string {
+	t.Helper()
+
+	var mu sync.Mutex
+	requests := make(map[int]int)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/bridge/v1/bridges", func(w http.ResponseWriter, r *http.Request) {
+		page, err := strconv.Atoi(r.URL.Query().Get("page_number"))
+		require.NoError(t, err)
+		mu.Lock()
+		bodies := bridgePages[page]
+		require.NotEmpty(t, bodies, "unexpected request of page %d", page)
+		body := bodies[min(requests[page], len(bodies)-1)]
+		requests[page]++
+		mu.Unlock()
+		_, _ = w.Write([]byte(body))
+	})
+	mux.HandleFunc("/bridge/v1/claims", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(claims))
+	})
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+// bridgesBody is the bridges endpoint response listing bridges (a nil entry is a JSON null),
+// reporting count of them
+func bridgesBody(t *testing.T, count int, bridges ...*bridgeservicetypes.BridgeResponse) string {
+	t.Helper()
+	body, err := json.Marshal(bridgeservicetypes.BridgesResult{Bridges: bridges, Count: count})
+	require.NoError(t, err)
+	return string(body)
+}
+
+// TestScanBridgeService_ValidatesTheResponse feeds scanBridgeService, through the real client,
+// bridge listings with a null entry: the scan fails as a whole, whatever the position of the entry
+// (after a valid one, on a later page, on the page 1 read again at the end of the pass), and
+// returns nothing of the pages it read before
+func TestScanBridgeService_ValidatesTheResponse(t *testing.T) {
+	const networkID = uint32(1)
+	b3 := bridgeResponse(networkID, 2, 2, testFromAddress, 3)
+	b2 := bridgeResponse(networkID, 2, 1, testFromAddress, 2)
+	b1 := bridgeResponse(networkID, 2, 0, testFromAddress, 1)
+
+	tests := []struct {
+		name     string
+		pageSize uint32
+		pages    map[int][]string
+		// wantContext is what the error says about where the null entry is
+		wantContext string
+	}{
+		{
+			name:        "null entry alone",
+			pageSize:    10,
+			pages:       map[int][]string{1: {`{"bridges":[null],"count":1}`}},
+			wantContext: "network 1 page 1",
+		},
+		{
+			name:        "null entry after a valid one",
+			pageSize:    10,
+			pages:       map[int][]string{1: {bridgesBody(t, 2, b2, nil)}},
+			wantContext: "bridges[1]",
+		},
+		{
+			name:        "null entry before a valid one",
+			pageSize:    10,
+			pages:       map[int][]string{1: {bridgesBody(t, 2, nil, b2)}},
+			wantContext: "bridges[0]",
+		},
+		{
+			name:     "null entry on page 2",
+			pageSize: 2,
+			pages: map[int][]string{
+				1: {bridgesBody(t, 3, b3, b2)},
+				2: {bridgesBody(t, 3, nil)},
+			},
+			wantContext: "network 1 page 2",
+		},
+		{
+			name:     "null entry on page 1 read again at the end of the pass",
+			pageSize: 2,
+			pages: map[int][]string{
+				1: {bridgesBody(t, 3, b3, b2), bridgesBody(t, 3, nil, b2)},
+				2: {bridgesBody(t, 3, b1)},
+			},
+			wantContext: "network 1 page 1",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			url := rawBridgeService(t, tt.pages, "")
+			source := mustNewActivitySource(t, fakeNetworkLister{networkIDs: []uint32{networkID}, url: url}, nil, testLogger)
+			svc, err := source.services.aggkitBridgeClientFor(networkID)
+			require.NoError(t, err)
+
+			scan, err := scanBridgeService(t.Context(), svc, networkID, testFromOwner, tt.pageSize, nil, testLogger)
+			requireInvalidResponse(t, err)
+			require.ErrorContains(t, err, tt.wantContext)
+			require.Empty(t, scan.bridges)
+			require.Empty(t, scan.listed)
+			require.Empty(t, scan.removed)
+		})
+	}
+
+	t.Run("valid listing", func(t *testing.T) {
+		url := rawBridgeService(t, map[int][]string{
+			1: {bridgesBody(t, 3, b3, b2)},
+			2: {bridgesBody(t, 3, b1)},
+		}, "")
+		source := mustNewActivitySource(t, fakeNetworkLister{networkIDs: []uint32{networkID}, url: url}, nil, testLogger)
+		svc, err := source.services.aggkitBridgeClientFor(networkID)
+		require.NoError(t, err)
+
+		scan, err := scanBridgeService(t.Context(), svc, networkID, testFromOwner, 2, nil, testLogger)
+		require.NoError(t, err)
+		require.Len(t, scan.bridges, 3)
+		require.Equal(t, b3, scan.bridges[0].Bridge)
+		require.Equal(t, b2, scan.bridges[1].Bridge)
+		require.Equal(t, b1, scan.bridges[2].Bridge)
+	})
+}
+
+// TestCheckBridgesPage verifies a page with a null entry is rejected, with where the entry is
+func TestCheckBridgesPage(t *testing.T) {
+	valid := bridgeResponse(3, 1, 0, testFromAddress, 1)
+
+	require.NoError(t, checkBridgesPage(3, 2, nil))
+	require.NoError(t, checkBridgesPage(3, 2, []*bridgeservicetypes.BridgeResponse{valid, valid}))
+
+	err := checkBridgesPage(3, 2, []*bridgeservicetypes.BridgeResponse{valid, nil})
+	requireInvalidResponse(t, err)
+	require.ErrorContains(t, err, "network 3 page 2 entry 1")
+}
+
+// TestActivitySource_BridgesFrom_MalformedNetworkDoesNotAffectHealthyOne verifies a network whose
+// bridge service answers a listing with a null entry degrades alone: its error is reported as a
+// warning, what is cached of it is kept (nothing is invalidated), and the healthy network's
+// bridges are returned
+func TestActivitySource_BridgesFrom_MalformedNetworkDoesNotAffectHealthyOne(t *testing.T) {
+	malformedURL := rawBridgeService(t, map[int][]string{1: {`{"bridges":[null],"count":1}`}}, "")
+	healthy := &fakeActivityBridgeService{
+		bridgesByNetwork: map[uint32][]*bridgeservicetypes.BridgeResponse{
+			2: {bridgeResponse(2, 1, 0, testFromAddress, 5)},
+		},
+	}
+	lister := fakeMixedNetworkLister{
+		networkIDs: []uint32{1, 2},
+		urls:       map[uint32]string{1: malformedURL, 2: healthy.start(t)},
+	}
+	source := mustNewActivitySource(t, lister, nil, testLogger)
+
+	cached := bridgeResponse(1, 2, 0, testFromAddress, 1)
+	known := map[domain.BridgeKey]domain.KnownBridge{
+		keyOf(cached): knownBridge(cached, domain.ActivitySourceBridgeService, false),
+	}
+
+	items, invalidated, warnings, err := source.BridgesFrom(t.Context(), domain.FromOwner(common.HexToAddress(testFromAddress)), known)
+	require.NoError(t, err)
+
+	require.Len(t, items, 1, "the healthy network's bridge is returned")
+	require.Equal(t, uint32(2), items[0].NetworkID)
+	require.Equal(t, int64(5), items[0].Bridge.GlobalIndex.ToBigInt().Int64())
+	require.Empty(t, invalidated, "what is cached of the malformed network is kept")
+
+	require.Len(t, warnings, 1)
+	require.Equal(t, uint32(1), warnings[0].NetworkID)
+	require.Contains(t, warnings[0].Message, "network 1")
+	require.Contains(t, warnings[0].Message, client.ErrInvalidResponse.Error())
+}
+
+// TestActivitySource_ClaimInfo_ValidatesTheResponse feeds ClaimInfo, through the real client, the
+// claims responses a bridge service can answer with
+func TestActivitySource_ClaimInfo_ValidatesTheResponse(t *testing.T) {
+	const destination = uint32(2)
+	// the bridge of deposit count 7 sent from mainnet, as the bridge service lists it
+	bridge := &domain.ScannedBridge{
+		Bridge:    bridgeResponse(0, destination, 7, testFromAddress, 0),
+		NetworkID: 0,
+	}
+	bridge.Bridge.GlobalIndex = mainnetBridgeGlobalIndex
+	right := claimJSON(quoted(mainnetBridgeGlobalIndex), destination, "0x0d", 50)
+	other := claimJSON(quoted("999"), destination, "0x0e", 60)
+
+	tests := []struct {
+		name        string
+		body        string
+		wantTx      string
+		wantInvalid bool
+	}{
+		{name: "valid claim", body: claimsBody(1, right), wantTx: "0x0d"},
+		{name: "no claim", body: claimsBody(0)},
+		{name: "empty list with count 1", body: claimsBody(1), wantInvalid: true},
+		{name: "null claim", body: claimsBody(1, "null"), wantInvalid: true},
+		{name: "null claim after a valid one", body: claimsBody(2, right, "null"), wantInvalid: true},
+		{name: "global index of another claim", body: claimsBody(1, other), wantInvalid: true},
+		{name: "requested claim is not the first", body: claimsBody(2, other, right), wantTx: "0x0d"},
+		{
+			name:        "right global index on another destination network",
+			body:        claimsBody(1, claimJSON(quoted(mainnetBridgeGlobalIndex), 5, "0x0d", 50)),
+			wantInvalid: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			url := rawBridgeService(t, nil, tt.body)
+			source := mustNewActivitySource(t, fakeNetworkLister{networkIDs: []uint32{destination}, url: url}, nil, testLogger)
+
+			claim, err := source.ClaimInfo(t.Context(), bridge)
+
+			switch {
+			case tt.wantInvalid:
+				requireInvalidResponse(t, err)
+				require.Nil(t, claim)
+			case tt.wantTx == "":
+				require.NoError(t, err)
+				require.Nil(t, claim)
+			default:
+				require.NoError(t, err)
+				require.NotNil(t, claim)
+				require.Equal(t, bridgeservicetypes.Hash(tt.wantTx), claim.TxHash)
+			}
+		})
+	}
+
+	t.Run("legacy zkEVM claim identified by its bare deposit count", func(t *testing.T) {
+		legacy := &domain.ScannedBridge{Bridge: bridgeResponse(0, 1, 7, testFromAddress, 0), NetworkID: 0}
+		legacy.Bridge.GlobalIndex = mainnetBridgeGlobalIndex
+		url := rawBridgeService(t, nil, claimsBody(1, claimJSON(quoted("7"), 1, "0x0d", 50)))
+		source := mustNewActivitySource(t, fakeNetworkLister{networkIDs: []uint32{1}, url: url}, nil, testLogger)
+
+		claim, err := source.ClaimInfo(t.Context(), legacy)
+		require.NoError(t, err)
+		require.NotNil(t, claim)
+		require.Equal(t, bridgeservicetypes.Hash("0x0d"), claim.TxHash)
+
+		// the same claim is not the one of a bridge to any other network
+		notLegacy := &domain.ScannedBridge{Bridge: bridgeResponse(0, 2, 7, testFromAddress, 0), NetworkID: 0}
+		notLegacy.Bridge.GlobalIndex = mainnetBridgeGlobalIndex
+		url = rawBridgeService(t, nil, claimsBody(1, claimJSON(quoted("7"), 2, "0x0d", 50)))
+		source = mustNewActivitySource(t, fakeNetworkLister{networkIDs: []uint32{2}, url: url}, nil, testLogger)
+
+		claim, err = source.ClaimInfo(t.Context(), notLegacy)
+		requireInvalidResponse(t, err)
+		require.Nil(t, claim)
+	})
+
+	for _, globalIndex := range []bridgeservicetypes.BigIntString{"garbage", "-1"} {
+		t.Run(fmt.Sprintf("a bridge with the invalid global index %q has no claim to look for", globalIndex),
+			func(t *testing.T) {
+				invalid := &domain.ScannedBridge{Bridge: bridgeResponse(0, destination, 7, testFromAddress, 0), NetworkID: 0}
+				invalid.Bridge.GlobalIndex = globalIndex
+				url := rawBridgeService(t, nil, claimsBody(1, claimJSON(quoted("0"), destination, "0x0d", 50)))
+				source := mustNewActivitySource(t, fakeNetworkLister{networkIDs: []uint32{destination}, url: url}, nil, testLogger)
+
+				claim, err := source.ClaimInfo(t.Context(), invalid)
+				require.ErrorContains(t, err, "invalid global index")
+				require.Nil(t, claim)
+			})
+	}
 }

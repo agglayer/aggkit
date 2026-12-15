@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,11 +30,19 @@ const (
 
 func newTestTracker(t *testing.T) (*BridgeTracker, *gin.Engine) {
 	t.Helper()
+	return newTestTrackerWithDeveloperMode(t, false)
+}
+
+// newTestTrackerWithDeveloperMode is like newTestTracker, with Config.DeveloperMode set as given
+// (it enables the flush_cache query parameter)
+func newTestTrackerWithDeveloperMode(t *testing.T, developerMode bool) (*BridgeTracker, *gin.Engine) {
+	t.Helper()
 
 	gin.SetMode(gin.TestMode)
 	tracker := New(&Config{
-		Logger:     log.WithFields("module", "bridgetracker_test"),
-		ConfigSHA1: testConfigSHA1,
+		Logger:        log.WithFields("module", "bridgetracker_test"),
+		ConfigSHA1:    testConfigSHA1,
+		DeveloperMode: developerMode,
 	})
 	router := gin.New()
 	tracker.API().RegisterRoutes(router)
@@ -61,9 +70,9 @@ func primeActivity(t *testing.T, tracker *BridgeTracker, addr common.Address) {
 
 	activity := tracker.Activity()
 	require.NotNil(t, activity, "test must configure ActivityScanner/ActivityClaims")
-	_, err := activity.RegisterAndAwait(addr, false, 0)
+	_, err := activity.RegisterAndAwait(domain.FromOwner(addr), false, 0)
 	require.NoError(t, err)
-	require.NoError(t, activity.RefreshAddress(t.Context(), addr))
+	require.NoError(t, activity.RefreshAddress(t.Context(), domain.FromOwner(addr)))
 }
 
 // testBridgeInfo returns a BridgeInfo snapshot for tests (BridgeType derives to L2ToL1 since
@@ -82,8 +91,9 @@ func testAllSteps(claimed bool) []BridgeStepPath {
 	step := types.StepPendingInclusion
 	stepStatus := types.StepStatusInProgress
 	if claimed {
-		step = types.StepClaimed
-		stepStatus = types.StepStatusDone
+		// a final claim: the only state a tracking is Finished (terminal) in, see
+		// domain.TrackingData.IsFinal
+		return []BridgeStepPath{{Step: types.StepClaimed, Status: types.StepStatusDone, BlockFinalized: true}}
 	}
 	return []BridgeStepPath{{Step: step, Status: stepStatus}}
 }
@@ -341,12 +351,49 @@ func TestGetTxStatusHandlerErrorDescriptionRedacted(t *testing.T) {
 	}, tracking.Error.Description)
 }
 
+// TestGetTxStatusHandlerFlushCacheForcesClaimCheck verifies ?flush_cache=true (developer mode) also
+// makes the next claim check of the flushed bridge go on-chain, instead of reusing the shared claim
+// state for its TTL; without the flush it is reused
+func TestGetTxStatusHandlerFlushCacheForcesClaimCheck(t *testing.T) {
+	var rpcCalls atomic.Int32
+	states := NewClaimStateCache(time.Hour, func(context.Context, ClaimStateKey) (bool, error) {
+		rpcCalls.Add(1)
+		return false, nil
+	})
+	gin.SetMode(gin.TestMode)
+	tracker := New(&Config{
+		Logger: log.WithFields("module", "bridgetracker_test"), ConfigSHA1: testConfigSHA1,
+		DeveloperMode: true, ClaimStates: states,
+	})
+	router := gin.New()
+	tracker.API().RegisterRoutes(router)
+
+	path := api.TrackerV1Prefix + "/network/1/tx/" + testTxHash
+	require.Equal(t, http.StatusOK, performRequest(t, router, http.MethodGet, path).Code)
+	info := testBridgeInfo()
+	tracker.Publish(TrackingID{NetworkID: 1, TxHash: common.HexToHash(testTxHash)}, info, testAllSteps(false))
+	checker := cacheClaimChecker{states: states}
+	_, err := checker.IsClaimed(t.Context(), info)
+	require.NoError(t, err)
+	require.Equal(t, int32(1), rpcCalls.Load())
+
+	require.Equal(t, http.StatusOK, performRequest(t, router, http.MethodGet, path).Code)
+	_, err = checker.IsClaimed(t.Context(), info)
+	require.NoError(t, err)
+	require.Equal(t, int32(1), rpcCalls.Load(), "no flush: the shared claim state is reused")
+
+	require.Equal(t, http.StatusOK, performRequest(t, router, http.MethodGet, path+"?flush_cache=true").Code)
+	_, err = checker.IsClaimed(t.Context(), info)
+	require.NoError(t, err)
+	require.Equal(t, int32(2), rpcCalls.Load(), "flushed: the next claim check goes on-chain")
+}
+
 // TestGetTxStatusHandlerFlushCacheResetsTracking verifies ?flush_cache=true discards the
 // tracker's existing entry for the tx before answering, so a bridge already resolved to
 // "running" reads back as freshly "registered" (bridge_status null) again, exactly as if it had
 // never been requested before; a plain call right after still sees that same fresh entry
 func TestGetTxStatusHandlerFlushCacheResetsTracking(t *testing.T) {
-	tracker, router := newTestTracker(t)
+	tracker, router := newTestTrackerWithDeveloperMode(t, true)
 
 	path := api.TrackerV1Prefix + "/network/1/tx/" + testTxHash
 	resp := performRequest(t, router, http.MethodGet, path)
@@ -494,7 +541,8 @@ func TestActivityHandlerHappyPath(t *testing.T) {
 
 	var body api.ActivityResponse
 	require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &body))
-	require.Equal(t, testFromAddress, body.FromAddress)
+	require.Equal(t, &testFromAddress, body.FromAddress)
+	require.Nil(t, body.TxnSender)
 	require.Len(t, body.Bridges, 1)
 	require.Equal(t, "claimed", body.Bridges[0].ClaimStatus)
 	require.Equal(t, testScannedNetworkID, body.Bridges[0].BridgeNetworkID)
@@ -579,8 +627,9 @@ func TestActivityHandlerFlushCacheForcesRecheck(t *testing.T) {
 
 	gin.SetMode(gin.TestMode)
 	tracker := New(&Config{
-		Logger:     log.WithFields("module", "bridgetracker_test"),
-		ConfigSHA1: testConfigSHA1,
+		Logger:        log.WithFields("module", "bridgetracker_test"),
+		ConfigSHA1:    testConfigSHA1,
+		DeveloperMode: true, // flush_cache is only honored in developer mode
 		ActivityScanner: &fakeActivityScanner{
 			bridges: []*domain.ScannedBridge{scannedBridge(bridge, testScannedNetworkID)},
 		},
@@ -615,7 +664,7 @@ func TestActivityHandlerFlushCacheForcesRecheck(t *testing.T) {
 	require.Equal(t, http.StatusServiceUnavailable, resp.Code)
 	require.NotEmpty(t, resp.Header().Get("Retry-After"))
 
-	require.NoError(t, tracker.Activity().RefreshAddress(t.Context(), testFromAddress))
+	require.NoError(t, tracker.Activity().RefreshAddress(t.Context(), domain.FromOwner(testFromAddress)))
 	resp = performRequest(t, router, http.MethodGet, path)
 	require.Equal(t, http.StatusOK, resp.Code)
 	require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &body))

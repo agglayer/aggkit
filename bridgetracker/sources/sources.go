@@ -119,8 +119,8 @@ func (f *FinderClients) RPCClientFor(ctx context.Context, networkID uint32) (agg
 	return c, nil
 }
 
-// bridgeServiceClients resolves and caches one bridge service REST client per resolved base
-// URL. URLs are re-resolved on every call (the finder refreshes them from on-chain events);
+// bridgeServiceClients resolves and caches one bridge service REST client per network and
+// resolved base URL. URLs are re-resolved on every call (the finder refreshes them from on-chain events);
 // the cache only avoids rebuilding http.Clients for a stable URL
 type bridgeServiceClients struct {
 	finder NetworkURLResolver
@@ -130,14 +130,22 @@ type bridgeServiceClients struct {
 	timeout time.Duration
 
 	mu      sync.Mutex
-	clients map[string]*client.Client
+	clients map[bridgeServiceClientKey]*client.Client
+}
+
+// bridgeServiceClientKey identifies a cached client. The network is part of it because a client
+// carries the HTTP headers of its network (bridgeservicefinder.NetworkURLs.BridgeHeaders), which
+// must never be sent to another network's bridge service, even one resolved to the same URL
+type bridgeServiceClientKey struct {
+	networkID uint32
+	url       string
 }
 
 func newBridgeServiceClients(finder NetworkURLResolver, timeout time.Duration) *bridgeServiceClients {
 	return &bridgeServiceClients{
 		finder:  finder,
 		timeout: timeout,
-		clients: make(map[string]*client.Client),
+		clients: make(map[bridgeServiceClientKey]*client.Client),
 	}
 }
 
@@ -153,11 +161,12 @@ func (b *bridgeServiceClients) aggkitBridgeClientFor(networkID uint32) (*client.
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if c, ok := b.clients[urls.BridgeURL]; ok {
+	key := bridgeServiceClientKey{networkID: networkID, url: urls.BridgeURL}
+	if c, ok := b.clients[key]; ok {
 		return c, nil
 	}
-	c := client.New(client.Config{BaseURL: urls.BridgeURL, Timeout: b.timeout})
-	b.clients[urls.BridgeURL] = c
+	c := client.New(client.Config{BaseURL: urls.BridgeURL, Timeout: b.timeout, Headers: urls.BridgeHeaders})
+	b.clients[key] = c
 	return c, nil
 }
 

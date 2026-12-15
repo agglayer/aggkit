@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/agglayer/aggkit/agglayer"
+	aggkitgrpc "github.com/agglayer/aggkit/grpc"
 	"github.com/agglayer/aggkit/log"
 	exitcertificate "github.com/agglayer/aggkit/tools/exit_certificate"
 	"github.com/ethereum/go-ethereum/common"
@@ -25,6 +27,7 @@ func newCLIContext(t *testing.T, args []string) *cli.Context {
 	fs := flag.NewFlagSet("test", flag.ContinueOnError)
 	fs.String("config", "", "")
 	fs.String("exit-certificate-config", "", "")
+	fs.String("message-routes", "", "")
 	fs.String("address", "", "")
 	fs.Int("port", 0, "")
 	require.NoError(t, fs.Parse(args))
@@ -163,4 +166,112 @@ func TestDeriveFromExitCertificateSuccess(t *testing.T) {
 	require.Equal(t, rollupManager.Hex(), cfg.L1Sync.RollupManagerAddr)
 	require.Equal(t, uint32(2), cfg.NetworkID)
 	require.Equal(t, fmt.Sprintf("%d", ec.Options.L1StartBlock), fmt.Sprintf("%d", cfg.L1Sync.InitialBlock))
+}
+
+func TestLoadOrDeriveConfigMessageRoutesFlag(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	routesPath := filepath.Join(t.TempDir(), "routes.toml")
+	require.NoError(t, os.WriteFile(routesPath, []byte(circleRoutesTOML), 0o600))
+
+	// --message-routes sets the routes of a config that has none.
+	c := newCLIContext(t, []string{"--config", writeNativeClaimerConfig(t), "--message-routes", routesPath})
+	cfg, err := loadOrDeriveConfig(ctx, c, log.GetDefaultLogger())
+	require.NoError(t, err)
+	require.Equal(t, []MessageRoute{circleRoute()}, cfg.MessageRoutes)
+
+	// It replaces (does not merge with) the routes of the config file.
+	other := circleRoute()
+	other.OriginNetwork = 9
+	rawCfg, err := json.Marshal(map[string]any{
+		"signedCertificatePath": "/c.json", "localExitTreeDBPath": "/l.sqlite",
+		"l1InfoTreeDBPath": "/i.sqlite", "stepWaitResultPath": "/w.json",
+		"messageRoutes": []MessageRoute{other},
+	})
+	require.NoError(t, err)
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	require.NoError(t, os.WriteFile(cfgPath, rawCfg, 0o600))
+	c = newCLIContext(t, []string{"--config", cfgPath})
+	cfg, err = loadOrDeriveConfig(ctx, c, log.GetDefaultLogger())
+	require.NoError(t, err)
+	require.Equal(t, []MessageRoute{other}, cfg.MessageRoutes)
+	c = newCLIContext(t, []string{"--config", cfgPath, "--message-routes", routesPath})
+	cfg, err = loadOrDeriveConfig(ctx, c, log.GetDefaultLogger())
+	require.NoError(t, err)
+	require.Equal(t, []MessageRoute{circleRoute()}, cfg.MessageRoutes)
+
+	// An invalid file is refused.
+	badPath := filepath.Join(t.TempDir(), "routes.json")
+	require.NoError(t, os.WriteFile(badPath, []byte(`{"messageRoutes": [{"decoder": "x"}]}`), 0o600))
+	c = newCLIContext(t, []string{"--config", cfgPath, "--message-routes", badPath})
+	_, err = loadOrDeriveConfig(ctx, c, log.GetDefaultLogger())
+	require.ErrorContains(t, err, "--message-routes")
+	require.ErrorContains(t, err, "messageRoutes[0]")
+}
+
+func TestResolveRunSourceHeight(t *testing.T) {
+	t.Parallel()
+
+	newCfg := func() *Config {
+		return &Config{
+			RunSource:        "gs://bucket/runs",
+			RunDataDir:       "/cache",
+			L1InfoTreeDBPath: "/l1.sqlite",
+			NetworkID:        1,
+			AgglayerClient:   &agglayer.ClientConfig{GRPC: &aggkitgrpc.ClientConfig{URL: "agglayer.example:443"}},
+		}
+	}
+	stub := func(height uint64, ok bool, err error) (agglayerSettledHeightFunc, *int) {
+		calls := 0
+		return func(_ context.Context, clientCfg agglayer.ClientConfig, networkID uint32) (uint64, bool, error) {
+			calls++
+			require.Equal(t, "agglayer.example:443", clientCfg.GRPC.URL)
+			require.Equal(t, uint32(1), networkID)
+			return height, ok, err
+		}, &calls
+	}
+
+	t.Run("serves the run of the last settled certificate", func(t *testing.T) {
+		t.Parallel()
+		cfg := newCfg()
+		settled, calls := stub(1261, true, nil)
+		require.NoError(t, resolveRunSourceHeight(context.Background(), cfg, settled, log.GetDefaultLogger()))
+		require.Equal(t, 1, *calls)
+		require.Equal(t, uint64(1261), *cfg.RunSourceHeight)
+		ref, err := cfg.runRef()
+		require.NoError(t, err)
+		require.Equal(t, "gs://bucket/runs/1/0000001261", ref.Location.String())
+	})
+
+	t.Run("no settled certificate", func(t *testing.T) {
+		t.Parallel()
+		settled, _ := stub(0, false, nil)
+		err := resolveRunSourceHeight(context.Background(), newCfg(), settled, log.GetDefaultLogger())
+		require.ErrorContains(t, err, "the agglayer has no settled certificate for network 1")
+	})
+
+	t.Run("agglayer error", func(t *testing.T) {
+		t.Parallel()
+		settled, _ := stub(0, false, fmt.Errorf("unavailable"))
+		err := resolveRunSourceHeight(context.Background(), newCfg(), settled, log.GetDefaultLogger())
+		require.ErrorContains(t, err, "ask the agglayer (agglayerClient)")
+		require.ErrorContains(t, err, "unavailable")
+	})
+
+	t.Run("not asked with an explicit height, a run, or no agglayerClient", func(t *testing.T) {
+		t.Parallel()
+		height := uint64(3)
+		withHeight := newCfg()
+		withHeight.RunSourceHeight = &height
+		run := newCfg()
+		run.RunSource = "gs://bucket/runs/1/0000000005"
+		noClient := newCfg()
+		noClient.AgglayerClient = nil
+		for _, cfg := range []*Config{withHeight, run, noClient, {}} {
+			settled, calls := stub(9, true, nil)
+			require.NoError(t, resolveRunSourceHeight(context.Background(), cfg, settled, log.GetDefaultLogger()))
+			require.Zero(t, *calls)
+		}
+		require.Equal(t, uint64(3), *withHeight.RunSourceHeight)
+	})
 }

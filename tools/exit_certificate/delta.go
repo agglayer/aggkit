@@ -16,6 +16,7 @@ import (
 	bridgetypes "github.com/agglayer/aggkit/bridgesync/types"
 	"github.com/agglayer/aggkit/log"
 	"github.com/agglayer/aggkit/tools/exit_certificate/bridgesyncerlite"
+	"github.com/agglayer/aggkit/tools/exit_certificate/runarchive"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
 )
@@ -48,8 +49,13 @@ type DeltaExitsFile struct {
 // as delta-manifest.json.
 type DeltaManifest struct {
 	NetworkID uint32 `json:"networkId"`
-	// PreviousRun is the previous run's output dir as configured (options.previousRun).
+	// PreviousRun is the previous run's output dir (options.previousRun; the local copy when it was an
+	// archive URI).
 	PreviousRun string `json:"previousRun"`
+	// PreviousRunArchive is the archive URI options.previousRun pointed at, and
+	// PreviousRunArchiveManifestSHA256 the SHA-256 of its manifest (both empty for a local previous run).
+	PreviousRunArchive               string `json:"previousRunArchive,omitempty"`
+	PreviousRunArchiveManifestSHA256 string `json:"previousRunArchiveManifestSha256,omitempty"`
 	// PreviousCertificateHash is the agglayer hash of the previous certificate (from its
 	// step-wait-result.json) and PreviousCertificateHeight its height.
 	PreviousCertificateHash   common.Hash `json:"previousCertificateHash"`
@@ -67,6 +73,9 @@ type DeltaManifest struct {
 	// DeltaExitCount is the number of exits added; TotalExitCount the exits in exit-certificate-full.json.
 	DeltaExitCount int `json:"deltaExitCount"`
 	TotalExitCount int `json:"totalExitCount"`
+	// AgglayerBalanceCheckSkipped is true when Step F did not compare the delta exits against the agglayer
+	// balance (options.useAgglayerAdminToStepFCheck=false with --permissive). Absent when the check ran.
+	AgglayerBalanceCheckSkipped bool `json:"agglayerBalanceCheckSkipped,omitempty"`
 }
 
 // previousRun is the state of the settled run a delta is chained on.
@@ -121,8 +130,9 @@ func loadPreviousRun(dir string) (*previousRun, error) {
 	}, nil
 }
 
-// LoadDeltaExits reads and validates the delta exits file. Only asset (transfer) exits are accepted,
-// with a positive amount and a token_info; message exits are not supported.
+// LoadDeltaExits reads and validates the delta exits file. Transfer exits need a positive amount; Message exits
+// (bridgeMessage, e.g. from --step recoveries) carry their own metadata and may carry ETH (their amount,
+// charged to L1 ETH), and come from the L2.
 func LoadDeltaExits(path string, l2NetworkID uint32) ([]*agglayertypes.BridgeExit, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -147,10 +157,11 @@ func LoadDeltaExits(path string, l2NetworkID uint32) ([]*agglayertypes.BridgeExi
 		return nil, fmt.Errorf("parse delta exits file %s: %w", path, err)
 	}
 	for i, be := range file.BridgeExits {
-		if err := validateDeltaExit(be, l2NetworkID); err != nil {
+		// The raw metadata first: a malformed value reaches validateDeltaExit as empty bytes.
+		if err := validateDeltaRawMetadata(rawFile.BridgeExits[i].Metadata); err != nil {
 			return nil, fmt.Errorf("delta exit %d: %w", i, err)
 		}
-		if err := validateDeltaRawMetadata(rawFile.BridgeExits[i].Metadata); err != nil {
+		if err := validateDeltaExit(be, l2NetworkID); err != nil {
 			return nil, fmt.Errorf("delta exit %d: %w", i, err)
 		}
 	}
@@ -195,11 +206,17 @@ func validateDeltaExit(be *agglayertypes.BridgeExit, l2NetworkID uint32) error {
 	if err := be.Validate(); err != nil {
 		return err
 	}
-	if be.LeafType != bridgetypes.LeafTypeAsset {
-		return fmt.Errorf("leaf_type %s is not supported (only Transfer exits)", be.LeafType)
-	}
-	if be.Amount == nil || be.Amount.Sign() <= 0 {
-		return errors.New("amount must be positive")
+	switch be.LeafType {
+	case bridgetypes.LeafTypeAsset:
+		if be.Amount == nil || be.Amount.Sign() <= 0 {
+			return errors.New("amount must be positive")
+		}
+	case bridgetypes.LeafTypeMessage:
+		if err := validateDeltaMessageExit(be, l2NetworkID); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("leaf_type %d is not supported", be.LeafType.Uint8())
 	}
 	if be.DestinationNetwork == l2NetworkID {
 		return fmt.Errorf("dest_network %d is the exiting network itself", be.DestinationNetwork)
@@ -207,9 +224,36 @@ func validateDeltaExit(be *agglayertypes.BridgeExit, l2NetworkID uint32) error {
 	return nil
 }
 
+// validateDeltaMessageExit checks what only applies to a Message (bridgeMessage) exit. Its token_info is not a
+// token but the sender — the bridge sets it to its own network and msg.sender, so anything else is not a leaf
+// the L2 bridge could have emitted. It may carry ETH (bridgeMessage is payable): the agglayer charges its amount
+// to L1 ETH, and so do Step F (amountTokenKey) and the recoveries step. Its metadata is the message itself:
+// mandatory, never derived.
+func validateDeltaMessageExit(be *agglayertypes.BridgeExit, l2NetworkID uint32) error {
+	if be.Amount == nil || be.Amount.Sign() < 0 {
+		return fmt.Errorf("a Message exit needs a non-negative amount (the ETH it carries), got %v", be.Amount)
+	}
+	if len(be.Metadata) == 0 {
+		return errors.New("a Message exit needs a non-empty metadata (the message itself): it is never derived")
+	}
+	if be.TokenInfo.OriginNetwork != l2NetworkID {
+		return fmt.Errorf("a Message's token_info.origin_network must be the exiting network %d (the sender's "+
+			"network), got %d", l2NetworkID, be.TokenInfo.OriginNetwork)
+	}
+	if be.TokenInfo.OriginTokenAddress == (common.Address{}) {
+		return errors.New("a Message's token_info.origin_token_address is its sender: it cannot be the zero address")
+	}
+	return nil
+}
+
 // runDelta runs the delta pipeline (CHECK → F → G2 → H → I → SIGN) and writes the delta certificate,
 // the full certificate and the manifest to options.outputDir.
 func runDelta(ctx context.Context, cfg *Config) error {
+	// First of all, before the output dir is created or anything is read (previous run, Step CHECK): Step F
+	// is bound to refuse the run.
+	if err := checkDeltaStepFAllowed(cfg); err != nil {
+		return err
+	}
 	dir := cfg.Options.OutputDir
 	if err := os.MkdirAll(dir, dirPermissions); err != nil {
 		return fmt.Errorf("create output dir: %w", err)
@@ -241,7 +285,7 @@ func runDelta(ctx context.Context, cfg *Config) error {
 	}
 
 	certificate := &agglayertypes.Certificate{NetworkID: cfg.L2NetworkID, BridgeExits: exits}
-	certificate, err = runDeltaStepF(ctx, cfg, dir, certificate)
+	fResult, err := runDeltaStepF(ctx, cfg, dir, certificate)
 	if err != nil {
 		return err
 	}
@@ -288,7 +332,7 @@ func runDelta(ctx context.Context, cfg *Config) error {
 		submittable = signed
 	}
 
-	full, manifest := buildFullCertificate(cfg, prev, submittable, gResult)
+	full, manifest := buildFullCertificate(cfg, prev, submittable, gResult, fResult)
 	if err := saveJSON(dir, fileFullCertificate, full); err != nil {
 		return err
 	}
@@ -308,34 +352,32 @@ func runDelta(ctx context.Context, cfg *Config) error {
 	return nil
 }
 
-// runDeltaSteps runs the delta pipeline for --step all, or the post-generation steps (sign, submit,
-// wait) that work off the delta certificate in the output dir. The L2 scan steps do not exist in delta
-// mode.
+// runDeltaSteps runs the delta pipeline for --step all, or the post-generation steps (sign, submit, wait,
+// upload; lists and ranges such as `submit-` too, see deltaStepList) that work off the delta certificate in
+// the output dir. The L2 scan steps do not exist in delta mode.
 func runDeltaSteps(ctx context.Context, cfg *Config, step string) error {
-	if step == "" || step == "all" {
-		return runDelta(ctx, cfg)
-	}
-	if step == stepRecoveries { // standalone: it only prepares the delta exits file and the balance state
-		return runRecoveries(cfg)
-	}
-	steps, err := parseStepList(step)
-	if err != nil {
+	wholeDelta := isWholePipeline(step)
+	// Before fetching the previous run: the pipeline would only fail later, at Step F.
+	if err := checkDeltaRunAllowed(cfg, step); err != nil {
 		return err
 	}
-	for _, s := range steps {
-		switch s {
-		case lastAutoStep, stepSubmit, stepWait: // lastAutoStep is "sign"
-		default:
-			return fmt.Errorf("step %q is not available with options.deltaMode (only all, recoveries, sign, submit, wait)",
-				s)
-		}
-	}
-	for _, s := range steps {
-		if err := runSingleStep(ctx, s, cfg); err != nil {
+	if wholeDelta || step == stepRecoveries {
+		// Both read options.previousRun: fetch it first when it is an archive URI.
+		if err := resolvePreviousRun(ctx, cfg, runarchive.Open, newAgglayerClient); err != nil {
 			return err
 		}
 	}
-	return nil
+	if wholeDelta {
+		return runDelta(ctx, cfg)
+	}
+	if step == stepRecoveries { // standalone: it only prepares the delta exits file and the balance state
+		return runRecoveries(ctx, cfg)
+	}
+	steps, err := deltaStepList(step)
+	if err != nil {
+		return err
+	}
+	return runStepList(ctx, cfg, step, steps)
 }
 
 func sameDir(a, b string) bool {
@@ -349,9 +391,10 @@ func sameDir(a, b string) bool {
 
 // buildFullCertificate assembles the full certificate (every exit: previous runs + delta, with the
 // final new_local_exit_root) and the manifest. The delta certificate's exits already carry their
-// metadata hash, the same form the previous exits have.
+// metadata hash, the same form the previous exits have. fResult is the delta Step F result: the manifest
+// records whether its agglayer balance check was skipped.
 func buildFullCertificate(
-	cfg *Config, prev *previousRun, delta *agglayertypes.Certificate, gResult *StepGResult,
+	cfg *Config, prev *previousRun, delta *agglayertypes.Certificate, gResult *StepGResult, fResult *StepFResult,
 ) (*agglayertypes.Certificate, *DeltaManifest) {
 	all := make([]*agglayertypes.BridgeExit, 0, len(prev.Certificate.BridgeExits)+len(delta.BridgeExits))
 	all = append(all, prev.Certificate.BridgeExits...)
@@ -366,32 +409,87 @@ func buildFullCertificate(
 		L1InfoTreeLeafCount: delta.L1InfoTreeLeafCount,
 	}
 	manifest := &DeltaManifest{
-		NetworkID:                 delta.NetworkID,
-		PreviousRun:               cfg.Options.PreviousRun,
-		PreviousCertificateHash:   prev.WaitResult.CertificateHash,
-		PreviousCertificateHeight: prev.Certificate.Height,
-		DeltaCertificateID:        delta.CertificateID(),
-		DeltaCertificateHeight:    delta.Height,
-		RootBefore:                prev.Certificate.NewLocalExitRoot,
-		RootAfter:                 delta.NewLocalExitRoot,
-		FirstDepositCount:         gResult.FirstDepositCount,
-		LastDepositCount:          gResult.FirstDepositCount + uint32(len(delta.BridgeExits)) - 1,
-		DeltaExitCount:            len(delta.BridgeExits),
-		TotalExitCount:            len(all),
+		NetworkID:                        delta.NetworkID,
+		PreviousRun:                      cfg.Options.PreviousRun,
+		PreviousRunArchive:               cfg.Options.PreviousRunArchive,
+		PreviousRunArchiveManifestSHA256: cfg.Options.PreviousRunArchiveManifestSHA256,
+		PreviousCertificateHash:          prev.WaitResult.CertificateHash,
+		PreviousCertificateHeight:        prev.Certificate.Height,
+		DeltaCertificateID:               delta.CertificateID(),
+		DeltaCertificateHeight:           delta.Height,
+		RootBefore:                       prev.Certificate.NewLocalExitRoot,
+		RootAfter:                        delta.NewLocalExitRoot,
+		FirstDepositCount:                gResult.FirstDepositCount,
+		LastDepositCount:                 gResult.FirstDepositCount + uint32(len(delta.BridgeExits)) - 1,
+		DeltaExitCount:                   len(delta.BridgeExits),
+		TotalExitCount:                   len(all),
+		AgglayerBalanceCheckSkipped:      fResult != nil && fResult.AgglayerBalanceCheckSkipped,
 	}
 	return full, manifest
 }
 
 // --- Step F (delta) ---
 
+// errDeltaStepFCheckRequired is returned in delta mode when options.useAgglayerAdminToStepFCheck=false and
+// --permissive was not given: the agglayer balance check is only skipped on an explicit request.
+var errDeltaStepFCheckRequired = errors.New("step F (delta) requires the agglayer admin balance check: set " +
+	"options.useAgglayerAdminToStepFCheck=true and agglayerAdminURL, or pass --" + FlagPermissive + " to skip it")
+
+// deltaStepFCheckSkipped tells whether the delta Step F skips the agglayer balance check: the check is
+// disabled in the config AND --permissive was given. --permissive alone never disables an enabled check.
+func deltaStepFCheckSkipped(cfg *Config) bool {
+	return !cfg.Options.UseAgglayerAdminToStepFCheck && cfg.Options.Permissive
+}
+
+// checkDeltaStepFAllowed returns errDeltaStepFCheckRequired when the delta Step F would refuse to run: the
+// agglayer balance check is disabled without --permissive.
+func checkDeltaStepFAllowed(cfg *Config) error {
+	if !cfg.Options.UseAgglayerAdminToStepFCheck && !cfg.Options.Permissive {
+		return errDeltaStepFCheckRequired
+	}
+	return nil
+}
+
+// isWholePipeline tells whether the --step value runs the whole pipeline (the default).
+func isWholePipeline(step string) bool {
+	return step == "" || step == "all"
+}
+
+// checkDeltaRunAllowed is checkDeltaStepFAllowed for the --step value of a delta run: only the whole
+// pipeline runs Step F (sign, submit, wait, upload and recoveries do not). Run calls it before creating the
+// output dir, so a refused run leaves nothing behind.
+func checkDeltaRunAllowed(cfg *Config, step string) error {
+	if !isWholePipeline(step) {
+		return nil
+	}
+	return checkDeltaStepFAllowed(cfg)
+}
+
+// removeStaleStepFAgglayerFiles deletes the Step F files that hold agglayer data (token balances and the
+// LBT dump). A skipped check writes neither, so the ones left in the output dir by an earlier attempt (one
+// that ran the check and failed later) would be archived next to outputs that declare the skip.
+func removeStaleStepFAgglayerFiles(dir string) error {
+	for _, name := range []string{fileStepFTokenBalances, fileStepFAgglayerLBT} {
+		if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove stale %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
 // runDeltaStepF runs the delta Step F and persists its outputs. The delta exits are never trimmed, so the
-// certificate it returns is the one it received.
+// certificate is left as it was received.
 func runDeltaStepF(
 	ctx context.Context, cfg *Config, dir string, certificate *agglayertypes.Certificate,
-) (*agglayertypes.Certificate, error) {
+) (*StepFResult, error) {
 	result, err := RunStepFDelta(ctx, cfg, certificate)
 	if err != nil {
 		return nil, fmt.Errorf("step F: %w", err)
+	}
+	if result.AgglayerBalanceCheckSkipped {
+		if err := removeStaleStepFAgglayerFiles(dir); err != nil {
+			return nil, fmt.Errorf("step F: %w", err)
+		}
 	}
 	if result.TokenBalances != nil {
 		if err := saveJSON(dir, fileStepFTokenBalances, result.TokenBalances); err != nil {
@@ -401,15 +499,20 @@ func runDeltaStepF(
 	if err := saveJSON(dir, fileStepFChecks, result.Checks); err != nil {
 		return nil, err
 	}
-	return certificate, nil
+	return result, nil
 }
 
 // RunStepFDelta verifies that, per token, the sum of the delta exits does not exceed the balance the
 // agglayer still holds for it (admin_getTokenBalance, which already reflects the previous
 // certificates). Unlike the full pipeline there is no LBT equality to check: the delta only recovers
-// part of what is left. The check cannot be skipped (options.useAgglayerAdminToStepFCheck must be true)
-// and an excess always fails: options.ignoreBalanceMismatch / options.capMode do not apply, because
-// capping would desynchronise the delta from the recoveries ledger.
+// part of what is left. An excess always fails: options.ignoreBalanceMismatch / options.capMode do not
+// apply, because capping would desynchronise the delta from the recoveries ledger.
+//
+// The check is the only point where a delta is compared against the agglayer state, so it is skipped only
+// when options.useAgglayerAdminToStepFCheck=false AND --permissive was given (options.Permissive): then the
+// agglayer is not queried (agglayerAdminURL is not needed) and the result only carries the per-token sums of
+// the exits, flagged AgglayerBalanceCheckSkipped. With the check disabled and no --permissive it fails
+// (errDeltaStepFCheckRequired); --permissive with the check enabled changes nothing.
 func RunStepFDelta(
 	ctx context.Context, cfg *Config, certificate *agglayertypes.Certificate,
 ) (*StepFResult, error) {
@@ -417,9 +520,11 @@ func RunStepFDelta(
 	log.Info(" STEP F (delta) — Agglayer remaining balance check")
 	log.Info("═══════════════════════════════════════════")
 
-	if !cfg.Options.UseAgglayerAdminToStepFCheck {
-		return nil, errors.New("step F (delta) requires options.useAgglayerAdminToStepFCheck=true: it is the only check " +
-			"that the delta exits fit in what the agglayer still holds, so delta mode does not allow skipping it")
+	if err := checkDeltaStepFAllowed(cfg); err != nil {
+		return nil, err
+	}
+	if deltaStepFCheckSkipped(cfg) {
+		return skipDeltaStepF(certificate), nil
 	}
 	if cfg.Options.AgglayerAdminURL == "" {
 		return nil, fmt.Errorf("step F requires agglayerAdminURL to be set in options")
@@ -468,6 +573,42 @@ func RunStepFDelta(
 	// the certificate carries (and the case could never be re-applied).
 	return result, errors.New("delta exits exceed the agglayer remaining balance; capping is not supported in " +
 		"delta mode (fix the exits or the state they come from)")
+}
+
+// skipDeltaStepF is the delta Step F with --permissive and the agglayer check disabled: no agglayer query.
+// It still reports the per-token sum of the delta exits, each check flagged AgglayerBalanceCheckSkipped
+// (AgglayerAmount empty and Match false: nothing was compared).
+func skipDeltaStepF(certificate *agglayertypes.Certificate) *StepFResult {
+	// Info level on purpose: a warning carries a stack trace, which would bury the message.
+	log.Info("╔══════════════════════════════════════════════════════════════╗")
+	log.Info("║  ⚠️  WARNING: AGGLAYER BALANCE CHECK SKIPPED (--permissive)   ║")
+	log.Info("╚══════════════════════════════════════════════════════════════╝")
+	log.Info("⚠️  options.useAgglayerAdminToStepFCheck=false with --" + FlagPermissive + ": the new exits are NOT " +
+		"checked against the agglayer balance (no admin_getTokenBalance query)")
+	log.Info("⚠️  A certificate whose exits exceed what the agglayer holds is expected to be rejected only when " +
+		"the agglayer validates it, after submission")
+
+	groups := groupBridgeExitsByToken(certificate)
+	checks := make([]TokenBalanceCheck, 0, len(groups))
+	for k, exits := range groups {
+		sum := new(big.Int)
+		for _, e := range exits {
+			sum.Add(sum, e.Amount)
+		}
+		checks = append(checks, TokenBalanceCheck{
+			OriginNetwork:               k.OriginNetwork,
+			OriginTokenAddress:          k.OriginTokenAddress.Hex(),
+			CertificateAmount:           sum.String(),
+			AgglayerBalanceCheckSkipped: true,
+		})
+	}
+	sortTokenBalanceChecks(checks)
+	for _, c := range checks {
+		log.Infof("⚠️  NOT CHECKED (network=%d addr=%s): delta=%s", c.OriginNetwork, c.OriginTokenAddress,
+			c.CertificateAmount)
+	}
+	log.Info("STEP F (delta) complete: agglayer balance check SKIPPED")
+	return &StepFResult{Checks: checks, AgglayerBalanceCheckSkipped: true}
 }
 
 // compareDeltaBalances builds the per-token check for the delta: Match when the exits' sum is within
@@ -592,12 +733,24 @@ func RunStepG2Delta(
 	if err != nil {
 		return nil, err
 	}
-	if err := rejectDuplicateLeaves(existing, leaves); err != nil {
+	if err := rejectDuplicateLeaves(leaves); err != nil {
 		return nil, err
 	}
+	if err := verifyRecoveryDepositCounts(cfg, prev, firstDepositCount, leaves); err != nil {
+		return nil, err
+	}
+	warnLeavesAlreadyInTree(existing, leaves)
 	newLER, err := syncer.AppendBridges(ctx, leaves)
 	if err != nil {
 		return nil, fmt.Errorf("append delta leaves to the exit tree: %w", err)
+	}
+	// The leaves were checked at the deposit counts liteLeavesFromExits gave them: the tree must have assigned
+	// exactly those (the recoveries ledger and the claimer rely on them).
+	if next, err := syncer.NextDepositCount(ctx); err != nil {
+		return nil, err
+	} else if want := uint64(firstDepositCount) + uint64(len(leaves)); uint64(next) != want {
+		return nil, fmt.Errorf("the exit tree assigned deposit counts up to %d after appending the delta, expected %d",
+			int64(next)-1, want-1)
 	}
 
 	for i, be := range certificate.BridgeExits {
@@ -618,34 +771,55 @@ func RunStepG2Delta(
 	return result, nil
 }
 
-// rejectDuplicateLeaves fails when a new leaf has the same hash (token, destination, amount and metadata)
-// as a leaf already in the tree — an exit of a previous run or any older L2 bridge — or as another new
-// leaf. Both would be distinct tree leaves with the same hash, and the claimer indexes leaves by hash: the
-// later one overwrites the earlier deposit count, so the earlier exit could no longer be claimed.
-func rejectDuplicateLeaves(existing, leaves []bridgesyncerlite.BridgeLeaf) error {
-	seen := make(map[common.Hash]string, len(existing)+len(leaves))
-	for i := range existing {
-		seen[existing[i].Hash()] = fmt.Sprintf("the leaf already in the exit tree at deposit count %d "+
-			"(an exit of a previous run or an older L2 bridge, already settled: it cannot be merged)",
-			existing[i].DepositCount)
-	}
+// rejectDuplicateLeaves fails when two new leaves have the same hash (token or sender, destination, amount and
+// metadata): two identical exits in one delta have no reason to exist — identical Transfers are merged into
+// one — and the recoveries ledger could not tell which case each belongs to.
+//
+// A new leaf identical to one already in the tree (an exit of a previous run or an older L2 bridge) is
+// allowed: they are distinct leaves, each with its own deposit count and global index, and the claimer matches
+// certificate exits to leaves by position (see warnLeavesAlreadyInTree).
+func rejectDuplicateLeaves(leaves []bridgesyncerlite.BridgeLeaf) error {
+	seen := make(map[common.Hash]int, len(leaves))
 	for i := range leaves {
 		h := leaves[i].Hash()
 		if other, dup := seen[h]; dup {
-			return fmt.Errorf("delta exit %d (origin %d/%s, dest %s, amount %s) is identical to %s: identical leaves "+
-				"share a hash and the claimer could not tell them apart — merge delta exits that are identical "+
-				"into one (sum the amounts), or change the amount so the leaf differs from a settled one (e.g. "+
-				"split it in two different amounts)",
+			return fmt.Errorf("delta exit %d (origin %d/%s, dest %s, amount %s) is identical to delta exit %d in this "+
+				"run: identical leaves share a hash — merge delta exits that are identical into one (sum the "+
+				"amounts), or make them differ",
 				i, leaves[i].OriginNetwork, leaves[i].OriginAddress.Hex(), leaves[i].DestinationAddress.Hex(),
 				leaves[i].Amount, other)
 		}
-		seen[h] = fmt.Sprintf("delta exit %d in this run", i)
+		seen[h] = i
 	}
 	return nil
 }
 
+// warnLeavesAlreadyInTree logs the new leaves whose hash equals a leaf already in the exit tree (an exit of a
+// previous run or an older L2 bridge). It is allowed — the new leaf gets its own deposit count — but worth a
+// look: it needs a claimer that matches exits to leaves by position, since one that indexes leaves by hash
+// would serve only one of the two.
+func warnLeavesAlreadyInTree(existing, leaves []bridgesyncerlite.BridgeLeaf) {
+	if len(existing) == 0 {
+		return
+	}
+	inTree := make(map[common.Hash]uint32, len(existing))
+	for i := range existing {
+		inTree[existing[i].Hash()] = existing[i].DepositCount
+	}
+	for i := range leaves {
+		if dc, dup := inTree[leaves[i].Hash()]; dup {
+			log.Warnf("delta exit %d (origin %d/%s, dest %s, amount %s) is identical to the leaf already in the "+
+				"exit tree at deposit count %d: it is appended as a new leaf with deposit count %d (both are "+
+				"claimable separately by a claimer that matches exits to leaves by position)",
+				i, leaves[i].OriginNetwork, leaves[i].OriginAddress.Hex(), leaves[i].DestinationAddress.Hex(),
+				leaves[i].Amount, dc, leaves[i].DepositCount)
+		}
+	}
+}
+
 // deltaRawMetadata returns each exit's raw leaf metadata, aligned by index: the metadata the delta file
-// carries, or — for the exits without it — the one the L2 bridge would embed (generateMetadata).
+// carries, or — for the Transfer exits without it — the one the L2 bridge would embed (generateMetadata). A
+// Message's metadata is the message itself: it is used as given and never derived (LoadDeltaExits requires it).
 func deltaRawMetadata(
 	ctx context.Context, cfg *Config, exits []*agglayertypes.BridgeExit,
 ) ([][]byte, error) {
@@ -653,7 +827,7 @@ func deltaRawMetadata(
 	var missing []int
 	missingExits := make([]*agglayertypes.BridgeExit, 0, len(exits))
 	for i, be := range exits {
-		if len(be.Metadata) > 0 {
+		if len(be.Metadata) > 0 || be.LeafType == bridgetypes.LeafTypeMessage {
 			raw[i] = be.Metadata
 			continue
 		}
@@ -781,4 +955,23 @@ func checkDeltaUnsettledExitsWith(
 	}
 	result.UnsettledExitsStatus = okStatus
 	log.Infof("✅ agglayer settled LER %s is the previous certificate's new_local_exit_root", settledLER.Hex())
+}
+
+// deltaStepList expands a delta --step value other than all/recoveries (lists and ranges, e.g. `submit-` =
+// submit, wait, upload, or `sign-upload`) and checks that every step works off the delta certificate in the
+// output dir: sign and the post-submission steps. The L2 scan steps do not exist in delta mode.
+func deltaStepList(step string) ([]string, error) {
+	steps, err := parseStepList(step)
+	if err != nil {
+		return nil, err
+	}
+	for _, s := range steps {
+		switch s {
+		case lastAutoStep, stepSubmit, stepWait, stepUpload: // lastAutoStep is "sign"
+		default:
+			return nil, fmt.Errorf("step %q is not available with options.deltaMode "+
+				"(only all, recoveries, sign, submit, wait, upload, or a range of the last four)", s)
+		}
+	}
+	return steps, nil
 }

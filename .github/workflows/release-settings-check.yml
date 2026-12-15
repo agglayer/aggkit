@@ -1,0 +1,55 @@
+name: Release settings check
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      components:
+        description: Comma separated components to check (legacy, aggkit, ger_validator_signer, dev_ui, sdk)
+        required: false
+        default: legacy,aggkit,ger_validator_signer,dev_ui
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  check:
+    name: Check the release settings
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the settings
+        env:
+          # The settings need a token that can read environments and rulesets of the repository
+          # and the members of the organization teams; the workflow token cannot.
+          GH_TOKEN: ${{ secrets.RELEASE_SETTINGS_READ_TOKEN || github.token }}
+          REPO: ${{ github.repository }}
+          COMPONENTS: ${{ inputs.components || 'legacy,aggkit,ger_validator_signer,dev_ui' }}
+        run: |
+          status=0
+          scripts/release/check_release_settings.sh --repo "$REPO" --components "$COMPONENTS" > "$RUNNER_TEMP/settings.txt" || status=$?
+          cat "$RUNNER_TEMP/settings.txt"
+          exit "$status"
+
+      - name: Summarize
+        if: always()
+        env:
+          RESULT_FILE: ${{ runner.temp }}/settings.txt
+        run: |
+          {
+            echo '### Release settings'
+            echo '```'
+            cat "$RESULT_FILE" 2>/dev/null || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

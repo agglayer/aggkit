@@ -2,6 +2,7 @@
 The API is going to be an API REST: 
 GET /tracker/v1/network/{network_id}/tx/{tx_hash}
 GET /tracker/v1/activity/from/{from_address}
+GET /tracker/v1/activity/txn_sender/{txn_sender}
 GET /tracker/v1/bridge-address
 GET /tracker/v1/bridge-address/{network_id}
 GET /tracker/v1/health
@@ -14,6 +15,8 @@ Request (BridgeRequest):
 | ------|----------|------|-----------|------|
 | network_id | path | uint32 | yes | network where the bridge transaction was sent (0 -> Mainnet) |
 | tx_hash | path | Hash | yes | hash of the transaction that created the bridge (bridgeAsset or bridgeMessage) |
+| log_index | query | uint32 | no | index of the `BridgeEvent` log to track (the bridge's `bridge_status.log_index`, i.e. bridge-service `block_pos`). Only needed when the tx emitted several `BridgeEvent`s (see [Transactions with several bridges](#transactions-with-several-bridges)) |
+| flush_cache | query | bool | no | developer mode only (`[Tracker] DeveloperMode = true`): `true` discards whatever the tracker already has for this tx (and `log_index`) first. A debugging aid: with developer mode off (the default) it is ignored and the request is served normally |
 
 ## Behavior
 
@@ -21,7 +24,16 @@ Calling this endpoint **adds the bridge to the list of supervised bridges** (if 
 
 - `200 OK` — the body is a [TrackingData](#trackingdata). `tracking_status` is `registered` and `bridge_status`/`step_index`/`all_steps` are `null` until the tracker resolves the bridge; from then on `tracking_status` mirrors the bridge's lifecycle (`running`/`error`/`finished`) and those fields carry the full picture (see [BridgeStatus](#bridgestatus)). If the tracker instead gives up trying to resolve the bridge at all — the transaction **does not exist on the network or is not a bridge transaction** (no `BridgeEvent`) — `tracking_status` becomes `error`, `bridge_status`/`step_index`/`all_steps` stay `null` forever, and `error` carries why (see [ErrorStep](#errorstep)). That determination is asynchronous, so a tx may answer with `tracking_status: registered` on the first few polls and `error` only once the tracking engine gives up. When polling, the client keeps calling the endpoint until `tracking_status` moves off `registered`. Over the [WebSocket](#websocket) no polling is needed: every `status` message carries the same `TrackingData`, and the client just watches it evolve.
   - **First-registration head start**: the very first time a tx is registered, the tracker wakes its resolution engine immediately instead of waiting for the next poll round, and this request waits up to `RegisterResolveTimeout` (default `3s`, configurable, `0` disables the wait) for that attempt to land. So the very first response has a real chance of already carrying real progress instead of the bare `registered` state — though it may still come back `registered` if resolution takes longer than the timeout. A lookup of an already-registered tx never waits, regardless of this setting.
-- `400 Bad Request` — invalid path parameters (`network_id` not a uint32, `tx_hash` not a valid hash): the body is an [ErrorData](#errordata). Nothing is registered.
+- `400 Bad Request` — invalid parameters (`network_id` not a uint32, `tx_hash` not a valid hash, `log_index` present but not a uint32): the body is an [ErrorData](#errordata). Nothing is registered.
+
+### Transactions with several bridges
+
+One transaction can create several bridges, e.g. a router or multicall performing two bridge calls: its receipt carries one canonical `BridgeEvent` log per bridge, each with its own `deposit_count`. The tracker tracks **one bridge at a time**, identified by the log index of its `BridgeEvent`:
+
+- With `log_index`, the request tracks exactly that bridge. If the tx has no canonical `BridgeEvent` at that index, the tracker gives up on it (`tracking_status: error`, `error.error_type` permanent) and `error.description` lists the log indexes that do hold one.
+- Without `log_index`, a tx with a single `BridgeEvent` is tracked exactly as before. A tx with several fails the same way, permanently, with a description listing the candidate log indexes, instead of reporting the first bridge's status for all of them. Repeat the request with one of them as `log_index`.
+
+Each `log_index` (and the request without it) is a separate entry in the supervised list, with its own snapshot. The [Activity](#activity) endpoint's `includeTracking` always tracks each bridge by its own log index, so two bridges of the same tx get two independent `tracking` objects.
 
 ## Response types
 
@@ -49,14 +61,55 @@ Body of every REST response (always `200 OK`) and of every WebSocket `status` me
 
 | field | type | desc |
 | ------|------|------|
-| tracking_status | string | bare string, one of `"registered"` (added to the supervised list, `bridge_status`/`step_index`/`all_steps`/`error` still `null`), `"running"` (resolved, alive), `"error"` (either a step reached an error on an otherwise-resolved bridge, or the tracker gave up resolving the bridge at all — see `error`), `"finished"` (resolved, reached `Claimed`) |
-| claim_status | string | bare string, one of `"pending"`, `"readyToClaim"`, `"claimed"`, `"error"` — a simplified claim-readiness summary, computed the same moment as the rest of the response: `"error"` whenever `tracking_status` is `"error"` (this takes priority over everything else); otherwise `"readyToClaim"` if the current step (per `step_index`) is `WaitingClaim`, `"claimed"` if it is `Claimed` and that step is `done`; `"pending"` for every other step, including while `tracking_status` is still `"registered"`. For most clients this is all that's needed to know whether the bridge can be claimed — `tracking_status`/`all_steps` remain for anything that needs the full detail |
+| tracking_status | string | bare string, one of `"registered"` (added to the supervised list, `bridge_status`/`step_index`/`all_steps`/`error` still `null`), `"running"` (resolved, alive), `"error"` (either a step reached an error on an otherwise-resolved bridge, or the tracker gave up resolving the bridge at all — see `error`), `"finished"` (resolved, reached `Claimed` and the claim's block is final: `claim_status` is `"claimed_finalized"`). A bridge claimed with a claim that is not final yet is still `"running"`: a reorg can move it back |
+| claim_status | string | bare string, one of `"pending"`, `"readyToClaim"`, `"claimed"`, `"claimed_finalized"`, `"error"` — a simplified claim-readiness summary, computed the same moment as the rest of the response: `"error"` whenever `tracking_status` is `"error"` (this takes priority over everything else); otherwise `"readyToClaim"` if the current step (per `step_index`) is `WaitingClaim`, `"claimed"` if it is `Claimed` (whether that step is `done` or still `inProgress`: `Claimed` only becomes the current step once the destination bridge contract's `isClaimed()` reports the claim, and it stays `inProgress` until the destination's bridge service lists the claim record, so the tracker reports `"claimed"` at the same moment as the activity endpoint); `"pending"` for every other step, including while `tracking_status` is still `"registered"`. `"claimed_finalized"` is `"claimed"` once the claim's block can no longer be reorged out: it is **the only final state**, whereas `"claimed"` can still go back to `"readyToClaim"` or `"pending"` (see [claim_status states](#claim_status-states)). For most clients this is all that's needed to know whether the bridge can be claimed — `tracking_status`/`all_steps` remain for anything that needs the full detail |
 | network_id | uint32 | network of the request |
 | tx_hash | Hash | transaction hash of the request |
+| log_index | uint32 | the `log_index` of the request (in activity results, the bridge's own log index); omitted for a request without `log_index` |
 | bridge_status | *BridgeStatus | `null` while tracking_status is `registered`, and forever `null` if the tracker gives up resolving the bridge (`error` is set instead); see [BridgeStatus](#bridgestatus) |
-| step_index | *int | `null` under the same conditions as `bridge_status`; from then on, the index into `all_steps` of the step that explains `tracking_status`: the step in progress when `running` (or, if none is in progress, the first step still `pending`), the step in error when `error`, or the last step (`Claimed`) when `finished` |
+| step_index | *int | `null` under the same conditions as `bridge_status`; from then on, the index into `all_steps` of the step that explains `tracking_status`: the step in progress when `running` (or, if none is in progress, the first step still `pending`), the step in error when `error`, or the last step (`Claimed`) once every step is done (`finished`, or `running` while the claim is not final yet) |
 | all_steps | BridgeStepPath [] | `null` under the same conditions as `bridge_status`; from then on, all expected steps of the bridge's route — GER/LER, certificate and claim data are reported per step in each entry's `result` (see [StepResult](#stepresult)) |
 | error | *ErrorStep | `null` unless the tracker gave up trying to resolve the bridge at all (e.g. the tx does not exist on the network or is not a bridge transaction); see [ErrorStep](#errorstep). Unrelated to per-step errors, which live in `all_steps[i].error` instead |
+
+### claim_status states
+
+`claim_status` is the same on the tracker (`TrackingData.claim_status`) and on each Activity item (`ActivityItem.claim_status`). Everything but `claimed_finalized` is tentative: a reorg of the chain where the data lives can still move the bridge back.
+
+```mermaid
+stateDiagram-v2
+    [*] --> pending: bridge sent on origin network
+
+    pending --> readyToClaim: GER and L1 info tree leaf available
+    readyToClaim --> claimed: claim tx included on destination
+    pending --> claimed: claim tx seen on destination before the GER or leaf is indexed
+    claimed --> claimed_finalized: claim block finalized
+    claimed_finalized --> [*]
+
+    readyToClaim --> pending: reorg removes GER or leaf
+    claimed --> readyToClaim: reorg removes claim tx
+    claimed --> pending: reorg removes GER or leaf and claim tx
+
+    pending --> error: isClaimed call fails
+    readyToClaim --> error: isClaimed call fails
+    claimed --> error: isClaimed call fails
+    error --> pending: check works again
+    error --> readyToClaim: check works again
+    error --> claimed: check works again
+
+    note right of claimed_finalized: Final state, not subject to reorgs
+```
+
+- `claimed_finalized` never changes again. A client can stop polling a bridge once it reads it.
+- `claimed` is **not** final. A client that stops at `claimed` can be wrong after a reorg: the bridge can go back to `readyToClaim` (the claim tx was removed) or to `pending` (the GER or the L1 info tree leaf was removed as well).
+- `error` is not final either: it clears as soon as the failing check works again.
+- `claimed` comes from the destination bridge contract's `isClaimed()` on both endpoints, which share the result (see [Shared claim state](../bridgetracker.md#shared-claim-state-tracker-and-activity)): the activity endpoint asks it on every background refresh, the tracker reuses an answer up to `ClaimStateTTL` old, and each side re-evaluates the bridge right away when the other sees the claim appear or disappear. On the tracker a bridge can go from `pending` straight to `claimed` (the steps it could not verify yet are `skipped`), and it is `claimed` while its `Claimed` step is still `inProgress` because the destination's bridge service has not indexed the claim record.
+- Clients that decode `claim_status` into a closed set of values must accept `claimed_finalized` (added in `api_revision` 7).
+
+On the tracker, until the claim is final every tick re-checks what a reorg can undo (the origin bridge block, the claim, and at `readyToClaim` the GER injection and the L1 info leaf) and moves the bridge back when one is gone; a WebSocket subscriber receives those backward moves like any other change. A transient failure of those checks (an RPC error, or a bridge service answering `503` while it resolves a reorg) never moves the bridge back. Which calls are made and when: see [Reorgs](../bridgetracker.md#reorgs-re-evaluation-and-backward-transitions).
+
+> **Availability.** `claimed_finalized`, `finalized`, `block_finalized` and `revision` are part of the contract since `api_revision` 7, and all of them are populated. `api_revision` 8 adds the `ETag` / `If-None-Match` support of the activity endpoint (see [Conditional requests](#conditional-requests-etag-and-304)); nothing else changes. `api_revision` 9 adds the `GET /activity/txn_sender/{txn_sender}` endpoint and the optional top-level `txn_sender` field of [ActivityResponse](#activityresponse) (see [Activity](#activity)); `GET /activity/from/{from_address}` is unchanged.
+> - Activity endpoint: an item becomes `claimed_finalized` / `finalized` once the bridge's block (origin network) and the claim's block (destination network) are both final, and `revision` is kept up to date (agglayer/aggkit#1968, #1969).
+> - Tracker endpoints ([TrackingData](#trackingdata)): `claim_status` becomes `claimed_finalized` once the claim's block is final, and `bridge_status.block_finalized` follows the origin bridge block (agglayer/aggkit#1970).
 
 Example (unresolved, just registered):
 
@@ -87,6 +140,7 @@ response carries every step of the bridge's route):
     "block_number": 1000,
     "log_index": 2,
     "block_timestamp": 1700000000,
+    "block_finalized": false,
     "event": {
       "leaf_type": "Asset",
       "origin_network": 1,
@@ -135,6 +189,7 @@ block-level context (block number/index/timestamp) around that event.
 | block_number | uint64 | block, on the origin network, where the `BridgeEvent` (`bridgeAsset`/`bridgeMessage`) was emitted |
 | log_index | uint32 | position of the `BridgeEvent` log within `block_number` |
 | block_timestamp | uint64 | timestamp of the block, on the origin network, where the `BridgeEvent` was emitted |
+| block_finalized | bool | `true` once `block_number` is final on the origin network, i.e. it can no longer be removed by a reorg; `false` while it is not final yet (or not known). **Always present** (never omitted), so a client keeps polling until it turns `true`. Set once the tracker proves the bridge tx final in `block_number` (receipt in that block, at or below the configured finalized block), or once the claim is final, which implies it; it never goes back to `false`. While it is `false`, the tracker re-checks on every tick that the origin block is still canonical |
 | event | BridgeEventData | facts unpacked directly from the on-chain `BridgeEvent` log, see [BridgeEventData](#bridgeeventdata) |
 
 ### BridgeEventData
@@ -157,6 +212,7 @@ Example (`TrackingData.bridge_status` once resolved):
   "block_number": 1000,
   "log_index": 2,
   "block_timestamp": 1700000000,
+  "block_finalized": false,
   "event": {
     "leaf_type": "Asset",
     "origin_network": 1,
@@ -174,7 +230,7 @@ Example (`TrackingData.bridge_status` once resolved):
 | ------|------|------|
 | step_index | int | this step's position within the parent `TrackingData.all_steps` list |
 | step_name | string | bare string, one of `"WaitingGERUpdate"`, `"WaitingLERUpdate"`, `"PendingInclusion"`, `"CertificatePending"`, `"WaitL1SettledGER"`, `"WaitingL1InfoLeafAvailable"`, `"WaitingGERInjection"`, `"WaitingClaim"`, `"Claimed"` |
-| status | string | bare string, one of `"pending"`, `"inProgress"`, `"done"`, `"error"` |
+| status | string | bare string, one of `"pending"`, `"inProgress"`, `"done"`, `"error"`, `"skipped"`. `"skipped"`: a step before `Claimed` the tracker had not verified when it saw the bridge claimed on-chain (see [Bridges already claimed](../bridgetracker.md#bridges-already-claimed-skipped-steps)). While the claim is not final, `WaitingGERInjection` and `WaitingL1InfoLeafAvailable` are filled in later (`"skipped"` → `"done"`, with their real `result` and dates) as the destination's bridge service reports them; the certificate/settlement steps of routes leaving an L2 stay `"skipped"`. `WaitingClaim` is `"done"` as soon as the claim is seen. A `"skipped"` step never becomes the current one: `step_index` stays at `Claimed` |
 | start_date | *time.Time | **omitted** (no key) while `nil`, not serialized as `null`. Prefers a deterministic on-chain fact where one exists (the step's own block, or — for the first step of the route — the origin deposit's own block); otherwise chained from the previous step's own `end_date`, so a route reads as one continuous timeline *within* a single step's own chain of causality. Not necessarily present: `null` for a step that was skipped without ever starting (see `status`) |
 | end_date | *time.Time | **omitted** (no key) while `nil`, not serialized as `null`. Prefers a deterministic on-chain fact where the step's own resolver can produce one (see [StepResult](#stepresult) per step); falls back to the instant the tracker checked and found it complete otherwise — `error` (type `"warning"`) explains which case applies when it isn't deterministic. **Not guaranteed monotonic across steps**: `WaitingGERInjection`'s `start_date` is an L1 block's timestamp while its own `end_date` is an L2 block's — two different chains' clocks — and `Claimed`'s dates come from its own claim tx, which can predate `WaitingClaim`'s `end_date` (always the check time) for a bridge registered after it was already claimed. Only the route's own two endpoints (the very first `start_date`, the very last `end_date`) are guaranteed correctly ordered; do not assume `end_date >= start_date` for a given step, or that one step's dates fall entirely after the previous step's |
 | expected_duration | *Duration | reserved for a future per-step protocol duration estimate; serializes as a human-readable string (e.g. `"5m0s"`) when set, **omitted** otherwise — no resolver currently populates it, so it never appears on the wire today; do not rely on it |
@@ -409,7 +465,7 @@ Example:
 ```json
 {
   "status": "ok",
-  "api_revision": 2,
+  "api_revision": 9,
   "instance_id": "3f1c9a2e-8b4d-4f6a-9c0e-5d7b2a1e4c8f",
   "start_date": "2026-09-22T10:30:00Z",
   "config_sha1": "2ef7bde608ce5404e97d5f042f95f89f1c232871",
@@ -429,30 +485,63 @@ Example:
 
 GET /tracker/v1/activity/from/{from_address}
 
+GET /tracker/v1/activity/txn_sender/{txn_sender}
+
 Answers "what bridges has this address sent, and what is their claim state" across **every
 bridge service the tracker currently knows about** (via the bridge service finder), instead of
-one network/tx at a time like the main endpoint. Results are cached per `from_address` (see
+one network/tx at a time like the main endpoint. The two endpoints differ only in which address
+of each bridge they match:
+
+- `/activity/from/{from_address}` matches the bridge's `from_address`: the address that called the
+  bridge contract (`bridgeAsset`/`bridgeMessage`). For a bridge sent through an intermediate
+  contract, that is the contract.
+- `/activity/txn_sender/{txn_sender}` (since `api_revision` 9) matches the bridge's `txn_sender`:
+  the EOA that signed the bridge transaction (`tx.from`), whatever contract it called. Use it for
+  bridges made through an intermediate contract, e.g. a vault bridge deposit, where the user calls
+  a token contract that calls `bridgeAsset`: `from_address` is the token contract, `txn_sender` is
+  the user. Caveat: a bridge sent through a relayer or a smart-account bundler (meta-transactions,
+  account abstraction) is signed by the relayer, so it is listed under the relayer's address, not
+  the user's.
+
+A bridge the user sent directly to the bridge contract has the same `from_address` and
+`txn_sender`, so it appears on both endpoints. Everything else is identical: same query
+parameters, pagination, `revision`/`ETag`/`304`, `warnings`, `503` + `Retry-After` and errors, and
+the same [ActivityResponse](#activityresponse), which carries the requested address in
+`from_address` or in `txn_sender` (never both). Results are cached per endpoint and address: the
+same address requested on both endpoints is two independent lookups that share nothing — cached
+bridges, `revision`, readiness (the first request of each answers `503` until its own first
+refresh), `warnings`, `includeTracking`, idle eviction and `flush_cache` (see
 [Caching and eviction](#caching-and-eviction) below).
+
+The `txn_sender` endpoint needs the networks' bridge services to support the `txn_sender` filter
+of `GET /bridge/v1/bridges`. A bridge service that predates it ignores the parameter and lists
+every bridge of its network: the tracker detects that (a listed bridge with another `txn_sender`)
+and reports the network in `warnings` instead of serving those bridges.
 
 Request:
 
 | param | location | type | mandatory | desc |
 | ------|----------|------|-----------|------|
-| from_address | path | Address | yes | address that sent the bridges to look up |
+| from_address | path | Address | yes (`/activity/from/`) | address that sent the bridges to look up: the bridges whose `from_address` it is |
+| txn_sender | path | Address | yes (`/activity/txn_sender/`) | address that signed the bridge transactions to look up: the bridges whose `txn_sender` (`tx.from`) it is |
 | includeTracking | query | bool | no | `true` additionally registers every still-unclaimed bridge in the result with the bridge tracker (same effect as calling the main endpoint for it) and includes its current [TrackingData](#trackingdata) snapshot. Default `false` |
-| filterBridges | query | string | no | one of `"all"` (default), `"claimed"`, `"pending"`, `"readyToClaim"`, `"error"` — restricts the result to bridges with only that `claim_status` |
+| filterBridges | query | string | no | one of `"all"` (default), `"claimed"`, `"pending"`, `"readyToClaim"`, `"error"` — restricts the result to bridges with only that `claim_status`; `"claimed"` matches both `claim_status` `"claimed"` and `"claimed_finalized"` |
+| flush_cache | query | bool | no | developer mode only (`[Tracker] DeveloperMode = true`): `true` discards whatever is cached for the requested address on this endpoint (the same address on the other endpoint is not touched), so the next background refresh rechecks everything from scratch (the request itself is then answered like a first registration). A debugging aid: with developer mode off (the default) it is ignored and the request is served normally from the cache |
 | page_number | query | uint32 | no | 1-based page number. Default `1` — same parameter name and numbering as the bridge service's own paginated endpoints |
 | page_size | query | uint32 | no | page size. Default `20`, max `200` |
+| If-None-Match | header | string | no | the `ETag` of a previous response, i.e. the [`revision`](#revision) between double quotes. While the revision is still that one the answer is `304 Not Modified` with no body — see [Conditional requests](#conditional-requests-etag-and-304). Since `api_revision` 8 |
 
 ### Behavior
 
-- `200 OK` — the body is an [ActivityResponse](#activityresponse).
-- `400 Bad Request` — invalid `from_address`, an unrecognized `filterBridges` value, or an invalid `page_number`/`page_size` (zero, non-numeric, or `page_size` over `200`): the body is an [ErrorData](#errordata).
+- `200 OK` — the body is an [ActivityResponse](#activityresponse). The response carries the `ETag` header (the body's `revision` between double quotes) and `Cache-Control: no-store`.
+- `304 Not Modified` — only for a request with `If-None-Match`, when the address's `revision` is the one it holds: no body, same `ETag` and `Cache-Control` headers. See [Conditional requests](#conditional-requests-etag-and-304).
+- `400 Bad Request` — invalid `from_address` / `txn_sender` (message `invalid from_address parameter` / `invalid txn_sender parameter`), an unrecognized `filterBridges` value, or an invalid `page_number`/`page_size` (zero, non-numeric, or `page_size` over `200`): the body is an [ErrorData](#errordata).
 - `500 Internal Server Error` — scanning the configured bridge services failed: the body is an [ErrorData](#errordata).
-- **This endpoint is opt-in**: it only exists if the binary is configured with both an activity bridge scanner and claim checker (`Config.ActivityScanner`/`ActivityClaims`); otherwise the route is not registered at all (plain `404`).
-- Requesting `filterBridges=pending`, `filterBridges=readyToClaim` or `filterBridges=error` **skips fetching the claim record** of a bridge found to be claimed, since it would be filtered out of that result anyway — its cache entry simply has no `claim` yet, and is fetched normally the next time `filterBridges=all`/`claimed` is used for that address.
-- A network whose bridge service could not be scanned **never fails the request**: it is skipped and reported in `warnings` instead, so `bridges` is still whatever every other network reported (possibly incomplete for the networks listed in `warnings`).
-- When the RPC-based fallback (`Tracker.ActivitySourceRPC`) is enabled, it never calls `debug_traceTransaction` — so it works against any standard JSON-RPC endpoint — but as a result it cannot resolve the sender of an Asset bridge routed through an intermediate contract (i.e. the transaction was not sent directly to the bridge contract); such a bridge is silently skipped by the fallback and only appears once the network's own bridge-service indexer (which does trace) has caught up with it.
+- `503 Service Unavailable` — the address is not ready yet on this endpoint (its first background refresh has not completed: retry after the `Retry-After` header, in seconds), or the activity registry is at capacity: the body is an [ErrorData](#errordata).
+- **These endpoints are opt-in**: they only exist if the binary is configured with both an activity bridge scanner and claim checker (`Config.ActivityScanner`/`ActivityClaims`); otherwise neither route is registered at all (plain `404`).
+- `filterBridges` only filters what is cached: the background refresh fetches everything (claim records included) whatever filter is requested.
+- A network whose bridge service could not be scanned **never fails the request**: it is skipped and reported in `warnings` instead, so `bridges` is still whatever every other network reported (possibly incomplete for the networks listed in `warnings`). This includes a bridge service answering `503` while it resolves a reorg: the bridges already cached for that network are kept exactly as they were (never read as gone) and the next refresh tries again.
+- When the RPC-based fallback (`Tracker.ActivitySourceRPC`) is enabled, it never calls `debug_traceTransaction` — so it works against any standard JSON-RPC endpoint — only `eth_getTransactionByHash`. On `/activity/from/` it therefore cannot resolve the `from_address` of an Asset bridge routed through an intermediate contract (i.e. the transaction was not sent directly to the bridge contract); such a bridge is silently skipped by the fallback and only appears once the network's own bridge-service indexer (which does trace) has caught up with it. On `/activity/txn_sender/` it matches `tx.from`, which needs no trace, so such a bridge is found: it is served with `"source": "rpc"` and no `bridge.from_address` until the bridge service reports it, which then replaces it as the same bridge (no `revision` change).
 
 ### Pagination
 
@@ -462,22 +551,89 @@ Pagination works exactly like the bridge service's paginated endpoints: `page_nu
 - a page is the last one if `page_number * page_size >= count` (or `bridges` has fewer than `page_size` items)
 - a `page_number` past the last page answers `200 OK` with an empty `bridges` and the real `count`
 
-Bridges are sorted most recent first (`creation_timestamp` descending). A bridge whose block timestamp the bridge service has not populated yet is stamped with the time it was first cached, so it appears at the top until then. Bridges sharing the same `creation_timestamp` are ordered by `bridge.global_index` descending (compared numerically), so their relative order is the same on every request.
+`bridge.global_index` is **not** unique per bridge: under the legacy pre-Etrog encoding, an L1 bridge to network 1 has the bare deposit count as its global index, the same value as a bridge emitted on network 1 with that deposit count. Both are listed, each with its own `bridge_network_id`.
+
+Bridges are sorted most recent first (`creation_timestamp` descending). A bridge whose block timestamp the bridge service has not populated yet is stamped with the time it was first cached, so it appears at the top until then. Bridges sharing the same `creation_timestamp` are ordered by `bridge.global_index` descending (compared numerically), and bridges sharing both by `bridge_network_id` and then `bridge.deposit_count`, descending, so their relative order is the same on every request.
 
 **Pages are not a consistent snapshot.** Every request reads the cache as it is at that moment, and the background refresh can add new bridges between two requests of the same traversal. Because newest bridges come first, a new bridge shifts every older one down, so a client paging through the whole result can see:
 
 - **duplicates**: a bridge already received at the end of page N reappears at the start of page N+1
-- **missed new bridges**: a bridge created after page 1 was read lands on page 1, which the client no longer fetches, so it is not seen until the traversal is repeated. The only hint is that `count` grew between responses
+- **missed new bridges**: a bridge created after page 1 was read lands on page 1, which the client no longer fetches, so it is not seen until the traversal is repeated. The hint is that `revision` (and, for an addition, `count`) changed between responses — see [Revision](#revision)
 
-Clients that need the complete list must deduplicate by `bridge.global_index` (unique per bridge) and, if `count` changes during the traversal, fetch the first page again to pick up the new bridges.
+Clients that need the complete list must deduplicate by `bridge_network_id` plus `bridge.deposit_count` (unique per bridge: the leaf the bridge occupies in the exit tree of the network that emitted it) and, if `revision` (or `count`) changes during the traversal, fetch the first page again to pick up the new bridges — see [Revision](#revision) for the full client flow.
+
+### Revision
+
+`count` only changes when a bridge is added or removed, and says nothing about an entry that changes state or is corrected after a reorg, so it cannot tell a client that the pages it already loaded went stale. `last_updated_timestamp` cannot either: it advances on every refresh, even when nothing changed. Every response therefore carries `revision`, a per-address (and per-endpoint: the same address has independent revisions on `/activity/from/` and `/activity/txn_sender/`) **opaque string** that answers exactly that question. It is a hash of the address's activity, not a counter.
+
+#### Rules
+
+- `revision` **changes** whenever any of the address's bridges is added, removed, changes `claim_status` or is corrected after a reorg — wherever the entry sits in the sorted result, not just on page 1.
+- What counts as a reorg correction follows from what is hashed (see the table below):
+  - a **bridge** re-included in another block or in another transaction changes `revision` (`bridge.block_num` and `bridge.tx_hash` are hashed), and so does a bridge corrected in the same block and transaction: another log position (`bridge.block_pos`) or other contents (`bridge.amount`, `bridge.destination_network`, `bridge.destination_address`, `bridge.bridge_hash`);
+  - a **claim** changes `revision` only when its transaction changes (only `claim.tx_hash` is hashed). The same claim transaction re-included in another block does **not** change it.
+- `revision` **does not change** when an entry only goes from not final to final (`finalized` from `false` to `true`, which includes `claim_status` going from `"claimed"` to `"claimed_finalized"`), nor on a refresh that changes nothing. So it stays stable while nothing relevant happens, and finality alone never forces a client to reload.
+- It covers all of the address's bridges. It is the same whatever `filterBridges`, `page_number` and `page_size` the request used: a single value per address at a given moment.
+- It is **always present** (never omitted). It is a string such as `"v2:"` followed by 64 lowercase hex characters; the prefix is the version of the hashing scheme, so two instances that hash different fields never agree by accident. Treat it as opaque and **compare the whole string for equality only**: it has no order, so do not parse it or check whether it grew.
+- It is a pure function of the address's bridges, with nothing stored: the value is the same after a restart, after the server rebuilds the address's cache (idle eviction, `flush_cache=true` in developer mode) and on every instance that holds the same data. An address with no bridges has the value `"v2:"` followed by 64 zeros.
+
+What goes into the hash, per bridge of the address:
+
+| hashed | not hashed |
+| ------|------|
+| `bridge_network_id` and `bridge.deposit_count` (the bridge's identity), and `bridge.global_index` | the finality flag (`finalized`, `bridge.block_finalized`, `claim_status` being `"claimed"` or `"claimed_finalized"`: both count as `"claimed"`) |
+| `bridge.tx_hash`, `bridge.block_num` and `bridge.block_pos` | `creation_timestamp` and `last_updated_timestamp` (the latter advances on every refresh) |
+| `bridge.amount`, `bridge.destination_network`, `bridge.destination_address` and `bridge.bridge_hash` | `bridge.block_timestamp` (the bridge service may fill it in later for the same bridge) |
+| `claim_status` (`"pending"`, `"readyToClaim"`, `"claimed"` or `"error"`) | `warnings`, `errors` and any other transient error |
+| `claim.tx_hash` (empty while there is no `claim` yet, so the claim record being indexed changes it) | the tracker's current step in `tracking` (step progress has its own [WebSocket](#websocket) channel) |
+| | every other field of `bridge` and `claim` (metadata, the claim's block, ...) and `source` |
+
+Two consequences follow from it being a hash of the content:
+
+- **Lagging instances.** Two instances behind a load balancer may answer different `revision`s for the same address while one has refreshed and the other has not yet. A client that lands on another instance can therefore see `revision` change (and change back later). That is harmless: reloading is always correct, you just get that instance's view. Equal `revision`s mean equal content in the hashed fields, not that both instances have caught up on everything else.
+- **Back to a previous state.** If the activity goes back to a previous content (e.g. a bridge disappears in a reorg and comes back in the same block and transaction, or a claim is removed and re-included with the same transaction hash), `revision` goes back to the earlier value too. A client that missed the intermediate state and holds the earlier value correctly sees "unchanged": the hashed content is identical. `revision` says "the content is the same as when you loaded it", not "nothing happened in between".
+
+#### Client flow
+
+1. Load the pages you need (`page_number` 1..N) and keep the `revision` of the first response.
+2. To watch for changes, poll with a cheap request — `page_size=1` (any `page_number`; page 1 is enough) — and compare the `revision` it returns with the one you hold.
+3. If it differs, reload the pages you had loaded and keep the new `revision`.
+4. After the last page of a traversal, check the `revision` again (the last response already carries it): if it changed during the traversal, restart from page 1, since a bridge added or changed meanwhile may have shifted entries between pages.
+5. `revision` does not announce an entry becoming final (`finalized` `false` to `true`, `"claimed"` to `"claimed_finalized"`): those fields are as of the moment each page was loaded, so reload a page to see whether its items became final.
+
+> An address with no bridges has the empty-activity `revision`: `"v2:"` followed by 64 zeros.
+
+#### Conditional requests (ETag and 304)
+
+Since `api_revision` 8 the poll of step 2 can skip the body. Every `200` carries the `revision` of its body as the `ETag` header, between double quotes (a strong entity tag, [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110#section-8.8.3)):
+
+```
+ETag: "v2:b47e19d3b428b7cf144fc3bcc4b57513e438d9bb5327b7bb6a1aacfab08995a7"
+Cache-Control: no-store
+```
+
+A request that sends that value back in `If-None-Match` is answered `304 Not Modified`, with the same headers and **no body**, as long as the address's `revision` is still that one; otherwise it gets the normal `200` with the new `ETag`.
+
+- The `ETag` is the `revision`, so it is the same for every `filterBridges`, `page_number` and `page_size` of an address: the `ETag` taken from any response can be sent with any other request for the same address on the same endpoint.
+- `If-None-Match` accepts a list of entity tags and `*` (always `304`), and a weak tag (`W/"..."`) matches like a strong one, as RFC 9110 defines for this header. The value must be quoted: the bare `revision` does not match.
+- It only replaces a `200`. `400`, `500` and `503` (with `Retry-After`) are answered as without the header, and carry no `ETag`. The rest of the request is processed as usual: `flush_cache=true` still flushes (in developer mode), and `includeTracking=true` still marks the address.
+- **A `304` means that nothing the `revision` covers changed, not that the body would be identical.** `finalized`, `claim_status` going from `"claimed"` to `"claimed_finalized"`, `last_updated_timestamp`, `tracking` and `warnings` can differ from the response the client holds (see [Rules](#rules)). A client that needs them reloads the page without `If-None-Match`.
+- `Cache-Control: no-store` is there for that reason: an HTTP cache (a browser's, mainly) must not store the `200` and revalidate it on its own, because it would then hand its stored body to a client that never asked for a conditional request. Conditional requests are an explicit choice of the client, which sends `If-None-Match` itself.
+- **Browser clients on another origin** (see `[REST.CORS]` in `docs/common_config.md`):
+  - `If-None-Match` is not a CORS-safelisted request header, so the browser sends a preflight and the proxy must allow the header in `[REST.CORS].AllowedHeaders`. The proxy's default is `AllowedHeaders = ["*"]`, which allows it, so nothing has to be added once CORS is enabled with the defaults (CORS itself is disabled by default). A deployment that sets an explicit list instead (e.g. `["Content-Type", "Authorization"]`) must add `"If-None-Match"` to it, or the preflight fails and the browser never sends the request.
+  - The `ETag` response header is **not** exposed to cross-origin scripts (the CORS configuration has no exposed-headers setting, and `ETag` is not CORS-safelisted). Such a client does not read the header: it builds the tag from the `revision` of the body it holds (`'"' + revision + '"'`).
+
+Client flow with conditional requests: keep the `revision` of the pages loaded (step 1), poll with `page_size=1` and `If-None-Match: "<revision>"` (step 2); a `304` is "unchanged", and a `200` carries the new `revision`, so continue at step 3. A client that does not send `If-None-Match` never receives a `304`.
 
 ### ActivityResponse
 
 | field | type | desc |
 | ------|------|------|
-| from_address | Address | the address requested |
-| bridges | ActivityItem [] | this page of the bridges found for `from_address`, across every configured bridge service, matching `filterBridges` — sorted most recent first and sliced per `page_number`/`page_size` |
+| from_address | Address | the address requested on `/activity/from/{from_address}`, **always present** there; **omitted** (no key) on `/activity/txn_sender/{txn_sender}` |
+| txn_sender | Address | the address requested on `/activity/txn_sender/{txn_sender}`, **always present** there; **omitted** (no key) on `/activity/from/{from_address}` (since `api_revision` 9) |
+| bridges | ActivityItem [] | this page of the bridges found for the requested address (each bridge still carries its own `bridge.from_address` and `bridge.txn_sender`), across every configured bridge service, matching `filterBridges` — sorted most recent first and sliced per `page_number`/`page_size` |
 | count | int | how many bridges matched `filterBridges` in total, across every page — not just `len(bridges)` |
+| revision | string | opaque hash of the address's activity (e.g. `"v2:"` followed by 64 hex characters), **always present**: changes on an addition, removal, `claim_status` change or reorg correction of any bridge of the address, and does **not** change when an entry only goes from not final to final. Identical for every page and every `filterBridges` of the same address, and the same after a restart and on every instance with the same data. Compare it for equality only; see [Revision](#revision) for the rules, what is hashed and the client flow |
 | warnings | ActivityWarningItem [] | every network whose bridge service could not be scanned this call; **omitted** (no key) when every configured network was scanned successfully |
 
 ### ActivityWarningItem
@@ -498,11 +654,12 @@ sit alongside them (not nested inside) so the caller knows which bridge service 
 | ------|------|------|
 | bridge | BridgeResponse | raw bridge event, exactly as returned by the bridge service that reported it |
 | bridge_network_id | uint32 | the network whose bridge service returned `bridge` — i.e. the network the bridge-creating tx was actually sent to. **Not** the same as `bridge.origin_network`, which is the origin network of the bridged *asset* and can differ when re-bridging an asset that itself originated on a third network |
-| claim_status | string | bare string, one of `"pending"`, `"readyToClaim"`, `"claimed"`, `"error"` — the same vocabulary and field name as `claim_status` on [TrackingData](#trackingdata). `"claimed"`/`"error"` are derived straight from the destination bridge contract's `isClaimed()` call the last time it was checked — `"error"` if the check itself failed (e.g. no bridge contract address configured for the destination network), callers must **not** read it as `"pending"`. While unclaimed, `"readyToClaim"` vs `"pending"` is copied from the tracker's own snapshot when `tracking` is present, or resolved directly against `l1-info-tree-index`/`injected-l1-info-leaf` otherwise |
+| claim_status | string | bare string, one of `"pending"`, `"readyToClaim"`, `"claimed"`, `"claimed_finalized"`, `"error"` — the same vocabulary and field name as `claim_status` on [TrackingData](#trackingdata), with the same state diagram (see [claim_status states](#claim_status-states)): `"claimed_finalized"` is the only final state, `"claimed"` can still go back to `"readyToClaim"` or `"pending"`. `"claimed"`/`"error"` are derived straight from the destination bridge contract's `isClaimed()` call the last time it was checked — `"error"` if the check itself failed (e.g. no bridge contract address configured for the destination network), callers must **not** read it as `"pending"`. While unclaimed, `"readyToClaim"` vs `"pending"` is copied from the tracker's own snapshot when `tracking` is present, or resolved directly against `l1-info-tree-index`/`injected-l1-info-leaf` otherwise |
+| finalized | bool | `true` when this item can no longer be changed by a reorg: its bridge is final and, if it is claimed, its claim is final too (so a `claim_status` of `"claimed_finalized"` implies `true`). **Always present** (never omitted). Going from `false` to `true` does not change the response's [`revision`](#revision). An unclaimed item whose bridge is final is `true` as well; it goes back to `false` if the bridge gets claimed, until that claim is final. A bridge only found through the RPC fallback (`source` `"rpc"`) is never final until its bridge service reports it. Not to be confused with `bridge.block_finalized`, which is the bridge service's own flag for the bridge's block alone |
 | claim_network_id | uint32 | network whose bridge service reported `claim` (the bridge's destination network); **omitted** (no key) until `claim` is present |
-| claim | ClaimResponse | raw claim record, exactly as returned by the destination network's bridge service, once `claim_status` is `"claimed"` and the indexer has recorded it; **omitted** (no key) until then |
-| creation_timestamp | uint64 | unix seconds; when this bridge was created: its origin deposit block timestamp, or, only if the bridge service had not populated that timestamp yet, when this endpoint first cached it — never changes after that. It is the sort key of `bridges` |
-| last_updated_timestamp | uint64 | unix seconds; when this item's claim/tracking state was last (re)checked, whether or not anything about it actually changed. Stops advancing once the bridge is claimed with its claim record fetched, since it is never rechecked again from that point on |
+| claim | ClaimResponse | raw claim record, exactly as returned by the destination network's bridge service, once `claim_status` is `"claimed"` or `"claimed_finalized"` and the indexer has recorded it; **omitted** (no key) until then |
+| creation_timestamp | uint64 | unix seconds; when this bridge was created: its origin deposit block timestamp, or, only if the bridge service had not populated that timestamp yet, when this endpoint first cached it — it only changes again if a reorg moves the bridge to another block or transaction. It is the sort key of `bridges` |
+| last_updated_timestamp | uint64 | unix seconds; when this item's claim/tracking state was last (re)checked, whether or not anything about it actually changed. Stops advancing once the item is settled (`claim_status` `"claimed_finalized"`), since it is never rechecked again from that point on |
 | tracking | TrackingData | the bridge tracker's current status for this bridge (see [TrackingData](#trackingdata)); **omitted** (no key) unless the request set `includeTracking=true` and the bridge is still unclaimed |
 | errors | map[string]string | message of whatever check failed the last time this item was refreshed, keyed by which check it was — `"claim"` when the `isClaimed()` check itself failed, `"readiness"` when resolving `"readyToClaim"` vs `"pending"` itself failed (`claim_status` then conservatively stays `"pending"`). **Omitted** (no key) while nothing has failed. Any URL, `host:port` or bare IP address in a value is redacted (replaced with `<redacted-url>` / `<redacted-host>`); the rest of the message is kept |
 
@@ -554,11 +711,13 @@ Exactly as returned by the destination network's own bridge service (`GET /bridg
 | metadata | string | metadata associated with the claim |
 | is_message | bool | `true` for a message claim (leaf type 1), `false` for an asset claim |
 
-Example (one claimed bridge, one still-pending bridge with `?includeTracking=true`):
+Example (one claimed bridge whose claim is final, one still-pending bridge with `?includeTracking=true`):
 
 ```json
 {
   "from_address": "0x1111111111111111111111111111111111111111",
+  "count": 2,
+  "revision": "v2:b47e19d3b428b7cf144fc3bcc4b57513e438d9bb5327b7bb6a1aacfab08995a7",
   "bridges": [
     {
       "bridge": {
@@ -580,7 +739,8 @@ Example (one claimed bridge, one still-pending bridge with `?includeTracking=tru
         "to_address": "0x0000000000000000000000000000000000000030"
       },
       "bridge_network_id": 1,
-      "claim_status": "claimed",
+      "claim_status": "claimed_finalized",
+      "finalized": true,
       "claim_network_id": 2,
       "claim": {
         "block_num": 1050,
@@ -623,6 +783,7 @@ Example (one claimed bridge, one still-pending bridge with `?includeTracking=tru
       },
       "bridge_network_id": 1,
       "claim_status": "pending",
+      "finalized": false,
       "creation_timestamp": 1700010100,
       "last_updated_timestamp": 1700010100,
       "tracking": {
@@ -642,8 +803,9 @@ Example (one claimed bridge, one still-pending bridge with `?includeTracking=tru
 
 ### Caching and eviction
 
-- **Opt-in and always-on caching**: the endpoint only exists when configured (see [Behavior](#behavior-1) above); when it does, results for a given `from_address` are cached in memory across calls: a bridge already confirmed claimed, with its claim record already fetched, is never re-verified again. Every other bridge (new, still unclaimed, claimed but not yet indexed, or errored) is rechecked on every call — without re-walking already-scanned pages of the underlying bridge services, since each network's scan stops as soon as it reaches a bridge already in the cache.
-- **Idle eviction**: a `from_address` nobody has asked about in `Tracker.ActivityIdleTimeout` (default 30 minutes, same idea as the main endpoint's `IdleTimeout`) is forgotten entirely on the next request for it — everything cached for it (bridges, claim state) is freed, and it starts fresh exactly as if it were being queried for the first time.
+- **Opt-in and always-on caching**: the endpoints only exist when configured (see [Behavior](#behavior-1) above); when they do, results for a given address are cached across calls, separately for each endpoint (in memory, or in SQLite when `Tracker.DBPath` is set). A bridge is **settled** — never re-verified again — once it is claimed, its claim record is fetched, and both the bridge's block (origin network) and the claim's block (destination network) are final: it is then served with `claim_status` `"claimed_finalized"` and `finalized` `true`. Every other bridge (new, still unclaimed, claimed but not final yet, claimed but not indexed yet, or errored) is rechecked on every refresh, `isClaimed()` included, so a claim removed by a reorg sends it back to `"readyToClaim"` or `"pending"`.
+- **Reorgs**: each network's bridge-service listing is ordered by deposit count, newest first, and finality is monotonic, so only its non-final head can still change. Every refresh re-reads that head, down to the first bridge already cached **and final** (deeper pages are never read again): a cached bridge that is listed at another block or transaction is corrected in place (no duplicate), and one that is no longer listed although the scan went past its position is removed. A long scan re-reads page 1 at the end, and is run again if the listing changed while it was paged (its count, or what page 1 holds); if it changes again during that second pass, the network's cached entries are kept as they are, a warning is added and the next refresh retries. A bridge found only through the RPC fallback is never final; it is removed once the RPC window no longer has it, or once the bridge service has indexed a later deposit of the same sender (the same `from_address` or `txn_sender`, after the endpoint) without it. These corrections and removals change `revision`.
+- **Idle eviction**: an address nobody has asked about on an endpoint in `Tracker.ActivityIdleTimeout` (default 30 minutes, same idea as the main endpoint's `IdleTimeout`) is forgotten entirely on the next request for it — everything cached for it (bridges, claim state) is freed, and it starts fresh exactly as if it were being queried for the first time. Each endpoint ages its own lookup of an address: polling `/activity/from/{a}` does not keep `/activity/txn_sender/{a}` alive. The registry's capacity counts lookups, so one address on both endpoints takes two slots.
 - **`includeTracking=true` registers, it does not wait**: unlike the main tracker endpoint, this does not wait for the tracking engine's first resolution attempt — it registers the bridge (if not already registered) and reports whatever `TrackingData` snapshot is available right away, which may still be the bare `"registered"` state.
 
 ## Bridge Address
@@ -709,7 +871,7 @@ Endpoint to subscribe to a bridge and receive its status updates as they happen,
 
 GET /tracker/v1/network/{network_id}/tx/{tx_hash}/ws
 
-Same path parameters as the REST endpoint (`network_id`, `tx_hash`). The request is upgraded to a WebSocket connection (`Upgrade: websocket`).
+Same path parameters as the REST endpoint (`network_id`, `tx_hash`), and the same optional `log_index` and `flush_cache` query parameters (`flush_cache` only in developer mode). The request is upgraded to a WebSocket connection (`Upgrade: websocket`).
 
 ### Server messages
 
@@ -723,11 +885,11 @@ All messages are JSON text frames with an envelope:
 - Connecting adds the bridge to the list of supervised bridges, same as the REST endpoint.
 - On connect, the server immediately sends a `status` message with the current [TrackingData](#trackingdata) — `bridge_status`/`step_index`/`all_steps` are `null` if the tracker has no information yet, or populated if it does.
 - After that, a new `status` message is pushed every time something changes: `tracking_status` moves, `bridge_status`/`step_index`/`all_steps` go from `null` to populated, `step_index` moves, a step status/date in `all_steps` changes, or the certificate status changes. Each message carries the full `TrackingData`, not a delta.
-- When the bridge reaches a terminal state — `Claimed` (`tracking_status == "finished"`), or the tracker giving up trying to resolve it at all (`tracking_status == "error"` with `bridge_status: null` and `error` set) — the server sends the final `status` message and closes the connection with code `1000` (normal closure). A step-level error on an otherwise-resolved bridge (`tracking_status == "error"` with `bridge_status` populated) is **not** terminal: the connection stays open and the engine keeps polling in case it clears.
+- When the bridge reaches a terminal state — `Claimed` with a final claim (`tracking_status == "finished"`, `claim_status == "claimed_finalized"`), or the tracker giving up trying to resolve it at all (`tracking_status == "error"` with `bridge_status: null` and `error` set) — the server sends the final `status` message and closes the connection with code `1000` (normal closure). A step-level error on an otherwise-resolved bridge (`tracking_status == "error"` with `bridge_status` populated) is **not** terminal: the connection stays open and the engine keeps polling in case it clears. A claim that is not final yet (`claim_status == "claimed"`) is not terminal either: the connection stays open, and if a reorg removes the claim (or the GER injection / leaf) the bridge goes back to `readyToClaim` / `pending` in a new `status` message.
 
 ### Errors
 
-An `error` message ([ErrorData](#errordata)) is sent, followed by the closure of the connection with code `1008` (policy violation), only when the path parameters themselves are invalid (`code=400`) — mirrors the REST `400`. This happens before any bridge is registered, so there is no [TrackingData](#trackingdata) yet. Once a bridge is registered, giving up on it (tx not found / not a bridge transaction) is reported as a normal `status` message instead (see [Server messages](#server-messages) above), not as an `error` message.
+An `error` message ([ErrorData](#errordata)) is sent, followed by the closure of the connection with code `1008` (policy violation), only when the request parameters themselves are invalid (`code=400`) — mirrors the REST `400`. This happens before any bridge is registered, so there is no [TrackingData](#trackingdata) yet. Once a bridge is registered, giving up on it (tx not found / not a bridge transaction) is reported as a normal `status` message instead (see [Server messages](#server-messages) above), not as an `error` message.
 
 ### Keepalive
 
@@ -750,4 +912,4 @@ default), any origin can connect, same as before `[REST.CORS]` existed.
   - A WebSocket connection is tied to the instance that accepted it; on reconnect, the client may land on a different instance and be registered again from scratch.
   - Mitigations to consider: a single instance, sticky sessions (affinity by `tx_hash`) on the proxy, or a shared store for the supervised-bridges list so any instance can answer for any registered tx.
 - The `instance_id` / `config_sha1` fields of the [health endpoint](#health) help diagnosing the multi-instance issues above (they identify which instance/configuration answered each request).
-- **Terminal bridges are eventually forgotten**: once a bridge reaches a terminal state — `finished`, or `error` because the tracker gave up resolving the tx at all — its status stays queryable for a retention period (default 10 minutes), after which the tracker forgets it to bound memory. Polling or subscribing within that window observes the terminal `tracking_status` normally. Asking about the tx **after** it was forgotten registers it again from scratch (`tracking_status: registered`, `bridge_status: null`) and tracking restarts. This is also how a client **retries** a tx the tracker gave up on (e.g. it was not mined yet back then): wait out the retention and request it again — the new attempt either resolves normally this time or fails again after the unresolved timeout.
+- **Terminal bridges are eventually forgotten**: once a bridge reaches a terminal state — `finished` (final claim), or `error` because the tracker gave up resolving the tx at all — its status stays queryable for a retention period (default 10 minutes), after which the tracker forgets it to bound memory. Polling or subscribing within that window observes the terminal `tracking_status` normally. Asking about the tx **after** it was forgotten registers it again from scratch (`tracking_status: registered`, `bridge_status: null`) and tracking restarts. This is also how a client **retries** a tx the tracker gave up on (e.g. it was not mined yet back then): wait out the retention and request it again — the new attempt either resolves normally this time or fails again after the unresolved timeout.

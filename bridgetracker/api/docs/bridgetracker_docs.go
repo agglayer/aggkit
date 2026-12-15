@@ -24,7 +24,7 @@ const docTemplatebridgetracker = `{
     "paths": {
         "/activity/from/{from_address}": {
             "get": {
-                "description": "Registers from_address as supervised and reports whatever the activity engine's\nbackground refresh has cached for it so far — on a first-time address, this\nrequest waits briefly for that first refresh before answering, and answers 503\nwith a Retry-After header (the engine's poll interval) if it is still not ready\nby then, instead of an empty 200 indistinguishable from \"no activity\" (see\nRegisterResolveTimeout-equivalent config). Results are cached: a bridge already\nknown to be claimed, with its claim record already fetched, is not rechecked on a\nlater refresh. Passing includeTracking=true additionally marks the address so a\nfollowing background refresh registers every still-unclaimed bridge with the\nbridge tracker and includes its current tracking snapshot. filterBridges\nrestricts the result to bridges with only that claim state (claimed / still\npending / ready to claim / errored while checking). flush_cache=true discards\nwhatever is already cached for from_address, so the next background refresh\nrechecks everything from scratch. A network whose bridge service could not be\nscanned is skipped and reported in the \"warnings\" field instead of failing the\nwhole request. Bridges are sorted most recent first and paginated via\npage_number/page_size (same names and 1-based numbering as the bridge service's\nown paginated endpoints); \"count\" reports how many bridges matched in total,\nacross every page.",
+                "description": "Registers from_address as supervised and reports whatever the activity engine's\nbackground refresh has cached for it so far — on a first-time address, this\nrequest waits briefly for that first refresh before answering, and answers 503\nwith a Retry-After header (the engine's poll interval) if it is still not ready\nby then, instead of an empty 200 indistinguishable from \"no activity\" (see\nRegisterResolveTimeout-equivalent config). Results are cached: a bridge already\nknown to be claimed, with its claim record already fetched, is not rechecked on a\nlater refresh. Passing includeTracking=true additionally marks the address so a\nfollowing background refresh registers every still-unclaimed bridge with the\nbridge tracker and includes its current tracking snapshot. filterBridges\nrestricts the result to bridges with only that claim state (claimed / still\npending / ready to claim / errored while checking). flush_cache=true discards\nwhatever is already cached for from_address, so the next background refresh\nrechecks everything from scratch; it is a debugging aid, only honored when the\nservice runs in developer mode ([Tracker] DeveloperMode = true) and ignored\notherwise. A network whose bridge service could not be\nscanned is skipped and reported in the \"warnings\" field instead of failing the\nwhole request. Bridges are sorted most recent first and paginated via\npage_number/page_size (same names and 1-based numbering as the bridge service's\nown paginated endpoints); \"count\" reports how many bridges matched in total,\nacross every page. \"revision\" is an opaque string, a hash of the address's\nactivity: it changes when a bridge is added or removed, changes claim_status or is\ncorrected after a reorg, wherever it sits in the sorted result, and does not change\nwhen an item only becomes finalized. It is the same after a restart and on every\ninstance holding the same data. Poll it with a cheap request (page_size=1), reload\nthe loaded pages when it changed, and check it again after the last page. Compare\nit only for equality. The same value is sent as the ETag response header (between\ndouble quotes): a request carrying it in If-None-Match is answered 304 Not Modified\nwith no body while the revision is unchanged, whatever the filter or the page. A 304\ndoes not tell whether finalized, last_updated_timestamp, tracking or warnings changed.",
                 "produces": [
                     "application/json"
                 ],
@@ -62,7 +62,7 @@ const docTemplatebridgetracker = `{
                     },
                     {
                         "type": "boolean",
-                        "description": "Discard cached activity for from_address before answering",
+                        "description": "Developer mode only: discard cached activity for from_address first",
                         "name": "flush_cache",
                         "in": "query"
                     },
@@ -79,6 +79,12 @@ const docTemplatebridgetracker = `{
                         "description": "Page size (default 20, max 200)",
                         "name": "page_size",
                         "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "ETag of a previous response (the revision between double quotes)",
+                        "name": "If-None-Match",
+                        "in": "header"
                     }
                 ],
                 "responses": {
@@ -86,6 +92,29 @@ const docTemplatebridgetracker = `{
                         "description": "OK",
                         "schema": {
                             "$ref": "#/definitions/api.ActivityResponse"
+                        },
+                        "headers": {
+                            "Cache-Control": {
+                                "type": "string",
+                                "description": "no-store"
+                            },
+                            "ETag": {
+                                "type": "string",
+                                "description": "The revision between double quotes (strong entity tag)"
+                            }
+                        }
+                    },
+                    "304": {
+                        "description": "Not Modified: the revision is the one sent in If-None-Match, no body",
+                        "headers": {
+                            "Cache-Control": {
+                                "type": "string",
+                                "description": "no-store"
+                            },
+                            "ETag": {
+                                "type": "string",
+                                "description": "The revision between double quotes (strong entity tag)"
+                            }
                         }
                     },
                     "400": {
@@ -102,6 +131,122 @@ const docTemplatebridgetracker = `{
                     },
                     "503": {
                         "description": "Registry at capacity, or from_address not ready yet (see Retry-After)",
+                        "schema": {
+                            "$ref": "#/definitions/types.ErrorData"
+                        }
+                    }
+                }
+            }
+        },
+        "/activity/txn_sender/{txn_sender}": {
+            "get": {
+                "description": "Registers txn_sender as supervised and reports whatever the activity engine's\nbackground refresh has cached for it so far — on a first-time address, this\nrequest waits briefly for that first refresh before answering, and answers 503\nwith a Retry-After header (the engine's poll interval) if it is still not ready\nby then, instead of an empty 200 indistinguishable from \"no activity\" (see\nRegisterResolveTimeout-equivalent config). Results are cached: a bridge already\nknown to be claimed, with its claim record already fetched, is not rechecked on a\nlater refresh. Passing includeTracking=true additionally marks the address so a\nfollowing background refresh registers every still-unclaimed bridge with the\nbridge tracker and includes its current tracking snapshot. filterBridges\nrestricts the result to bridges with only that claim state (claimed / still\npending / ready to claim / errored while checking). flush_cache=true discards\nwhatever is already cached for txn_sender, so the next background refresh\nrechecks everything from scratch; it is a debugging aid, only honored when the\nservice runs in developer mode ([Tracker] DeveloperMode = true) and ignored\notherwise. A network whose bridge service could not be\nscanned is skipped and reported in the \"warnings\" field instead of failing the\nwhole request. Bridges are sorted most recent first and paginated via\npage_number/page_size (same names and 1-based numbering as the bridge service's\nown paginated endpoints); \"count\" reports how many bridges matched in total,\nacross every page. \"revision\" is an opaque string, a hash of the address's\nactivity: it changes when a bridge is added or removed, changes claim_status or is\ncorrected after a reorg, wherever it sits in the sorted result, and does not change\nwhen an item only becomes finalized. It is the same after a restart and on every\ninstance holding the same data. Poll it with a cheap request (page_size=1), reload\nthe loaded pages when it changed, and check it again after the last page. Compare\nit only for equality. The same value is sent as the ETag response header (between\ndouble quotes): a request carrying it in If-None-Match is answered 304 Not Modified\nwith no body while the revision is unchanged, whatever the filter or the page. A 304\ndoes not tell whether finalized, last_updated_timestamp, tracking or warnings changed.\nSame as GET /activity/from/{from_address}, but it matches each bridge's txn_sender, the\nEOA that signed the bridge transaction (tx.from), instead of its from_address, the\ndirect caller of the bridge contract: a bridge sent through an intermediate contract\n(e.g. a token contract that calls bridgeAsset on the user's behalf) is listed under\nthe user's address here, and under the contract's on /activity/from/. A bridge sent\nthrough a relayer or a smart-account bundler is attributed to the relayer that signed\nit, not to the user. The response carries txn_sender instead of from_address. The\nlookups of one address through both endpoints are independent: cache, revision,\nreadiness, warnings, includeTracking and flush_cache.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "bridge-tracker"
+                ],
+                "summary": "Get bridge activity by transaction sender (txn_sender)",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Address that signed the bridge transactions to look up (tx.from)",
+                        "name": "txn_sender",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "boolean",
+                        "description": "Register still-unclaimed bridges with the tracker",
+                        "name": "includeTracking",
+                        "in": "query"
+                    },
+                    {
+                        "enum": [
+                            "all",
+                            "claimed",
+                            "pending",
+                            "readyToClaim",
+                            "error"
+                        ],
+                        "type": "string",
+                        "default": "all",
+                        "description": "Claim filter",
+                        "name": "filterBridges",
+                        "in": "query"
+                    },
+                    {
+                        "type": "boolean",
+                        "description": "Developer mode only: discard cached activity for txn_sender first",
+                        "name": "flush_cache",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "format": "int32",
+                        "description": "Page number, 1-based (default 1)",
+                        "name": "page_number",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "format": "int32",
+                        "description": "Page size (default 20, max 200)",
+                        "name": "page_size",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "ETag of a previous response (the revision between double quotes)",
+                        "name": "If-None-Match",
+                        "in": "header"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/api.ActivityResponse"
+                        },
+                        "headers": {
+                            "Cache-Control": {
+                                "type": "string",
+                                "description": "no-store"
+                            },
+                            "ETag": {
+                                "type": "string",
+                                "description": "The revision between double quotes (strong entity tag)"
+                            }
+                        }
+                    },
+                    "304": {
+                        "description": "Not Modified: the revision is the one sent in If-None-Match, no body",
+                        "headers": {
+                            "Cache-Control": {
+                                "type": "string",
+                                "description": "no-store"
+                            },
+                            "ETag": {
+                                "type": "string",
+                                "description": "The revision between double quotes (strong entity tag)"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid txn_sender or filterBridges",
+                        "schema": {
+                            "$ref": "#/definitions/types.ErrorData"
+                        }
+                    },
+                    "500": {
+                        "description": "Registering txn_sender failed",
+                        "schema": {
+                            "$ref": "#/definitions/types.ErrorData"
+                        }
+                    },
+                    "503": {
+                        "description": "Registry at capacity, or txn_sender not ready yet (see Retry-After)",
                         "schema": {
                             "$ref": "#/definitions/types.ErrorData"
                         }
@@ -203,7 +348,7 @@ const docTemplatebridgetracker = `{
         },
         "/network/{network_id}/tx/{tx_hash}": {
             "get": {
-                "description": "Returns the current step of the bridge and the full path it is expected to\nfollow. Calling this endpoint adds the bridge to the list of supervised\nbridges. The response is always a TrackingData: its bridge_status field is\nnull until the tracker resolves the bridge, so the client keeps polling (or\nsubscribes over the WebSocket) until it is populated. flush_cache=true discards\nwhatever is already cached for this tx first, forcing it to be re-registered and\nresolved from scratch",
+                "description": "Returns the current step of the bridge and the full path it is expected to\nfollow. Calling this endpoint adds the bridge to the list of supervised\nbridges. The response is always a TrackingData: its bridge_status field is\nnull until the tracker resolves the bridge, so the client keeps polling (or\nsubscribes over the WebSocket) until it is populated. flush_cache=true discards\nwhatever is already cached for this tx first, forcing it to be re-registered and\nresolved from scratch; it is a debugging aid, only honored when the service runs\nin developer mode ([Tracker] DeveloperMode = true) and ignored otherwise. A tx\nthat emitted several BridgeEvents (e.g. a router performing two bridge calls) is\ntracked one bridge at a time: log_index selects which one; without it such a tx\nends in a permanent error listing the candidate log indexes instead of reporting\none of them for all",
                 "produces": [
                     "application/json"
                 ],
@@ -228,8 +373,15 @@ const docTemplatebridgetracker = `{
                         "required": true
                     },
                     {
+                        "type": "integer",
+                        "format": "int32",
+                        "description": "BridgeEvent log index to track; needed only if the tx emitted several",
+                        "name": "log_index",
+                        "in": "query"
+                    },
+                    {
                         "type": "boolean",
-                        "description": "Discard the tracker's cached state for this tx before answering",
+                        "description": "Developer mode only: discard the tracker's cached state for this tx first",
                         "name": "flush_cache",
                         "in": "query"
                     }
@@ -242,7 +394,7 @@ const docTemplatebridgetracker = `{
                         }
                     },
                     "400": {
-                        "description": "Invalid transaction hash or network id",
+                        "description": "Invalid transaction hash, network id or log index",
                         "schema": {
                             "$ref": "#/definitions/types.ErrorData"
                         }
@@ -258,7 +410,7 @@ const docTemplatebridgetracker = `{
         },
         "/network/{network_id}/tx/{tx_hash}/ws": {
             "get": {
-                "description": "Upgrades the request to a WebSocket connection that receives the bridge\nstatus as it changes, instead of polling the REST endpoint. Connecting adds\nthe bridge to the list of supervised bridges. flush_cache=true discards\nwhatever is already cached for this tx first, forcing it to be re-registered and\nresolved from scratch",
+                "description": "Upgrades the request to a WebSocket connection that receives the bridge\nstatus as it changes, instead of polling the REST endpoint. Connecting adds\nthe bridge to the list of supervised bridges. flush_cache=true discards\nwhatever is already cached for this tx first, forcing it to be re-registered and\nresolved from scratch; it is a debugging aid, only honored when the service runs\nin developer mode ([Tracker] DeveloperMode = true) and ignored otherwise.\nlog_index selects one BridgeEvent of a tx that emitted several, exactly as on the\nREST endpoint",
                 "tags": [
                     "bridge-tracker"
                 ],
@@ -280,8 +432,15 @@ const docTemplatebridgetracker = `{
                         "required": true
                     },
                     {
+                        "type": "integer",
+                        "format": "int32",
+                        "description": "BridgeEvent log index to track; needed only if the tx emitted several",
+                        "name": "log_index",
+                        "in": "query"
+                    },
+                    {
                         "type": "boolean",
-                        "description": "Discard the tracker's cached state for this tx before answering",
+                        "description": "Developer mode only: discard the tracker's cached state for this tx first",
                         "name": "flush_cache",
                         "in": "query"
                     }
@@ -326,11 +485,18 @@ const docTemplatebridgetracker = `{
                     "type": "integer"
                 },
                 "claim_status": {
-                    "description": "ClaimStatus is a simplified claim-readiness summary, one of \"pending\", \"readyToClaim\",\n\"claimed\" or \"error\" — the same vocabulary and field name as TrackingData.ClaimStatus (see\ndomain.TrackingData.ClaimStatus for exactly how it is derived). \"error\" reports the\ndestination bridge contract's isClaimed() call itself failing (e.g. no bridge contract\naddress configured for the destination network) — callers must not read it as \"pending\".\nWhile unclaimed, \"readyToClaim\" vs \"pending\" is resolved from the tracker's own snapshot\nwhen Tracking is present, or directly against the bridge-service endpoints otherwise (see\ndomain.ActivityClaimChecker.IsReadyToClaim)",
-                    "type": "string"
+                    "description": "ClaimStatus is a simplified claim-readiness summary, one of \"pending\", \"readyToClaim\",\n\"claimed\", \"claimed_finalized\" or \"error\" — the same vocabulary and field name as\nTrackingData.ClaimStatus (see domain.TrackingData.ClaimStatus for exactly how it is\nderived). \"claimed_finalized\" is the only final state: \"claimed\" can still go back to\n\"readyToClaim\" or \"pending\" if a reorg removes the claim. \"error\" reports the destination\nbridge contract's isClaimed() call itself failing (e.g. no bridge contract address\nconfigured for the destination network) — callers must not read it as \"pending\". While\nunclaimed, \"readyToClaim\" vs \"pending\" is resolved from the tracker's own snapshot when\nTracking is present, or directly against the bridge-service endpoints otherwise (see\ndomain.ActivityClaimChecker.IsReadyToClaim). \"claimed_finalized\" is \"claimed\" once the\nbridge's and the claim's blocks are both final (see Finalized)",
+                    "type": "string",
+                    "enum": [
+                        "pending",
+                        "readyToClaim",
+                        "claimed",
+                        "claimed_finalized",
+                        "error"
+                    ]
                 },
                 "creation_timestamp": {
-                    "description": "CreationTimestamp is when this bridge was created (unix seconds): its origin deposit block\ntimestamp, or when the activity endpoint first cached it if the bridge service had not\npopulated that timestamp yet; it never changes after that",
+                    "description": "CreationTimestamp is when this bridge was created (unix seconds): its origin deposit block\ntimestamp, or when the activity endpoint first cached it if the bridge service had not\npopulated that timestamp yet; it only changes again if a reorg moves the bridge to another\nblock or transaction",
                     "type": "integer"
                 },
                 "errors": {
@@ -340,8 +506,12 @@ const docTemplatebridgetracker = `{
                         "type": "string"
                     }
                 },
+                "finalized": {
+                    "description": "Finalized is true when this item can no longer be changed by a reorg: its bridge is final\nand, if it is claimed, its claim is final too (claim_status \"claimed_finalized\"). Always\nserialized. Going from false to true does not change the response's Revision. An unclaimed\nitem with a final bridge is finalized too, and goes back to false if it gets claimed, until\nthat claim is final",
+                    "type": "boolean"
+                },
                 "last_updated_timestamp": {
-                    "description": "LastUpdatedTimestamp is when this item's claim/tracking state was last (re)checked (unix\nseconds), whether or not anything about it actually changed. Stops advancing once the\nbridge is claimed with its claim record fetched — nothing left to recheck",
+                    "description": "LastUpdatedTimestamp is when this item's claim/tracking state was last (re)checked (unix\nseconds), whether or not anything about it actually changed. Stops advancing once the item\nis settled (claim_status \"claimed_finalized\") — nothing left to recheck",
                     "type": "integer"
                 },
                 "source": {
@@ -362,7 +532,7 @@ const docTemplatebridgetracker = `{
             "type": "object",
             "properties": {
                 "bridges": {
-                    "description": "Bridges holds this page of the bridges found for FromAddress across every configured\nbridge service, most recent first (see CreationTimestamp), restricted to filterBridges\nand sliced to page_number/page_size",
+                    "description": "Bridges holds this page of the bridges found for the requested address across every\nconfigured bridge service, most recent first (see CreationTimestamp), restricted to\nfilterBridges and sliced to page_number/page_size",
                     "type": "array",
                     "items": {
                         "$ref": "#/definitions/api.ActivityItem"
@@ -373,7 +543,19 @@ const docTemplatebridgetracker = `{
                     "type": "integer"
                 },
                 "from_address": {
-                    "description": "FromAddress is the address requested",
+                    "description": "FromAddress is the address requested from GET /activity/from/{from_address}, matched against\neach bridge's from_address (the direct caller of the bridge contract). Always present in that\nendpoint's responses; omitted in GET /activity/txn_sender/{txn_sender}'s",
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "revision": {
+                    "description": "Revision is the requested owner's revision (see domain.ActivityRevisionReader: the same\naddress has an independent revision on each endpoint), an opaque string\nthat is a hash of the address's activity (e.g. \"v2:\" followed by hex), present in every\nresponse whatever filterBridges/page_number/page_size say: it covers all of the address's\nbridges, not just this page. It changes when a bridge is added or removed, changes\nclaim_status or is corrected after a reorg — wherever it sits in the sorted result — and it\ndoes NOT change when an item only goes from finalized=false to finalized=true. It is the\nsame after a restart and on every instance holding the same data. A client polls it with a\ncheap request (page_size=1), reloads the pages it has loaded when it differs from the one\nit holds, and checks it again after the last page; compare it for equality only. Always\nserialized; the empty-activity value \"v2:\" followed by 64 zeros for an address with no\nbridges",
+                    "type": "string",
+                    "example": "v2:0000000000000000000000000000000000000000000000000000000000000000"
+                },
+                "txn_sender": {
+                    "description": "TxnSender is the address requested from GET /activity/txn_sender/{txn_sender}, matched against\neach bridge's txn_sender (the EOA that signed the bridge transaction, tx.from). Always present\nin that endpoint's responses; omitted in GET /activity/from/{from_address}'s",
                     "type": "array",
                     "items": {
                         "type": "integer"
@@ -471,6 +653,10 @@ const docTemplatebridgetracker = `{
         "api.BridgeStatus": {
             "type": "object",
             "properties": {
+                "block_finalized": {
+                    "description": "BlockFinalized is whether BlockNumber is final on the origin network, i.e. it can no\nlonger be removed by a reorg. Always serialized (no omitempty): false means \"not final yet\n(or not known)\" — the client keeps polling until it turns true. The tracker sets it once it\nproves the bridge tx final in BlockNumber (finality resolver), or once the claim is final,\nwhich implies it; it never goes back to false",
+                    "type": "boolean"
+                },
                 "block_number": {
                     "description": "BlockNumber is the block, on the origin network, where the BridgeEvent was emitted",
                     "type": "integer"
@@ -504,7 +690,7 @@ const docTemplatebridgetracker = `{
                     "type": "string"
                 },
                 "error": {
-                    "description": "Error carries the error details when Status is types.StepStatusError, or\ntypes.StepStatusSkipped for the step whose real error triggered the claimed-bridge\nfallback — its own ErrorType/description are kept as-is. nil for every other step skipped\nalongside it, never itself attempted. Also set, with ErrorType types.StepErrorWarning, on a\nstep that completed normally (status stays \"done\") but whose resolver could not fully\nresolve some optional deterministic data of its own — informational only, not a reason\nthis step failed. nil for every other status",
+                    "description": "Error carries the error details when Status is types.StepStatusError, or\ntypes.StepStatusSkipped for the step whose real error triggered the claimed-bridge\nfallback — its own ErrorType/description are kept as-is. nil for every other step skipped\nalongside it, never itself attempted, and for a step skipped while it was only pending,\nwhich never failed. Also set, with ErrorType types.StepErrorWarning, on a\nstep that completed normally (status stays \"done\") but whose resolver could not fully\nresolve some optional deterministic data of its own — informational only, not a reason\nthis step failed. nil for every other status",
                     "allOf": [
                         {
                             "$ref": "#/definitions/types.ErrorStep"
@@ -515,13 +701,13 @@ const docTemplatebridgetracker = `{
                     "$ref": "#/definitions/github_com_agglayer_aggkit_bridgetracker_types.Duration"
                 },
                 "result": {
-                    "description": "Result is the data the step has produced so far; its shape depends on Step:\n*types.GERUpdateResult (StepWaitingGERUpdate), *types.InjectedGERResult\n(StepWaitingGERInjection), *types.LERUpdateResult (StepWaitingLERUpdate),\n*types.PendingInclusionResult (StepPendingInclusion), *types.CertificateData\n(StepCertificatePending), *types.L1SettledGERResult (StepWaitL1SettledGER),\n*types.L1InfoLeafAvailableResult (StepWaitingL1InfoLeafAvailable) or *types.ClaimResult\n(StepClaimed). nil until\nthe step produces one, and for steps that never do. Most steps only set this once Done,\nbut StepCertificatePending (Status still InProgress) may already carry the certificate's\ncurrent, not yet settled, status — see domain.ErrCertificateNotSettled"
+                    "description": "Result is the data the step has produced so far; its shape depends on Step:\n*types.GERUpdateResult (StepWaitingGERUpdate), *types.InjectedGERResult\n(StepWaitingGERInjection), *types.LERUpdateResult (StepWaitingLERUpdate),\n*types.PendingInclusionResult (StepPendingInclusion), *types.CertificateData\n(StepCertificatePending), *types.L1SettledGERResult or, while its own backwards search is\nstill in progress, *types.SettlementSearchProgress (StepWaitL1SettledGER),\n*types.L1InfoLeafAvailableResult (StepWaitingL1InfoLeafAvailable) or *types.ClaimResult\n(StepClaimed). nil until\nthe step produces one, and for steps that never do. Most steps only set this once Done,\nbut StepCertificatePending (Status still InProgress) may already carry the certificate's\ncurrent, not yet settled, status — see domain.ErrCertificateNotSettled"
                 },
                 "start_date": {
                     "type": "string"
                 },
                 "status": {
-                    "description": "Status is the string representation of the step's status (e.g. \"done\")",
+                    "description": "Status is the string representation of the step's status (e.g. \"done\"): \"pending\",\n\"inProgress\", \"done\", \"error\" or \"skipped\". \"skipped\" is a step before Claimed that the\ntracker had not verified when the bridge was found claimed on-chain; WaitingGERInjection and\nWaitingL1InfoLeafAvailable are filled in later (\"skipped\" -\u003e \"done\") while the claim is not\nfinal, as the destination's bridge service reports them, and WaitingClaim is \"done\" as soon\nas the claim is seen",
                     "type": "string"
                 },
                 "step_index": {
@@ -553,8 +739,15 @@ const docTemplatebridgetracker = `{
                     ]
                 },
                 "claim_status": {
-                    "description": "ClaimStatus is a simplified claim-readiness summary, one of \"pending\",\n\"readyToClaim\", \"claimed\" or \"error\" — see domain.TrackingData.ClaimStatus for exactly\nhow it is derived from TrackingStatus and the current step. For most clients this is all\nthat is needed to know whether the bridge can be claimed; TrackingStatus/AllSteps remain\nfor anything that needs the full detail",
-                    "type": "string"
+                    "description": "ClaimStatus is a simplified claim-readiness summary, one of \"pending\",\n\"readyToClaim\", \"claimed\", \"claimed_finalized\" or \"error\" — see\ndomain.TrackingData.ClaimStatus for exactly how it is derived from TrackingStatus and the\ncurrent step: \"claimed\" as soon as the destination bridge contract's isClaimed() reports\nthe claim (StepClaimed current, even while its claim record is not indexed yet).\n\"claimed_finalized\" is the only final state: \"claimed\" can still go back to\n\"readyToClaim\" or \"pending\" if a reorg removes the claim, and TrackingStatus only reads\n\"finished\" once it is \"claimed_finalized\". For most clients this is all that is needed to\nknow whether the bridge can be claimed; TrackingStatus/AllSteps remain for anything that\nneeds the full detail",
+                    "type": "string",
+                    "enum": [
+                        "pending",
+                        "readyToClaim",
+                        "claimed",
+                        "claimed_finalized",
+                        "error"
+                    ]
                 },
                 "error": {
                     "description": "Error mirrors whatever currently explains the bridge not progressing, if anything: a\nterminal give-up to even resolve it (e.g. the tx does not exist on the network or is\nnot a bridge transaction — TrackingStatus is Error and BridgeStatus/StepIndex/AllSteps\nstay nil forever), a transient FindBridge failure still being retried (TrackingStatus\nis unaffected), or the same error already nested in AllSteps[StepIndex].Error once the\nbridge is otherwise resolved. nil while nothing has failed",
@@ -563,6 +756,10 @@ const docTemplatebridgetracker = `{
                             "$ref": "#/definitions/types.ErrorStep"
                         }
                     ]
+                },
+                "log_index": {
+                    "description": "LogIndex is the log index of the BridgeEvent the request selected (?log_index, or the\nbridge's own block_pos in activity results); omitted for a tx-only request",
+                    "type": "integer"
                 },
                 "network_id": {
                     "description": "NetworkID is the network of the request (0 -\u003e Mainnet)",
@@ -616,10 +813,25 @@ const docTemplatebridgetracker = `{
                         1000000000,
                         60000000000,
                         3600000000000,
+                        -9223372036854775808,
+                        9223372036854775807,
                         1,
                         1000,
                         1000000,
-                        1000000000
+                        1000000000,
+                        60000000000,
+                        3600000000000,
+                        1,
+                        1000,
+                        1000000,
+                        1000000000,
+                        60000000000,
+                        1,
+                        1000,
+                        1000000,
+                        1000000000,
+                        60000000000,
+                        3600000000000
                     ],
                     "x-enum-varnames": [
                         "minDuration",
@@ -646,10 +858,25 @@ const docTemplatebridgetracker = `{
                         "Second",
                         "Minute",
                         "Hour",
+                        "minDuration",
+                        "maxDuration",
                         "Nanosecond",
                         "Microsecond",
                         "Millisecond",
-                        "Second"
+                        "Second",
+                        "Minute",
+                        "Hour",
+                        "Nanosecond",
+                        "Microsecond",
+                        "Millisecond",
+                        "Second",
+                        "Minute",
+                        "Nanosecond",
+                        "Microsecond",
+                        "Millisecond",
+                        "Second",
+                        "Minute",
+                        "Hour"
                     ]
                 }
             }
@@ -662,6 +889,11 @@ const docTemplatebridgetracker = `{
                     "description": "Amount of tokens being bridged",
                     "type": "string",
                     "example": "1000000000000000000"
+                },
+                "block_finalized": {
+                    "description": "BlockFinalized reports whether the block of this item is finalized (reorg-safe) on its network.\nIt is omitted when the syncer that served the item cannot determine it.",
+                    "type": "boolean",
+                    "example": true
                 },
                 "block_num": {
                     "description": "Block number where the bridge event was recorded",
@@ -753,6 +985,11 @@ const docTemplatebridgetracker = `{
                     "description": "Amount claimed",
                     "type": "string",
                     "example": "1000000000000000000"
+                },
+                "block_finalized": {
+                    "description": "BlockFinalized reports whether the block of this item is finalized (reorg-safe) on its network.\nIt is omitted when the syncer that served the item cannot determine it.",
+                    "type": "boolean",
+                    "example": true
                 },
                 "block_num": {
                     "description": "Block number where the claim was processed",

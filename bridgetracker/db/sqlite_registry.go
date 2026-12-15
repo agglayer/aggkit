@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"slices"
 	"sync"
@@ -60,11 +61,26 @@ type BlockHashVerifier interface {
 	CanonicalBlockHash(ctx context.Context, networkID uint32, blockNumber uint64) (common.Hash, error)
 }
 
-// trackedBridgeRow is the tracked_bridge row shape (see migrations/bridgetracker0001.sql),
-// mapped through meddler like the rest of the repo's SQLite storage
+// txOnlyLogIndex is the tracked_bridge.log_index of a tx-only TrackingID (no LogSelector set,
+// see domain.LogSelector) — and of every row written before bridgetracker0009 added the column
+const txOnlyLogIndex int64 = -1
+
+// logIndexColumn is the tracked_bridge.log_index id is stored under: its selected log index, or
+// txOnlyLogIndex for a tx-only id. Part of the primary key, so the bridges of a tx that emitted
+// several BridgeEvents each get their own row
+func logIndexColumn(id domain.TrackingID) int64 {
+	if id.Log.Set {
+		return int64(id.Log.Index)
+	}
+	return txOnlyLogIndex
+}
+
+// trackedBridgeRow is the tracked_bridge row shape (see migrations/bridgetracker0001.sql,
+// bridgetracker0009.sql), mapped through meddler like the rest of the repo's SQLite storage
 type trackedBridgeRow struct {
 	NetworkID         uint32      `meddler:"network_id"`
 	TxHash            common.Hash `meddler:"tx_hash,hash"`
+	LogIndex          int64       `meddler:"log_index"`
 	SchemaVersion     int         `meddler:"schema_version"`
 	ClaimStatus       string      `meddler:"claim_status"`
 	OriginBlockNumber uint64      `meddler:"origin_block_number"`
@@ -82,9 +98,13 @@ type trackedBridgeData struct {
 	Steps []domain.BridgeStepPath
 }
 
-// id reconstructs the TrackingID the row was stored under
+// id reconstructs the TrackingID the row was stored under (see logIndexColumn)
 func (row *trackedBridgeRow) id() domain.TrackingID {
-	return domain.TrackingID{NetworkID: row.NetworkID, TxHash: row.TxHash}
+	id := domain.TrackingID{NetworkID: row.NetworkID, TxHash: row.TxHash}
+	if row.LogIndex >= 0 && row.LogIndex <= math.MaxUint32 {
+		id.Log = domain.LogIndex(uint32(row.LogIndex))
+	}
+	return id
 }
 
 // decode unmarshals Data into its tx/steps parts
@@ -214,7 +234,8 @@ func (r *sqliteRegistry) Close() error {
 func (r *sqliteRegistry) selectRow(id domain.TrackingID) (*trackedBridgeRow, error) {
 	var row trackedBridgeRow
 	err := meddler.QueryRow(r.db, &row,
-		"SELECT * FROM tracked_bridge WHERE network_id = ? AND tx_hash = ?", id.NetworkID, id.TxHash.Hex())
+		"SELECT * FROM tracked_bridge WHERE network_id = ? AND tx_hash = ? AND log_index = ?",
+		id.NetworkID, id.TxHash.Hex(), logIndexColumn(id))
 	if err != nil {
 		return nil, aggkitdb.ReturnErrNotFound(err)
 	}
@@ -247,18 +268,26 @@ func (r *sqliteRegistry) selectFreshRow(id domain.TrackingID) (*trackedBridgeRow
 // it as a cache miss self-heals it on the next registration instead of wedging every caller
 // that reads it forever), or, once resolved and with a BlockHashVerifier configured, its
 // persisted origin block hash no longer matches the chain's current canonical hash at
-// origin_block_number — a bridge accepted on a block since reorged out. A verifier error (e.g.
+// origin_block_number — a bridge accepted on a block since reorged out. A row whose origin block
+// is already known final (BridgeInfo.BlockFinalized) is never checked. This is the check on
+// reload; while a bridge is supervised the engine itself re-checks its origin on every tick
+// (domain.CheckOrigin), with either registry. A verifier error (e.g.
 // the origin RPC briefly unreachable) is not itself evidence of a reorg, so it is logged and row
 // is trusted as fresh rather than discarding the whole cache over a transient hiccup
 func (r *sqliteRegistry) rowIsStale(id domain.TrackingID, row *trackedBridgeRow) bool {
 	if row.staleSchema() {
 		return true
 	}
-	if _, _, err := row.decode(); err != nil {
+	tx, _, err := row.decode()
+	if err != nil {
 		r.logger.Warnf("bridgetracker: row for %s failed to decode, discarding: %v", id, err)
 		return true
 	}
 	if r.verifier == nil || row.OriginBlockNumber == 0 {
+		return false
+	}
+	if tx.Info != nil && tx.Info.BlockFinalized {
+		// the origin block is final (see domain.CheckOrigin): no reorg can remove it, no need to ask
 		return false
 	}
 
@@ -288,6 +317,7 @@ func (r *sqliteRegistry) freshRow(id domain.TrackingID, now time.Time) (*tracked
 	return &trackedBridgeRow{
 		NetworkID:     id.NetworkID,
 		TxHash:        id.TxHash,
+		LogIndex:      logIndexColumn(id),
 		SchemaVersion: trackedBridgeSchemaVersion,
 		ClaimStatus:   tracking.ClaimStatus().String(),
 		UpdatedAt:     now.Unix(),
@@ -356,10 +386,10 @@ func (r *sqliteRegistry) create(id domain.TrackingID) (*trackedBridgeRow, error)
 	}
 	_, insertErr := r.db.Exec(
 		`INSERT INTO tracked_bridge
-			(network_id, tx_hash, schema_version, claim_status,
+			(network_id, tx_hash, log_index, schema_version, claim_status,
 			 origin_block_number, origin_block_hash, updated_at, last_access, terminal_since, data)
-		 VALUES (?, ?, ?, ?, 0, ?, ?, ?, 0, ?)`,
-		row.NetworkID, row.TxHash.Hex(), row.SchemaVersion, row.ClaimStatus,
+		 VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, 0, ?)`,
+		row.NetworkID, row.TxHash.Hex(), row.LogIndex, row.SchemaVersion, row.ClaimStatus,
 		common.Hash{}.Hex(), row.UpdatedAt, row.LastAccess, row.Data)
 	if insertErr == nil {
 		r.numEntries++
@@ -390,9 +420,9 @@ func (r *sqliteRegistry) overwriteStaleRow(id domain.TrackingID, row *trackedBri
 		`UPDATE tracked_bridge SET
 			schema_version = ?, claim_status = ?, origin_block_number = 0, origin_block_hash = ?,
 			updated_at = ?, last_access = ?, terminal_since = 0, data = ?
-		 WHERE network_id = ? AND tx_hash = ?`,
+		 WHERE network_id = ? AND tx_hash = ? AND log_index = ?`,
 		row.SchemaVersion, row.ClaimStatus, common.Hash{}.Hex(), row.UpdatedAt, row.LastAccess, row.Data,
-		id.NetworkID, id.TxHash.Hex(),
+		id.NetworkID, id.TxHash.Hex(), logIndexColumn(id),
 	); err != nil {
 		return fmt.Errorf("replacing stale tracked_bridge row for %s: %w", id, err)
 	}
@@ -404,7 +434,8 @@ func (r *sqliteRegistry) overwriteStaleRow(id domain.TrackingID, row *trackedBri
 func (r *sqliteRegistry) selectRowIgnoringSchema(id domain.TrackingID) (*trackedBridgeRow, error) {
 	var row trackedBridgeRow
 	err := meddler.QueryRow(r.db, &row,
-		"SELECT * FROM tracked_bridge WHERE network_id = ? AND tx_hash = ?", id.NetworkID, id.TxHash.Hex())
+		"SELECT * FROM tracked_bridge WHERE network_id = ? AND tx_hash = ? AND log_index = ?",
+		id.NetworkID, id.TxHash.Hex(), logIndexColumn(id))
 	if err != nil {
 		return nil, aggkitdb.ReturnErrNotFound(err)
 	}
@@ -415,8 +446,8 @@ func (r *sqliteRegistry) selectRowIgnoringSchema(id domain.TrackingID) (*tracked
 // how little Get callers can do about a bookkeeping write failing when the read itself succeeded
 func (r *sqliteRegistry) touchLastAccess(id domain.TrackingID, now time.Time) {
 	if _, err := r.db.Exec(
-		"UPDATE tracked_bridge SET last_access = ? WHERE network_id = ? AND tx_hash = ?",
-		now.Unix(), id.NetworkID, id.TxHash.Hex(),
+		"UPDATE tracked_bridge SET last_access = ? WHERE network_id = ? AND tx_hash = ? AND log_index = ?",
+		now.Unix(), id.NetworkID, id.TxHash.Hex(), logIndexColumn(id),
 	); err != nil {
 		r.logger.Warnf("bridgetracker: touching last_access of %s: %v", id, err)
 	}
@@ -574,7 +605,8 @@ func (r *sqliteRegistry) UpdateTrackingBridgeTx(id domain.TrackingID, tx domain.
 	if err != nil {
 		return err
 	}
-	return r.writeTracking(id, row, tx, steps)
+	// a tx without Info has no path: its steps are dropped (see domain.ResetBridgeTx)
+	return r.writeTracking(id, row, tx, domain.StepsForTx(tx, steps))
 }
 
 // UpdateTracking implements domain.SupervisedStore: the merged steps and tx are written with a
@@ -601,7 +633,7 @@ func (r *sqliteRegistry) UpdateTracking(
 		// rule as UpdateTrackingStep)
 		steps = domain.MergeSteps(steps, allSteps)
 	}
-	return r.writeTracking(id, row, tx, steps)
+	return r.writeTracking(id, row, tx, domain.StepsForTx(tx, steps))
 }
 
 // writeTracking overwrites row's tx and steps with one UPDATE, recomputing claim_status and
@@ -619,8 +651,15 @@ func (r *sqliteRegistry) writeTracking(
 
 	now := r.now()
 	terminalSince := row.TerminalSince
-	if terminalSince == 0 && tracking.IsTerminal() {
+	switch {
+	case terminalSince == 0 && tracking.IsTerminal():
 		terminalSince = now.Unix()
+	case !tracking.IsTerminal():
+		// only a row written before agglayer/aggkit#1970 can get here with terminal_since set: a
+		// claim that is not final was terminal back then, and is supervised again now (see
+		// GetTrackerActives). Clearing it keeps "terminal_since != 0 iff terminal" true afterwards,
+		// also if a reorg moves the bridge back
+		terminalSince = 0
 	}
 	var originBlockNumber uint64
 	originBlockHash := common.Hash{}
@@ -638,10 +677,10 @@ func (r *sqliteRegistry) writeTracking(
 		`UPDATE tracked_bridge SET
 			claim_status = ?, origin_block_number = ?, origin_block_hash = ?,
 			updated_at = ?, terminal_since = ?, data = ?
-		 WHERE network_id = ? AND tx_hash = ?`,
+		 WHERE network_id = ? AND tx_hash = ? AND log_index = ?`,
 		tracking.ClaimStatus().String(), originBlockNumber, originBlockHash.Hex(),
 		now.Unix(), terminalSince, data,
-		id.NetworkID, id.TxHash.Hex(),
+		id.NetworkID, id.TxHash.Hex(), logIndexColumn(id),
 	); err != nil {
 		return fmt.Errorf("updating tracked_bridge row for %s: %w", id, err)
 	}
@@ -683,8 +722,8 @@ func (r *sqliteRegistry) UpdateTrackingStep(id domain.TrackingID, stepIndex uint
 	}
 	now := r.now()
 	if _, err := r.db.Exec(
-		"UPDATE tracked_bridge SET data = ?, updated_at = ? WHERE network_id = ? AND tx_hash = ?",
-		data, now.Unix(), id.NetworkID, id.TxHash.Hex(),
+		"UPDATE tracked_bridge SET data = ?, updated_at = ? WHERE network_id = ? AND tx_hash = ? AND log_index = ?",
+		data, now.Unix(), id.NetworkID, id.TxHash.Hex(), logIndexColumn(id),
 	); err != nil {
 		return fmt.Errorf("updating tracked_bridge row for %s: %w", id, err)
 	}
@@ -695,15 +734,20 @@ func (r *sqliteRegistry) UpdateTrackingStep(id domain.TrackingID, stepIndex uint
 // (terminal_since = 0), optionally filtered to one network. A row that fails to decode (stale
 // schema, or corrupted data — see rowIsStale) is skipped and logged rather than failing the
 // whole call: the engine's poll tick calls this every tick, so one bad row must never wedge
-// resolution for every other bridge forever
+// resolution for every other bridge forever. Rows with claim_status "claimed" are active too,
+// whatever their terminal_since: a claim that is not final is supervised until it is (see
+// domain.TrackingData.IsFinal), but rows written before agglayer/aggkit#1970 stamped it terminal
+// (writeTracking clears it on their next write)
 func (r *sqliteRegistry) GetTrackerActives(networkID *uint32) ([]*domain.TrackingData, error) {
+	const activeRows = "(terminal_since = 0 OR claim_status = ?)"
+	claimed := types.TrackerClaimStatusClaimed.String()
 	var rows []*trackedBridgeRow
 	var err error
 	if networkID != nil {
 		err = meddler.QueryAll(r.db, &rows,
-			"SELECT * FROM tracked_bridge WHERE terminal_since = 0 AND network_id = ?", *networkID)
+			"SELECT * FROM tracked_bridge WHERE "+activeRows+" AND network_id = ?", claimed, *networkID)
 	} else {
-		err = meddler.QueryAll(r.db, &rows, "SELECT * FROM tracked_bridge WHERE terminal_since = 0")
+		err = meddler.QueryAll(r.db, &rows, "SELECT * FROM tracked_bridge WHERE "+activeRows, claimed)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("listing active tracked bridges: %w", err)
@@ -788,7 +832,8 @@ func (r *sqliteRegistry) PruneIdle(time.Time) (int, error) {
 // call for an id that is not currently registered (no-op); a failure is logged, not propagated,
 // same as touchLastAccess's own best-effort bookkeeping writes
 func (r *sqliteRegistry) Forget(id domain.TrackingID) {
-	res, err := r.db.Exec("DELETE FROM tracked_bridge WHERE network_id = ? AND tx_hash = ?", id.NetworkID, id.TxHash.Hex())
+	res, err := r.db.Exec("DELETE FROM tracked_bridge WHERE network_id = ? AND tx_hash = ? AND log_index = ?",
+		id.NetworkID, id.TxHash.Hex(), logIndexColumn(id))
 	if err != nil {
 		r.logger.Warnf("bridgetracker: forgetting %s: %v", id, err)
 		return

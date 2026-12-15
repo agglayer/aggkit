@@ -46,7 +46,31 @@ AllowNetworkIDs = []
 
 [BridgeServiceFinder.RPCURLs]
 
+# Extra HTTP headers sent on every request to a network's bridge service, for one that sits behind
+# an authenticating reverse proxy. The values are secrets. See docs/bridgetracker.md
+[BridgeServiceFinder.BridgeHeaders]
+
+# Per-network override of HealthCheckPath
+[BridgeServiceFinder.HealthCheckPaths]
+
 [BridgeServiceFinder.BridgeAddress]
+
+# Limits of the requests the PROXY component forwards to the bridge services. Without them a
+# backend that accepts a request and never answers holds the request (and its connections) for as
+# long as the client stays connected. A request over a limit is answered 504 (or, if its response
+# already started, its connection is aborted).
+[Proxy]
+# UpstreamResponseHeaderTimeout: how long to wait, once the request is sent to a bridge service, for
+# its response headers. Keep it below [REST] WriteTimeout. 0 disables it.
+UpstreamResponseHeaderTimeout = "30s"
+# UpstreamRequestTimeout: total budget of a proxied request, from connecting to the last byte of the
+# response body (so it also bounds a backend that stalls halfway through its answer). Keep it below
+# [REST] WriteTimeout, and above the slowest legitimate bridge service response. 0 disables it.
+UpstreamRequestTimeout = "2m"
+# UpstreamMaxConnsPerHost: maximum connections (idle, dialing and in use) to each bridge service;
+# more requests wait for a free one, up to UpstreamRequestTimeout. Up to this many idle ones are kept for
+# reuse. 0 means no limit.
+UpstreamMaxConnsPerHost = 256
 
 [REST]
 Host = "0.0.0.0"
@@ -100,13 +124,14 @@ RetentionPeriod = "10m"
 # not stay in memory forever. Only enforced by the default in-memory adapter -- see DBPath.
 IdleTimeout = "30m"
 
-# ActivityIdleTimeout: how long a from_address's activity cache (GET /activity/from/{address})
-# stays supervised with no request for it, before being forgotten entirely -- same idea as
-# IdleTimeout, a separate knob because it governs a different cache.
+# ActivityIdleTimeout: how long an address's activity cache (GET /activity/from/{address} or
+# GET /activity/txn_sender/{address}, each lookup aged on its own) stays supervised with no request
+# for it, before being forgotten entirely -- same idea as IdleTimeout, a separate knob because it
+# governs a different cache.
 ActivityIdleTimeout = "30m"
 
-# ActivityPollInterval: how often the activity engine refreshes every supervised from_address in
-# the background, independent of any incoming request.
+# ActivityPollInterval: how often the activity engine refreshes every supervised address (of both
+# activity endpoints) in the background, independent of any incoming request.
 ActivityPollInterval = "30s"
 
 # MetricsSampleInterval: how often the Prometheus gauges (bridgetracker_cache_size_bytes,
@@ -114,15 +139,15 @@ ActivityPollInterval = "30s"
 # [Prometheus] is enabled.
 MetricsSampleInterval = "15s"
 
-# ActivityRegisterResolveTimeout: how long the first request for a freshly registered
-# from_address waits for the activity engine's immediate refresh attempt before answering, so it
-# has a shot at real data instead of an empty result; a lookup of an already-registered address
-# never waits.
+# ActivityRegisterResolveTimeout: how long the first request for a freshly registered address
+# (on either activity endpoint) waits for the activity engine's immediate refresh attempt before
+# answering, so it has a shot at real data instead of an empty result; a lookup of an
+# already-registered address never waits.
 ActivityRegisterResolveTimeout = "10s"
 
-# ActivityMaxConcurrentRefreshes: how many supervised addresses the activity engine's poll tick
-# refreshes at once -- each refresh is a full multi-network scan, so this is kept lower than
-# MaxConcurrentResolutions.
+# ActivityMaxConcurrentRefreshes: how many supervised addresses (an address watched on both
+# activity endpoints counts twice) the activity engine's poll tick refreshes at once -- each
+# refresh is a full multi-network scan, so this is kept lower than MaxConcurrentResolutions.
 ActivityMaxConcurrentRefreshes = 10
 
 # RegisterResolveTimeout: how long the first request for a freshly registered tx waits for the
@@ -130,11 +155,44 @@ ActivityMaxConcurrentRefreshes = 10
 # instead of the bare "registered" state; a lookup of an already-registered tx never waits.
 RegisterResolveTimeout = "3s"
 
+# ClaimStateTTL: how long the tracker reuses a bridge's claim state (isClaimed() on the
+# destination bridge contract) before asking again. The activity refresh always asks on-chain and
+# writes its result into the same shared state, which also makes the tracker re-evaluate a bridge
+# whose claim state changed right away.
+ClaimStateTTL = "10s"
+
+# DeveloperMode: enables the developer-mode features of the tracker API. Today that is the
+# flush_cache=true query parameter (tx status, its WebSocket and activity endpoints), a debugging
+# aid that discards the cached state behind the request. Keep it false in production: the
+# parameter is then ignored and the request is served from the cache.
+DeveloperMode = false
+
 # L1BlockFinality / L2BlockFinality: the finality a bridge's creating tx receipt must reach on
 # L1/L2 before the tracker accepts it, so a later reorg cannot leave it permanently following an
 # orphaned deposit (a resolved bridge is never re-checked).
 L1BlockFinality = "LatestBlock"
 L2BlockFinality = "LatestBlock"
+
+# L1FinalizedBlock / L2FinalizedBlock: the block the proxy considers finalized on L1/L2, i.e. a
+# bridge or claim mined in a block at or below it is final. Only used when the bridge service does
+# not say whether an entry is final (block_finalized omitted: bridge service older than #1921,
+# block stored without hash, syncer unavailable or mid-reorg...): the proxy then looks up the
+# receipt of the entry's tx and checks it is in the reported block and that block is at or below
+# this one. An explicit block_finalized from the bridge service always wins over it.
+# Separate from L1BlockFinality / L2BlockFinality above, which only decide when a receipt is
+# accepted. Accepts "FinalizedBlock", "SafeBlock" or "LatestBlock/-N".
+#
+# NOT RECOMMENDED: anything other than "FinalizedBlock". The guarantee that a final bridge or claim
+# is never reorged out is only given for the "finalized" tag (it is given at another level, not by
+# the proxy); the proxy logs a warning at startup for any other value.
+L1FinalizedBlock = "FinalizedBlock"
+L2FinalizedBlock = "FinalizedBlock"
+
+# FinalizedBlockByNetwork (optional): overrides L1FinalizedBlock / L2FinalizedBlock for the listed
+# networks (networkID = block), e.g. an L2 whose RPC does not serve the "finalized" tag. Same
+# recommendation: do not use anything but "FinalizedBlock". Example, in its own table:
+#   [Tracker.FinalizedBlockByNetwork]
+#   3 = "SafeBlock"
 
 # MaxTrackedBridges: caps the supervised list (in-memory or SQLite-backed, see DBPath); a
 # request beyond it fails instead of registering the bridge -- reaching the cap never evicts an
@@ -155,18 +213,19 @@ MaxConcurrentResolutions = 50
 
 [Tracker.ActivitySourceBridgeService]
 # PageSize: page size used while paging through a network's own GET /bridge/v1/bridges scanning
-# for a given from_address.
+# for a given from_address or txn_sender.
 PageSize = 100
 
-# MaxConcurrentNetworkScans: how many networks GET /activity/from/{address} scans at once --
-# each one, in turn, queries this bridge-service source and the RPC fallback concurrently, so the
-# actual number of in-flight calls is up to twice this.
+# MaxConcurrentNetworkScans: how many networks an activity refresh (GET /activity/from/{address},
+# GET /activity/txn_sender/{address}) scans at once -- each one, in turn, queries this
+# bridge-service source and the RPC fallback concurrently, so the actual number of in-flight calls
+# is up to twice this.
 MaxConcurrentNetworkScans = 10
 
 [Tracker.ActivitySourceRPC]
-# Enabled: when true, GET /activity/from/{address} additionally scans each network's own bridge
+# Enabled: when true, the activity endpoints additionally scan each network's own bridge
 # contract directly via RPC over [RangeFromBlock, RangeToBlock], in parallel with
-# ActivitySourceBridgeService, and merges in whatever bridges that bridge service has not indexed
+# ActivitySourceBridgeService, and merge in whatever bridges that bridge service has not indexed
 # yet -- a safety net for a bridge just submitted while the bridge service is lagging or
 # resyncing (agglayer/aggkit#1837). false disables the fallback entirely (bridge-service-only,
 # today's behavior).

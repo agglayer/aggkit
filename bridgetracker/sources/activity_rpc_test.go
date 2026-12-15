@@ -54,14 +54,14 @@ func expectRange(client *mocks.EthClienter, from, to uint64) {
 		Return(&aggkittypes.BlockHeader{Number: to}, nil)
 }
 
-// expectTxSender stubs client's eth_getTransactionByHash Call so ExtractTxnAddresses' fast path
+// expectTxSender stubs client's eth_getTransactionByHash CallContext so ExtractTxnAddresses' fast path
 // resolves sender straight off the transaction (one sent directly to the bridge contract), with
 // no debug_traceTransaction needed.
 func expectTxSender(t *testing.T, client *mocks.EthClienter, sender common.Address) {
 	t.Helper()
 	client.EXPECT().
-		Call(mock.Anything, bridgesync.GetTransactionByHashEndpoint, mock.Anything).
-		Run(func(result any, _ string, _ ...any) {
+		CallContext(mock.Anything, mock.Anything, bridgesync.GetTransactionByHashEndpoint, mock.Anything).
+		Run(func(_ context.Context, result any, _ string, _ ...any) {
 			tx, ok := result.(*bridgesync.Transaction)
 			require.True(t, ok)
 			tx.FromRaw = sender.Hex()
@@ -86,7 +86,7 @@ func TestActivityRPCScanner_BridgesFrom_EmptyWindow(t *testing.T) {
 	expectRange(client, 200, 100) // from (200) > to (100)
 	scanner := newActivityRPCScannerForTest(t, client)
 
-	result, err := scanner.BridgesFrom(t.Context(), activityRPCTestNetworkID, common.HexToAddress(testFromAddress))
+	result, err := scanner.BridgesFrom(t.Context(), activityRPCTestNetworkID, testFromOwner)
 	require.NoError(t, err)
 	require.Empty(t, result.Bridges)
 	require.Equal(t, uint64(200), result.FromBlock)
@@ -108,7 +108,7 @@ func TestActivityRPCScanner_BridgesFrom_MatchingBridge(t *testing.T) {
 		Return(&gethtypes.Header{Time: testBlockTimestamp}, nil)
 
 	scanner := newActivityRPCScannerForTest(t, client)
-	result, err := scanner.BridgesFrom(t.Context(), activityRPCTestNetworkID, common.HexToAddress(testFromAddress))
+	result, err := scanner.BridgesFrom(t.Context(), activityRPCTestNetworkID, testFromOwner)
 	require.NoError(t, err)
 	require.Len(t, result.Bridges, 1)
 	items := result.Bridges
@@ -131,7 +131,7 @@ func TestActivityRPCScanner_BridgesFrom_FiltersOtherSenders(t *testing.T) {
 	expectTxSender(t, client, common.HexToAddress("0x2222222222222222222222222222222222222222"))
 
 	scanner := newActivityRPCScannerForTest(t, client)
-	result, err := scanner.BridgesFrom(t.Context(), activityRPCTestNetworkID, common.HexToAddress(testFromAddress))
+	result, err := scanner.BridgesFrom(t.Context(), activityRPCTestNetworkID, testFromOwner)
 	require.NoError(t, err)
 	require.Empty(t, result.Bridges)
 }
@@ -144,6 +144,6 @@ func TestActivityRPCScanner_BridgesFrom_FilterLogsError(t *testing.T) {
 	client.EXPECT().FilterLogs(mock.Anything, mock.Anything).Return(nil, errors.New("rpc unavailable"))
 
 	scanner := newActivityRPCScannerForTest(t, client)
-	_, err := scanner.BridgesFrom(t.Context(), activityRPCTestNetworkID, common.HexToAddress(testFromAddress))
+	_, err := scanner.BridgesFrom(t.Context(), activityRPCTestNetworkID, testFromOwner)
 	require.ErrorContains(t, err, "rpc unavailable")
 }

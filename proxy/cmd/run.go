@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"slices"
 	"syscall"
 
 	"github.com/agglayer/aggkit"
@@ -13,6 +14,7 @@ import (
 	"github.com/agglayer/aggkit/bridgeservicefinder"
 	"github.com/agglayer/aggkit/bridgetracker"
 	bridgetrackerdb "github.com/agglayer/aggkit/bridgetracker/db"
+	"github.com/agglayer/aggkit/bridgetracker/finality"
 	"github.com/agglayer/aggkit/bridgetracker/sources"
 	aggkitcommon "github.com/agglayer/aggkit/common"
 	"github.com/agglayer/aggkit/etherman"
@@ -47,6 +49,14 @@ func start(cliCtx *cli.Context) error {
 
 	if err := cfg.L1RPC.Validate(); err != nil {
 		return fmt.Errorf("invalid L1RPC config: %w", err)
+	}
+
+	// Validated here, with the rest of the configuration, so an invalid [Proxy] section stops the
+	// binary before any component starts
+	if slices.Contains(components, proxyconfig.PROXY) {
+		if err := cfg.Proxy.Validate(); err != nil {
+			return fmt.Errorf("invalid Proxy config: %w", err)
+		}
 	}
 
 	log.Init(cfg.Log)
@@ -146,11 +156,17 @@ func runBridgeServiceFinder(
 // the per-network bridge service resolved by the finder.
 func runProxy(
 	_ context.Context,
-	_ *proxyconfig.Config,
+	cfg *proxyconfig.Config,
 	finder bridgeservicefinder.Finder,
 	restServer *proxy.RESTServer,
 ) {
-	svc := proxy.New(proxy.Config{Logger: log.WithFields("module", "proxy")}, finder)
+	proxyCfg := cfg.Proxy // validated by start
+	for _, warning := range proxyCfg.Warnings(cfg.REST.WriteTimeout.Duration) {
+		log.Warn(warning)
+	}
+	proxyCfg.Logger = log.WithFields("module", "proxy")
+
+	svc := proxy.New(proxyCfg, finder)
 	restServer.Register(svc)
 	log.Info("proxy component started")
 }
@@ -199,6 +215,24 @@ func (v rpcClientsBlockHashVerifier) CanonicalBlockHash(
 		return common.Hash{}, err
 	}
 	return common.Hash{}, fmt.Errorf("no header or error reported for block %d on network %d", blockNumber, networkID)
+}
+
+// newFinalityResolver builds the finality.Resolver of the tracker: the block the proxy considers
+// finalized on each network comes from the [Tracker] L1FinalizedBlock / L2FinalizedBlock /
+// FinalizedBlockByNetwork settings (see bridgetracker.Config.FinalizedBlockFor), and every value
+// other than the recommended FinalizedBlock is warned about
+func newFinalityResolver(cfg bridgetracker.Config, clients sources.EthClientResolver) *finality.RPCResolver {
+	for _, warning := range cfg.FinalizedBlockWarnings() {
+		log.Warn(warning)
+	}
+	resolver, err := finality.NewRPCResolver(clients, finality.Config{
+		FinalizedBlock: cfg.FinalizedBlockFor,
+		Logger:         log.WithFields("module", "bridgetracker-finality"),
+	})
+	if err != nil {
+		log.Fatalf("failed to create block finality resolver: %v", err)
+	}
+	return resolver
 }
 
 // closeOnShutdown closes v once ctx is done, if v implements io.Closer — a no-op for the
@@ -279,24 +313,39 @@ func runTracker(
 		trackerCfg.L1BlockFinality, trackerCfg.L2GlobalExitRootAddress, trackerCfg.L2InjectionLookbackBlocks,
 		log.WithFields("module", "bridgetracker-gersource"))
 
+	// Decides whether a bridge or claim reported by a bridge service is final (see finality.Resolver):
+	// block_finalized when the bridge service sends it, a receipt lookup otherwise. The tracker engine
+	// uses it for the finality of the origin bridge and of the claim, which closes a tracking (#1970).
+	finalityResolver := newFinalityResolver(trackerCfg, rpcClients)
+
 	// GET /activity/from/{from_address} scans every network the finder knows about (via
 	// finder.NetworkIDs) for bridges sent by an address, and resolves their claim state through
 	// the same per-network JSON-RPC clients plus the finder's own BridgeAddress resolution
 	// (see BridgeServiceFinder.BridgeAddress, distinct from Tracker.BridgeAddrs above)
+	//
+	// Both the activity endpoint and the tracker engine ask isClaimed() through one shared claim
+	// state (agglayer/aggkit#2020): the activity refresh always asks on-chain and writes the result,
+	// the tracker reuses it for ClaimStateTTL, and each engine re-evaluates a bridge right away when
+	// the other one sees its claim state change
+	claimStates := sources.NewClaimStateCache(finder, rpcClients, trackerCfg.ClaimStateTTL.Duration)
+	trackerCfg.ClaimStates = claimStates
 	activitySource, err := sources.NewActivitySource(
 		finder, rpcClients, log.WithFields("module", "bridgetracker-activitysource"),
-		trackerCfg.ActivitySourceBridgeService, trackerCfg.ActivitySourceRPC)
+		trackerCfg.ActivitySourceBridgeService, trackerCfg.ActivitySourceRPC, claimStates)
 	if err != nil {
 		log.Fatalf("failed to create activity source: %v", err)
 	}
 	trackerCfg.ActivityScanner = activitySource
 	trackerCfg.ActivityClaims = activitySource
+	// The activity entries settle (claimed_finalized, finalized) only once the bridge and claim
+	// blocks are final, as decided by the finality resolver (agglayer/aggkit#1968, #1969)
+	trackerCfg.ActivityFinality = finalityResolver
 	// Same DBPath switch as newTrackerRegistry: a SQLite-backed activity store survives a
 	// restart instead of re-scanning/re-checking every bridge's claim state from scratch. It
 	// shares registry as its supervised store (see bridgetrackerdb.NewSQLiteActivityStore).
 	if trackerCfg.DBPath != "" {
 		activity, err := bridgetrackerdb.NewSQLiteActivityStore(
-			trackerCfg.DBPath, activitySource, activitySource, registry, trackerCfg.Logger)
+			trackerCfg.DBPath, activitySource, activitySource, registry, finalityResolver, trackerCfg.Logger)
 		if err != nil {
 			log.Fatalf("failed to create sqlite-backed activity store at %s: %v", trackerCfg.DBPath, err)
 		}
@@ -338,11 +387,15 @@ func runTracker(
 				GERs:                   gerSource,
 				WaitingGERUpdateSource: gerSource,
 				LERs:                   lerSource,
-				ClaimChecker:           sources.NewClaimChecker(finder, rpcClients),
+				ClaimChecker:           sources.NewClaimChecker(claimStates),
+				ClaimStateChanges:      claimStates,
 				Claims:                 sources.NewClaimSource(finder),
 				Settlement: sources.NewSettlementSource(
 					rpcClients, trackerCfg.L1BlockFinality, trackerCfg.L1GlobalExitRootAddress),
 				SettlementHistory: certificateSource,
+				OriginBlocks:      rpcClientsBlockHashVerifier{clients: rpcClients},
+				Finality:          finalityResolver,
+				InjectedGERs:      gerSource,
 			}
 		}(),
 	)
@@ -362,6 +415,7 @@ func runTracker(
 				PollInterval:           trackerCfg.ActivityPollInterval.Duration,
 				MaxConcurrentRefreshes: trackerCfg.ActivityMaxConcurrentRefreshes,
 				IdleTimeout:            trackerCfg.ActivityIdleTimeout.Duration,
+				ClaimStateChanges:      claimStates,
 			},
 			log.WithFields("module", "bridgetracker-activity-engine"),
 			activity,

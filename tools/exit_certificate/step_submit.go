@@ -43,7 +43,8 @@ func RunStepSubmit(ctx context.Context, cfg *Config, cert *agglayertypes.Certifi
 
 // runStepSubmit is the client-injectable core of RunStepSubmit (tests pass an agglayer client mock in
 // place of the real gRPC client). It rejects submission while a non-closed certificate is pending,
-// captures the latest L1 block right before submitting, and sends the certificate.
+// captures the latest L1 block right before submitting, and sends the certificate. With options.DryRun
+// (--dry-run) it does the same checks and then fails with ErrDryRun instead of sending it.
 func runStepSubmit(
 	ctx context.Context, cfg *Config, client agglayer.AgglayerClientInterface, cert *agglayertypes.Certificate,
 ) (*StepSubmitResult, error) {
@@ -74,6 +75,13 @@ func runStepSubmit(
 		return nil, fmt.Errorf("capture latest L1 block before submission: %w", err)
 	}
 	log.Infof("Captured latest L1 block before submission: %d", l1LatestBlock)
+
+	if cfg.Options.DryRun {
+		// An error, not a skip: nothing was submitted, so wait and every later step must not run.
+		log.Infof("DRY RUN: SendCertificate skipped, certificate %s (network %d, height %d) was not sent",
+			cert.CertificateID().Hex(), cert.NetworkID, cert.Height)
+		return nil, fmt.Errorf("%w: certificate %s not sent to the agglayer", ErrDryRun, cert.CertificateID().Hex())
+	}
 
 	certHash, err := client.SendCertificate(ctx, cert)
 	if err != nil {
