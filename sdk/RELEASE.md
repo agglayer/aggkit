@@ -1,5 +1,10 @@
 # 🚀 Release Guide
 
+> **Where releases come from.** The source of `@agglayer/sdk` is now the `sdk/` folder of
+> [agglayer/aggkit](https://github.com/agglayer/aggkit), and its changes are merged there. The package is still published
+> to npm from [agglayer/sdk](https://github.com/agglayer/sdk) with the workflows described below, until publishing moves to
+> agglayer/aggkit. That move will replace this guide.
+
 This document provides comprehensive instructions for releasing the AggLayer SDK package to npm and creating GitHub releases.
 
 ## 📋 Release Channels

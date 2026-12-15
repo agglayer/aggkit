@@ -7,11 +7,13 @@ This repository holds several components, each in its own folder with its own bu
 |---|---|---|---|
 | aggkit | [`aggkit/`](aggkit/) | AggKit, the framework that connects networks to the AggLayer, and its tools | [`aggkit/AGENTS.md`](aggkit/AGENTS.md) |
 | ger_validator_signer | [`ger_validator_signer/`](ger_validator_signer/) | A GER validator of the AggOracleCommittee v2 | [`ger_validator_signer/AGENTS.md`](ger_validator_signer/AGENTS.md) |
+| sdk | [`sdk/`](sdk/) | `@agglayer/sdk`, the TypeScript SDK (pnpm workspace package, its own licence) | [`sdk/AGENTS.md`](sdk/AGENTS.md) |
 
 ## Layout
 
-- Each component is a folder with its own `Makefile` (same targets in all of them), and for the Go ones its own `go.mod`,
-  `Dockerfile` and `README.md`. The Go components don't import each other.
+- Each Go component is a folder with its own `Makefile` (same targets in all of them), `go.mod`, `Dockerfile` and `README.md`.
+  The Go components don't import each other. The sdk is a package of the pnpm workspace at the root (`package.json`,
+  `pnpm-workspace.yaml`, one `pnpm-lock.yaml`, `.nvmrc`), with its scripts in `sdk/package.json`.
 - Shared at the root: `.github/` (workflows, Dependabot, issue and PR templates), `.golangci.yml` (the linter
   configuration of every Go component), `docs/` (the mdBook documentation, one section per component), `book.toml`
   and the licences.
@@ -24,6 +26,8 @@ This repository holds several components, each in its own folder with its own bu
 - For one component use `make -C <component> <target>` or `cd` into it. `make help` lists the targets.
 - `go test ./...` and `go build ./...` run inside a component folder: there is no Go module at the root and no
   committed `go.work`.
+- The sdk: `pnpm install --frozen-lockfile` at the root, then `pnpm -r build`, `pnpm -r test` or
+  `pnpm --filter @agglayer/sdk run <script>`. No install script runs, and the lockfile is never updated by CI.
 
 ## CI
 
