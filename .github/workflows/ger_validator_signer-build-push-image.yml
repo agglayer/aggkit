@@ -1,6 +1,8 @@
 name: Build and Push GER Validator Signer Image
 
-# ger_validator_signer is its own Go module and has its own docker image: ghcr.io/<owner>/ger-validator-signer.
+# ger_validator_signer is its own Go module and has its own docker image. Branch builds go to the
+# staging package of the repository, ghcr.io/<repository>/ger-validator-signer-dev; the production
+# image is published only by the release pipeline (release-component.yml).
 # It is built from ger_validator_signer, not from the root of the repository.
 
 on:
@@ -14,7 +16,7 @@ permissions: {}
 
 env:
   REGISTRY: ghcr.io
-  REGISTRY_IMAGE: ghcr.io/${{ github.repository_owner }}/ger-validator-signer
+  REGISTRY_IMAGE: ghcr.io/${{ github.repository }}/ger-validator-signer-dev
   CONTEXT: ger_validator_signer
 
 jobs:
@@ -56,7 +58,7 @@ jobs:
       - name: Set build information
         id: info
         run: |
-          echo "VERSION=$(git describe --tags --always --match 'ger_validator_signer/v*' --match 'v[0-9]*' | sed 's|^ger_validator_signer/||')" >> "$GITHUB_OUTPUT"
+          echo "VERSION=$(git describe --tags --always --match 'ger_validator_signer/v*' | sed 's|^ger_validator_signer/||')" >> "$GITHUB_OUTPUT"
           echo "GIT_REV=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
           echo "GIT_BRANCH=${GITHUB_HEAD_REF:-${GITHUB_REF#refs/heads/}}" >> "$GITHUB_OUTPUT"
           echo "BUILD_DATE=$(LANG=US date +'%a, %d %b %Y %X %z')" >> "$GITHUB_OUTPUT"

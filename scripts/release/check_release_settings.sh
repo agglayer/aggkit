@@ -17,16 +17,18 @@
 # Env:   REPO (agglayer/aggkit), ORG (owner of REPO), APPROVERS_TEAM
 #        (release-approvers), RELEASE_TEAM (release-manager), ENVIRONMENT (release),
 #        NPM_APPROVERS_TEAM (npm-publish-approvers), NPM_ENVIRONMENT (release-sdk),
-#        IMAGE_VARIABLE (RELEASE_IMAGE_AGGKIT, the repository variable that names the
-#        production image of the legacy environment)
-# For `legacy` and the image components it also checks the release target: the
-# repository variables that name the image and, for Artifact Registry, the
+#        IMAGE_VARIABLE (RELEASE_IMAGE_AGGKIT) and GHCR_IMAGE_VARIABLE
+#        (RELEASE_GHCR_IMAGE_AGGKIT), the repository variables that name the Artifact
+#        Registry image and the ghcr.io package of the legacy environment
+# For `legacy` and the image components it also checks the release targets: the
+# registries listed by RELEASE_REGISTRIES (ghcr when it is not set), and for each one
+# the repository variables that name the image and, for Artifact Registry, the
 # workload identity (the same fail-closed check as the release workflow), and that
 # the release environment holds no secrets and no variables of its own (an
 # environment of a component may hold only RELEASE_GCP_SERVICE_ACCOUNT, because the
-# push service account differs per component). Images are published with GitHub
-# OIDC to Artifact Registry, or with the workflow token to the ghcr.io namespace of
-# a copy of the repository, so no registry credential must exist.
+# push service account differs per component). Images are published with the
+# workflow token to ghcr.io, or with GitHub OIDC to Artifact Registry, so no
+# registry credential must exist.
 # Besides the controls of the components, it checks that immutable releases are
 # enabled: releases start the release workflows.
 # Output: one line per control: PASS|FAIL|MANUAL <control>: <detail>
@@ -41,7 +43,9 @@ NPM_APPROVERS_TEAM="${NPM_APPROVERS_TEAM:-npm-publish-approvers}"
 NPM_ENVIRONMENT="${NPM_ENVIRONMENT:-release-sdk}"
 MAX_ENV_REVIEWERS=6
 IMAGE_VARIABLE="${IMAGE_VARIABLE:-RELEASE_IMAGE_AGGKIT}"
+GHCR_IMAGE_VARIABLE="${GHCR_IMAGE_VARIABLE:-RELEASE_GHCR_IMAGE_AGGKIT}"
 TARGET_CHECK="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/check_release_target.sh"
+SELECT_REGISTRIES="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/select_release_registries.sh"
 
 JSON=0
 BRANCH_RULES=1
@@ -262,29 +266,65 @@ check_environment_credentials() {
   fi
 }
 
-# The release target is named only by variables. Their values go through the same
-# check as the release workflow runs before publishing, so a missing variable, a
-# registry that is not the project's own Artifact Registry, a ghcr.io package of
-# another repository or a service account of another project fails here too.
-# check_release_target SUFFIX IMAGE_VARIABLE [ENVIRONMENT]: the service account is
-# the variable of the environment when it has one, otherwise the repository's.
+# The release targets are named only by variables. Their values go through the same
+# checks as the release workflow runs before publishing, so an unknown registry, a
+# missing variable, a registry that is not the project's own Artifact Registry, a
+# ghcr.io package outside the allowed namespace or a service account of another
+# project fails here too.
+# read_variable NAME [ENVIRONMENT]: sets VALUE; returns 1 (and reports MANUAL) when
+# it cannot be read. A variable that does not exist is empty.
+read_variable() {
+  local name="$1" env_name="${2:-}"
+  if [ -n "$env_name" ] && api "repos/$REPO/environments/$env_name/variables/$name"; then
+    VALUE="$(jq -r '.value // ""' <<<"$API_BODY")"
+  elif api "repos/$REPO/actions/variables/$name"; then
+    VALUE="$(jq -r '.value // ""' <<<"$API_BODY")"
+  elif [ "$API_STATUS" = 404 ]; then
+    VALUE=""
+  else
+    return 1
+  fi
+}
+# check_release_target SUFFIX AR_IMAGE_VARIABLE GHCR_IMAGE_VARIABLE [ENVIRONMENT]: the
+# service account is the variable of the environment when it has one, otherwise the
+# repository's.
 check_release_target() {
-  local control="release-target$1" image_var="$2" env_name="${3:-}" name value out rc
+  local control="release-target$1" image_var="$2" ghcr_var="$3" env_name="${4:-}" name out rc selection
   local -A vars=()
-  for name in RELEASE_GCP_PROJECT_ID RELEASE_GCP_LOCATION RELEASE_GCP_WORKLOAD_IDENTITY_PROVIDER RELEASE_GCP_SERVICE_ACCOUNT "$image_var"; do
-    if [ "$name" = RELEASE_GCP_SERVICE_ACCOUNT ] && [ -n "$env_name" ] && api "repos/$REPO/environments/$env_name/variables/$name"; then
-      value="$(jq -r '.value // ""' <<<"$API_BODY")"
-    elif api "repos/$REPO/actions/variables/$name"; then
-      value="$(jq -r '.value // ""' <<<"$API_BODY")"
-    elif [ "$API_STATUS" = 404 ]; then
-      value=""
+  if ! read_variable RELEASE_REGISTRIES; then
+    report MANUAL "$control" "cannot read the repository variable RELEASE_REGISTRIES (HTTP $API_STATUS); check https://github.com/$REPO/settings/variables/actions"
+    return
+  fi
+  if ! selection="$(RELEASE_REGISTRIES="$VALUE" "$SELECT_REGISTRIES" 2>&1)"; then
+    selection="${selection//::error::/}"
+    report FAIL "$control" "${selection//$'\n'/; }"
+    return
+  fi
+  if grep -qx 'ghcr=true' <<<"$selection"; then
+    if ! read_variable "$ghcr_var"; then
+      report MANUAL "$control" "cannot read the repository variable $ghcr_var (HTTP $API_STATUS); check https://github.com/$REPO/settings/variables/actions"
     else
-      report MANUAL "$control" "cannot read the repository variable $name (HTTP $API_STATUS); check https://github.com/$REPO/settings/variables/actions"
-      return
+      out="$(env -i PATH="$PATH" RELEASE_TARGET_KIND=ghcr IMAGE_VARIABLE="$ghcr_var" RELEASE_REPOSITORY="$REPO" \
+        RELEASE_IMAGE="$VALUE" "$TARGET_CHECK" 2>&1)"
+      rc=$?
+      if [ "$rc" -eq 0 ]; then
+        report PASS "$control" "ghcr.io: the variables name the package $out, written with the workflow token"
+      else
+        out="${out//::error::/}"
+        report FAIL "$control" "ghcr.io: ${out//$'\n'/; }"
+      fi
     fi
-    vars[$name]="$value"
+  fi
+  grep -qx 'artifact_registry=true' <<<"$selection" || return 0
+  for name in RELEASE_GCP_PROJECT_ID RELEASE_GCP_LOCATION RELEASE_GCP_WORKLOAD_IDENTITY_PROVIDER RELEASE_GCP_SERVICE_ACCOUNT "$image_var"; do
+    if [ "$name" = RELEASE_GCP_SERVICE_ACCOUNT ]; then
+      read_variable "$name" "$env_name" || { report MANUAL "$control" "cannot read the variable $name (HTTP $API_STATUS); check https://github.com/$REPO/settings/variables/actions"; return; }
+    else
+      read_variable "$name" || { report MANUAL "$control" "cannot read the repository variable $name (HTTP $API_STATUS); check https://github.com/$REPO/settings/variables/actions"; return; }
+    fi
+    vars[$name]="$VALUE"
   done
-  out="$(env -i PATH="$PATH" IMAGE_VARIABLE="$image_var" RELEASE_REPOSITORY="$REPO" \
+  out="$(env -i PATH="$PATH" RELEASE_TARGET_KIND=artifact-registry IMAGE_VARIABLE="$image_var" RELEASE_REPOSITORY="$REPO" \
     RELEASE_GCP_PROJECT_ID="${vars[RELEASE_GCP_PROJECT_ID]}" \
     RELEASE_GCP_LOCATION="${vars[RELEASE_GCP_LOCATION]}" \
     RELEASE_GCP_WORKLOAD_IDENTITY_PROVIDER="${vars[RELEASE_GCP_WORKLOAD_IDENTITY_PROVIDER]}" \
@@ -293,14 +333,10 @@ check_release_target() {
     "$TARGET_CHECK" 2>&1)"
   rc=$?
   if [ "$rc" -eq 0 ]; then
-    if [ -n "${vars[RELEASE_GCP_PROJECT_ID]}${vars[RELEASE_GCP_WORKLOAD_IDENTITY_PROVIDER]}" ]; then
-      report PASS "$control" "the variables name the release image $out and its workload identity; publication is limited to it"
-    else
-      report PASS "$control" "the variables name the release image $out, a package of $REPO written with the workflow token (no Google Cloud identity is configured)"
-    fi
+    report PASS "$control" "Artifact Registry: the variables name the release image $out and its workload identity; publication is limited to it"
   else
     out="${out//::error::/}"
-    report FAIL "$control" "${out//$'\n'/; }"
+    report FAIL "$control" "Artifact Registry: ${out//$'\n'/; }"
   fi
 }
 
@@ -370,7 +406,7 @@ check_tag_ruleset
 if [ "$CHECK_LEGACY" -eq 1 ]; then
   check_environment environment "$ENVIRONMENT" "$APPROVERS_TEAM" 'v*'
   check_environment_credentials "" "$ENVIRONMENT"
-  check_release_target "" "$IMAGE_VARIABLE"
+  check_release_target "" "$IMAGE_VARIABLE" "$GHCR_IMAGE_VARIABLE"
 fi
 for component in ${IMAGE_COMPONENTS[@]+"${IMAGE_COMPONENTS[@]}"}; do
   case "$component" in
@@ -378,9 +414,10 @@ for component in ${IMAGE_COMPONENTS[@]+"${IMAGE_COMPONENTS[@]}"}; do
     ger_validator_signer) component_image_variable=RELEASE_IMAGE_GER_VALIDATOR_SIGNER ;;
     dev_ui) component_image_variable=RELEASE_IMAGE_DEV_UI ;;
   esac
+  component_ghcr_variable="RELEASE_GHCR_${component_image_variable#RELEASE_}"
   check_environment "environment[$component]" "release-$component" "$APPROVERS_TEAM" "$component/v*"
   check_environment_credentials "[$component]" "release-$component" RELEASE_GCP_SERVICE_ACCOUNT
-  check_release_target "[$component]" "$component_image_variable" "release-$component"
+  check_release_target "[$component]" "$component_image_variable" "$component_ghcr_variable" "release-$component"
 done
 if [ "$CHECK_NPM" -eq 1 ]; then
   check_environment environment-npm "$NPM_ENVIRONMENT" "$NPM_APPROVERS_TEAM" 'sdk/v*' default-branch

@@ -8,11 +8,26 @@ permissions: {}
 
 jobs:
   notify-slack:
+    # The Slack app of the organisation is only available to agglayer/aggkit.
+    if: github.repository == 'agglayer/aggkit'
     permissions:
       contents: read
     runs-on: ubuntu-latest
     steps:
+      # A tag is <component>/vX.Y.Z; the notification names the component.
+      - name: Name the component
+        id: component
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          case "$TAG" in
+            */v*) echo "name=${TAG%%/*}" >> "$GITHUB_OUTPUT" ;;
+            *) echo "name=aggkit" >> "$GITHUB_OUTPUT" ;;
+          esac
+
       - name: Notify Slack
         uses: agglayer/gha-notify-release@893875174430f854034f3917de8b811884fd02bd  # v1.0.31
         with:
           slack-bot-token: ${{ secrets.SLACK_APP_TOKEN_AGGLAYER_NOTIFY_RELEASE }}
+          release-version: ${{ github.event.release.tag_name }}
+          custom-message: "Component: ${{ steps.component.outputs.name }}"

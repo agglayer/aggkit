@@ -122,4 +122,4 @@ make -C ger_validator_signer generate-mocks              # mockery
 make -C ger_validator_signer generate-swagger-docs       # swag
 ```
 
-CI runs them through `ci-gate.yml` when the folder changes: `go-lint.yml`, `go-test-unit.yml`, `go-mockery.yml` and `govulncheck.yml` (a matrix over the Go components), and `ger_validator_signer-test.yml`, that builds the image and checks it. The image can be published with `ger_validator_signer-build-push-image.yml`.
+CI runs them through `ci-gate.yml` when the folder changes: `go-lint.yml`, `go-test-unit.yml`, `go-mockery.yml` and `govulncheck.yml` (a matrix over the Go components), and `ger_validator_signer-test.yml`, that builds the image and checks it. A branch build of the image can be pushed to the staging package `ghcr.io/<repository>/ger-validator-signer-dev` with `ger_validator_signer-build-push-image.yml`. Releases are cut from the tag `ger_validator_signer/vX.Y.Z` by `ger_validator_signer-release.yml` (see [Release lifecycle](./release_lifecycle.md)).

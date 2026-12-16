@@ -11,7 +11,9 @@ permissions: {}
 
 env:
   REGISTRY: ghcr.io
-  REGISTRY_IMAGE: ghcr.io/${{ github.repository }}
+  # Branch builds go to the staging package of the repository; production images are
+  # published only by the release pipeline (release-component.yml).
+  REGISTRY_IMAGE: ghcr.io/${{ github.repository }}/aggkit-dev
 
 jobs:
   build:
@@ -48,8 +50,8 @@ jobs:
         run: |
           # a release is the tag that started the run, also when another tag points to the same commit
           case "${GITHUB_REF_TYPE}:${GITHUB_REF_NAME}" in
-            tag:v[0-9]*|tag:aggkit/v*) VERSION="${GITHUB_REF_NAME#aggkit/}" ;;
-            *) VERSION=$(git describe --tags --always --match 'aggkit/v*' --match 'v[0-9]*' | sed 's|^aggkit/||') ;;
+            tag:aggkit/v*) VERSION="${GITHUB_REF_NAME#aggkit/}" ;;
+            *) VERSION=$(git describe --tags --always --match 'aggkit/v*' | sed 's|^aggkit/||') ;;
           esac
           {
             echo "VERSION=$VERSION"

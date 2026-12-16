@@ -49,7 +49,8 @@ expect "all-pass: environment credentials PASS" "$(has '^PASS environment-creden
 expect "all-pass: release target PASS" "$(has '^PASS release-target.*europe-docker.pkg.dev/acme-releases/aggkit/aggkit'; echo $?)"
 expect "all-pass: teams PASS" "$(has '^PASS teams'; echo $?)"
 expect "all-pass: both branch checks PASS" "$(has '^PASS branch-rules\[develop\]' && has '^PASS branch-rules\[release/1.1\]' && has '^PASS branch-rules\[release/1.2\]' && has '^PASS branch-rules\[release/1.10\]'; echo $?)"
-expect "no package or registry secret control any more" "$(has 'ghcr|package|REGISTRY_(USER|TOKEN)' && echo 1 || echo 0)"
+expect "no registry secret control any more" "$(has 'REGISTRY_(USER|TOKEN)|personal access token' && echo 1 || echo 0)"
+expect "all-pass: both registries are checked" "$(has '^PASS release-target: ghcr.io: .*ghcr.io/acme/widget,' && has '^PASS release-target: Artifact Registry: '; echo $?)"
 
 run no_ruleset
 expect "missing tag ruleset: FAIL line" "$(has '^FAIL tag-ruleset'; echo $?)"
@@ -152,6 +153,9 @@ expect "component with a foreign image: FAIL line" "$(has '^FAIL release-target\
 run ghcr --components aggkit,ger_validator_signer
 expect "ghcr target: exit 0" "$([ "$RC" -eq 0 ]; echo $?)"
 expect "ghcr target: release target PASS" "$(has '^PASS release-target\[aggkit\].*ghcr.io/acme/widget/aggkit.*workflow token'; echo $?)"
+expect "ghcr target: Artifact Registry is not checked without RELEASE_REGISTRIES" "$(! has 'Artifact Registry'; echo $?)"
+run bad_registries --components aggkit
+expect "unknown registry: FAIL line" "$([ "$RC" -eq 1 ] && has "^FAIL release-target\\[aggkit\\].*unknown registry 'quay'"; echo $?)"
 run ghcr_foreign --components aggkit
 expect "ghcr package of another repository: FAIL line" "$(has '^FAIL release-target\[aggkit\].*not a package of this repository'; echo $?)"
 
