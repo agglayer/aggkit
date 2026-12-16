@@ -18,17 +18,18 @@
 #     default branch
 #   - immutable releases: GitHub Releases cannot be changed or deleted after they
 #     are published (releases start the release workflows)
-#   - the release target variables: the repository variables that name the Google
-#     Artifact Registry image and the workload identity the release workflow
-#     publishes with are reported, never written. A copy of the repository that has
-#     no Google Cloud identity yet (a staging or private repository) may publish to
-#     its own ghcr.io namespace with the workflow token instead: with --ghcr the
-#     script sets RELEASE_IMAGE_<COMPONENT> to ghcr.io/<repository>/<image>
-# It never changes organization teams, Google Cloud resources, secrets or tokens,
-# and the only variables it writes are those of --ghcr: for the rest it prints the
-# request text to hand to whoever owns them. Images are published with GitHub OIDC
-# and Workload Identity Federation (or, with --ghcr, the workflow token), so there
-# is no registry credential to create or store.
+#   - the release target variables. RELEASE_REGISTRIES lists the registries a
+#     release publishes to (ghcr when it is not set). The ghcr.io package of each
+#     component is named by RELEASE_GHCR_IMAGE_<COMPONENT>: with --ghcr the script
+#     sets it (aggkit: ghcr.io/<repository>; another component: ghcr.io/<owner>/<image>
+#     for agglayer/aggkit, ghcr.io/<repository>/<image> for a copy). When
+#     RELEASE_REGISTRIES names artifact-registry, the variables that name the Google
+#     Artifact Registry image and the workload identity are reported, never written
+# It never changes organization teams, Google Cloud resources, package settings,
+# secrets or tokens, and the only variables it writes are those of --ghcr: for the
+# rest it prints the request text to hand to whoever owns them. Images are published
+# with the workflow token (ghcr.io) or GitHub OIDC and Workload Identity Federation
+# (Artifact Registry), so there is no registry credential to create or store.
 #
 # Usage: apply_release_settings.sh [--repo owner/name] [--components list] [--ghcr] [--no-branch-rules] [--apply]
 #   --repo        repository to configure (default agglayer/aggkit)
@@ -39,10 +40,8 @@
 #                   sdk     reviewers are the npm teams (see NPM_APPROVERS_TEAM)
 #                 The ruleset always covers `refs/tags/v*`; `refs/tags/*/v*` is
 #                 added as soon as a component other than legacy is listed.
-#   --ghcr        publish the image components to ghcr.io/<repository>/<image> with
-#                 the workflow token: sets RELEASE_IMAGE_<COMPONENT> (never for
-#                 agglayer/aggkit, which publishes only to Artifact Registry). The
-#                 Google Cloud variables are then not needed
+#   --ghcr        set RELEASE_GHCR_IMAGE_<COMPONENT>, the ghcr.io package each image
+#                 component is published to with the workflow token
 #   --no-branch-rules
 #                 do not touch the branch rules (a throwaway copy where changes are merged
 #                 without a second reviewer until the rules are wanted)
@@ -89,11 +88,6 @@ done
 
 case "$REPO" in */*) ;; *) echo "--repo must be owner/name, got: $REPO" >&2; exit 2 ;; esac
 ORG="${ORG:-${REPO%%/*}}"
-
-if [ "$GHCR" -eq 1 ] && [ "$REPO" = agglayer/aggkit ]; then
-  echo "--ghcr is for copies of the repository: agglayer/aggkit publishes only to Artifact Registry" >&2
-  exit 2
-fi
 
 for tool in gh jq diff; do
   command -v "$tool" >/dev/null 2>&1 || { echo "missing required tool: $tool" >&2; exit 2; }
@@ -403,12 +397,14 @@ ensure_immutable_releases() {
 }
 
 # --- release target variables ---------------------------------------------------
-# The release workflow publishes only to the target named by repository
-# variables (see check_release_target.sh). The Google Cloud values come from the
-# Google Cloud owners, so they are only reported here. A copy of the repository
-# without a Google Cloud identity publishes to its own ghcr.io namespace, and
-# --ghcr sets those variables. VARS_MISSING[component] lists what is not set.
+# The release workflow publishes only to the targets named by repository variables
+# (see select_release_registries.sh and check_release_target.sh). The ghcr.io
+# packages are set by --ghcr. The Google Cloud values come from the Google Cloud
+# owners, so they are only reported here, and only when RELEASE_REGISTRIES names
+# artifact-registry. VARS_MISSING[component] lists what is not set.
 declare -A VARS_MISSING=()
+PUBLIC_REPOSITORY=agglayer/aggkit
+SELECT_REGISTRIES="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/select_release_registries.sh"
 image_variable() { # component
   case "$1" in
     legacy|aggkit) echo RELEASE_IMAGE_AGGKIT ;;
@@ -416,12 +412,29 @@ image_variable() { # component
     dev_ui) echo RELEASE_IMAGE_DEV_UI ;;
   esac
 }
-ghcr_image_name() { # component
+ghcr_image_variable() { # component
   case "$1" in
-    legacy|aggkit) echo aggkit ;;
-    ger_validator_signer) echo ger-validator-signer ;;
-    dev_ui) echo dev-ui ;;
+    legacy|aggkit) echo RELEASE_GHCR_IMAGE_AGGKIT ;;
+    ger_validator_signer) echo RELEASE_GHCR_IMAGE_GER_VALIDATOR_SIGNER ;;
+    dev_ui) echo RELEASE_GHCR_IMAGE_DEV_UI ;;
   esac
+}
+# The ghcr.io package of a component. aggkit shares the package of the repository
+# with the plain v* releases; the other components have a package of their own,
+# next to it in the owner's namespace for agglayer/aggkit and under the repository
+# for a copy (check_release_target.sh keeps a copy inside its own namespace).
+ghcr_image_value() { # component
+  local repo="${REPO,,}" name
+  case "$1" in
+    legacy|aggkit) echo "ghcr.io/${repo}"; return ;;
+    ger_validator_signer) name=ger-validator-signer ;;
+    dev_ui) name=dev-ui ;;
+  esac
+  if [ "$repo" = "$PUBLIC_REPOSITORY" ]; then
+    echo "ghcr.io/${repo%%/*}/${name}"
+  else
+    echo "ghcr.io/${repo}/${name}"
+  fi
 }
 # ensure_ghcr_variable NAME VALUE
 ensure_ghcr_variable() {
@@ -439,37 +452,50 @@ ensure_ghcr_variable() {
   fi
 }
 check_release_variables() {
-  local c name image_var any=0 gcp_set
+  local c name image_var any=0 registries selection ghcr_on ar_on
   local -A seen=()
   section "Release target variables"
-  if [ "$GHCR" -eq 1 ]; then
-    info "ghcr.io targets with the workflow token (no Google Cloud identity), in the namespace of $REPO"
-    for c in "${TARGETS[@]}"; do
-      [ "$c" != sdk ] || continue
-      image_var="$(image_variable "$c")"
-      [ -z "${seen[$image_var]:-}" ] || continue
-      seen[$image_var]=1
-      ensure_ghcr_variable "$image_var" "ghcr.io/${REPO,,}/$(ghcr_image_name "$c")"
-    done
-    for name in RELEASE_GCP_PROJECT_ID RELEASE_GCP_LOCATION RELEASE_GCP_WORKLOAD_IDENTITY_PROVIDER RELEASE_GCP_SERVICE_ACCOUNT; do
-      if api "repos/$REPO/actions/variables/$name"; then
-        info "WARN   variable $name is set: the release target is then Artifact Registry, not ghcr.io"
+  if api "repos/$REPO/actions/variables/RELEASE_REGISTRIES"; then
+    registries="$(jq -r '.value' <<<"$API_BODY")"
+  elif [ "$API_STATUS" = 404 ]; then
+    registries=""
+  else
+    fail "cannot read the repository variable RELEASE_REGISTRIES (HTTP $API_STATUS)"
+    return
+  fi
+  if ! selection="$(RELEASE_REGISTRIES="$registries" "$SELECT_REGISTRIES" 2>&1)"; then
+    fail "RELEASE_REGISTRIES '$registries' is not valid: ${selection//::error::/}"
+    return
+  fi
+  ghcr_on="$(sed -n 's/^ghcr=//p' <<<"$selection")"
+  ar_on="$(sed -n 's/^artifact_registry=//p' <<<"$selection")"
+  info "registries: ${registries:-ghcr (RELEASE_REGISTRIES is not set)}"
+  for c in "${TARGETS[@]}"; do
+    [ "$c" != sdk ] || continue
+    any=1
+    image_var="$(ghcr_image_variable "$c")"
+    [ -z "${seen[$image_var]:-}" ] || continue
+    seen[$image_var]=1
+    if [ "$GHCR" -eq 1 ]; then
+      ensure_ghcr_variable "$image_var" "$(ghcr_image_value "$c")"
+    elif [ "$ghcr_on" = true ]; then
+      if api "repos/$REPO/actions/variables/$image_var"; then
+        info "ok     variable $image_var = $(jq -r '.value' <<<"$API_BODY")"
+      else
+        info "MISSING variable $image_var (run with --ghcr to set it to $(ghcr_image_value "$c"))"
       fi
-    done
+    fi
+  done
+  [ "$any" -eq 1 ] || info "no image component selected"
+  [ "$GHCR" -eq 0 ] || return
+  if [ "$ar_on" != true ]; then
+    [ "$any" -eq 0 ] || info "Artifact Registry is not in RELEASE_REGISTRIES: its variables are not needed"
     return
   fi
   seen=()
   for c in "${TARGETS[@]}"; do
     [ "$c" != sdk ] || continue
     image_var="$(image_variable "$c")"
-    any=1
-    gcp_set=1
-    if api "repos/$REPO/actions/variables/$image_var" && [[ "$(jq -r '.value' <<<"$API_BODY")" == ghcr.io/* ]]; then
-      [ -n "${seen[$image_var]:-}" ] || info "ok     variable $image_var is a ghcr.io image (published with the workflow token; only for copies of the repository)"
-      seen[$image_var]=1
-      gcp_set=0
-    fi
-    [ "$gcp_set" -eq 1 ] || continue
     for name in RELEASE_GCP_PROJECT_ID RELEASE_GCP_LOCATION RELEASE_GCP_WORKLOAD_IDENTITY_PROVIDER RELEASE_GCP_SERVICE_ACCOUNT "$image_var"; do
       if api "repos/$REPO/actions/variables/$name"; then
         [ -n "${seen[$name]:-}" ] || info "ok     variable $name"
@@ -486,7 +512,6 @@ check_release_variables() {
       seen[$name]=1
     done
   done
-  [ "$any" -eq 1 ] || info "no image component selected"
 }
 
 # --- requests for other people -------------------------------------------------

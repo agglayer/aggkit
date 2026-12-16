@@ -8,11 +8,33 @@ permissions: {}
 
 jobs:
   notify-slack:
+    # The Slack app of the organisation is only available to agglayer/aggkit.
+    if: github.repository == 'agglayer/aggkit'
     permissions:
       contents: read
     runs-on: ubuntu-latest
     steps:
+      # A tag is <component>/vX.Y.Z: the notification names the component, and the image is the ghcr.io package of
+      # the component with the tag X.Y.Z.
+      - name: Find the image
+        id: image
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          GHCR_IMAGE_AGGKIT: ${{ vars.RELEASE_GHCR_IMAGE_AGGKIT }}
+          GHCR_IMAGE_GER_VALIDATOR_SIGNER: ${{ vars.RELEASE_GHCR_IMAGE_GER_VALIDATOR_SIGNER }}
+        run: |
+          case "$TAG" in
+            aggkit/v*) image="$GHCR_IMAGE_AGGKIT" ;;
+            ger_validator_signer/v*) image="$GHCR_IMAGE_GER_VALIDATOR_SIGNER" ;;
+            *) image="" ;;
+          esac
+          if [ -n "$image" ]; then
+            echo "location=${image}:${TAG#*/v}" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Notify Slack
-        uses: agglayer/gha-notify-release@893875174430f854034f3917de8b811884fd02bd  # v1.0.31
+        uses: agglayer/gha-notify-release@535f083c6746a9c90ee9f9b5053f3724de91e56c  # v1.0.32
         with:
           slack-bot-token: ${{ secrets.SLACK_APP_TOKEN_AGGLAYER_NOTIFY_RELEASE }}
+          release-version: ${{ github.event.release.tag_name }}
+          image-location: ${{ steps.image.outputs.location }}

@@ -1,31 +1,32 @@
 #!/usr/bin/env bash
-# Fail-closed check of the release image target before anything is published.
+# Fail-closed check of a release image target before anything is published.
 # The target is named only by repository variables, never by a default in the
 # workflow, so a missing or wrong variable stops the release instead of sending
 # the images to a public or foreign registry.
 #
-# Two kinds of target exist:
+# The kind of target is given by the caller (see select_release_registries.sh):
+#   ghcr               a ghcr.io package written with the workflow token (job
+#                      publish-ghcr). agglayer/aggkit may name any package of its
+#                      owner, for example ghcr.io/agglayer/aggkit or
+#                      ghcr.io/agglayer/ger-validator-signer. Any other repository (a
+#                      staging or a private copy) may only name ghcr.io/<repository>
+#                      or a package under it, so a copy never reaches a package of
+#                      agglayer/aggkit. The Google Cloud variables are not read.
 #   artifact-registry  a path in the Google Artifact Registry of the project; the
 #                      publish job authenticates with GitHub OIDC and Workload
-#                      Identity Federation (no secret, no key, no token). This is
-#                      the only kind agglayer/aggkit publishes to. It is selected
-#                      when any of the RELEASE_GCP_* variables is set, and then all
-#                      of them are required.
-#   ghcr               an image under ghcr.io/<this repository>/, written with the
-#                      workflow token. Only for copies of the repository (a staging
-#                      or a private repository) that have no Google Cloud identity
-#                      yet. It is used when no RELEASE_GCP_* variable is set. It can
-#                      never name a package of another repository, so it cannot reach
-#                      a public package, and it is refused for agglayer/aggkit.
+#                      Identity Federation (no secret, no key, no token). All the
+#                      RELEASE_GCP_* variables are required.
 #
 # Env (values come from the repository variables):
+#   RELEASE_TARGET_KIND                     ghcr or artifact-registry (required)
 #   RELEASE_REPOSITORY                      owner/name of the repository running the release
+#   RELEASE_IMAGE                           ghcr: ghcr.io/<owner>/<package>, from RELEASE_GHCR_IMAGE_<COMPONENT>
+#                                           artifact-registry: <location>-docker.pkg.dev/<project>/<repository>/<image>,
+#                                           from RELEASE_IMAGE_<COMPONENT>; no tag or digest in either
 #   RELEASE_GCP_PROJECT_ID                  Google Cloud project that owns the repository
 #   RELEASE_GCP_LOCATION                    Artifact Registry location, for example europe
 #   RELEASE_GCP_WORKLOAD_IDENTITY_PROVIDER  projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>
 #   RELEASE_GCP_SERVICE_ACCOUNT             <name>@<project>.iam.gserviceaccount.com
-#   RELEASE_IMAGE                           <location>-docker.pkg.dev/<project>/<repository>/<image>
-#                                           or ghcr.io/<owner>/<repo>/<image>, no tag or digest
 # Optional:
 #   EXPECTED_IMAGE   the image the earlier jobs of the run were built for; the
 #                    target must still be the same one
@@ -49,7 +50,9 @@ SERVICE_ACCOUNT="${RELEASE_GCP_SERVICE_ACCOUNT:-}"
 IMAGE="${RELEASE_IMAGE:-}"
 EXPECTED_IMAGE="${EXPECTED_IMAGE:-}"
 SERVICE_ACCOUNT_OPTIONAL="${SERVICE_ACCOUNT_OPTIONAL:-}"
-# The repositories whose images are public: they publish only to Artifact Registry.
+MODE="${RELEASE_TARGET_KIND:-}"
+# The repository whose images are public: in ghcr.io it may name any package of its
+# owner. Every other repository is limited to its own namespace.
 PUBLIC_REPOSITORY="agglayer/aggkit"
 
 problems=0
@@ -62,11 +65,13 @@ require() { # variable-name value
   [ -n "$2" ] || problem "the repository variable $1 is not set; releases publish only to the target it names"
 }
 
-# Which kind of target the variables describe.
-MODE=ghcr
-if [ -n "$PROJECT$LOCATION$PROVIDER$SERVICE_ACCOUNT" ]; then
-  MODE=artifact-registry
-fi
+case "$MODE" in
+  ghcr | artifact-registry) ;;
+  *)
+    problem "RELEASE_TARGET_KIND '$MODE' is not a kind of release target (ghcr or artifact-registry)"
+    exit 1
+    ;;
+esac
 
 REGISTRY=""
 if [ "$MODE" = artifact-registry ]; then
@@ -107,24 +112,36 @@ if [ "$MODE" = artifact-registry ]; then
     fi
   fi
 else
-  # No Google Cloud identity: only a copy of the repository may publish, and only
-  # to a package that belongs to the repository itself.
+  # ghcr.io with the workflow token. The token can only write a package that grants
+  # this repository write access; the check below also keeps a copy of the
+  # repository inside its own namespace whatever the package settings are.
+  PROJECT="" LOCATION="" PROVIDER="" SERVICE_ACCOUNT=""
   require "$IMAGE_VARIABLE" "$IMAGE"
   REPOSITORY="${REPOSITORY,,}"
   if ! [[ "$REPOSITORY" =~ ^[a-z0-9][a-z0-9-]*/[a-z0-9._-]+$ ]]; then
     problem "RELEASE_REPOSITORY '$REPOSITORY' is not owner/name"
     REPOSITORY=""
   fi
-  if [ "$REPOSITORY" = "$PUBLIC_REPOSITORY" ]; then
-    problem "$REPOSITORY publishes only to Artifact Registry: set RELEASE_GCP_PROJECT_ID, RELEASE_GCP_LOCATION, RELEASE_GCP_WORKLOAD_IDENTITY_PROVIDER and RELEASE_GCP_SERVICE_ACCOUNT"
-  elif [ -n "$REPOSITORY" ] && [ -n "$IMAGE" ]; then
-    prefix="ghcr.io/${REPOSITORY}/"
-    if [ "${IMAGE#"$prefix"}" = "$IMAGE" ]; then
-      problem "$IMAGE_VARIABLE '$IMAGE' is not a package of this repository: without the RELEASE_GCP_* variables a release publishes only to ${prefix}<image> with the workflow token"
-    elif ! [[ "${IMAGE#"$prefix"}" =~ ^[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)*$ ]]; then
-      problem "$IMAGE_VARIABLE '$IMAGE' must be ${prefix}<image>, lower case, without tag or digest"
+  if [ -n "$REPOSITORY" ] && [ -n "$IMAGE" ]; then
+    name='[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)*'
+    if [ "$REPOSITORY" = "$PUBLIC_REPOSITORY" ]; then
+      prefix="ghcr.io/${REPOSITORY%%/*}/"
+      if [ "${IMAGE#"$prefix"}" = "$IMAGE" ]; then
+        problem "$IMAGE_VARIABLE '$IMAGE' is not a ghcr.io package of ${REPOSITORY%%/*}: it must be ${prefix}<package>"
+      elif ! [[ "${IMAGE#"$prefix"}" =~ ^${name}$ ]]; then
+        problem "$IMAGE_VARIABLE '$IMAGE' must be ${prefix}<package>, lower case, without tag or digest"
+      else
+        REGISTRY="ghcr.io"
+      fi
     else
-      REGISTRY="ghcr.io"
+      own="ghcr.io/${REPOSITORY}"
+      if [ "$IMAGE" != "$own" ] && [ "${IMAGE#"$own/"}" = "$IMAGE" ]; then
+        problem "$IMAGE_VARIABLE '$IMAGE' is not a package of this repository: a copy of the repository publishes only to ${own} or ${own}/<image> with the workflow token"
+      elif [ "$IMAGE" != "$own" ] && ! [[ "${IMAGE#"$own/"}" =~ ^${name}$ ]]; then
+        problem "$IMAGE_VARIABLE '$IMAGE' must be ${own} or ${own}/<image>, lower case, without tag or digest"
+      else
+        REGISTRY="ghcr.io"
+      fi
     fi
   fi
 fi

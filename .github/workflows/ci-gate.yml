@@ -9,7 +9,7 @@ name: ci-gate
 #   aggkit                go-lint, go-test-unit, go-mockery, govulncheck, aggkit-test-e2e, aggkit-test-go-e2e,
 #                         aggkit-test-e2e-exit-certificate
 #   ger_validator_signer  go-lint, go-test-unit, go-mockery, govulncheck, ger_validator_signer-test
-#   repository            lint-workflows (zizmor), dependency-review
+#   repository            lint-workflows (zizmor, and the tests of scripts/release), dependency-review
 #
 # Run it by hand (workflow_dispatch) to run the jobs of every component.
 
@@ -94,6 +94,7 @@ jobs:
               - '.github/workflows/govulncheck.yml'
             workflows:
               - '.github/**'
+              - 'scripts/release/**'
 
       - name: List the components to test
         id: components

@@ -1,0 +1,38 @@
+name: Release aggkit
+
+# Starts when a release manager publishes a GitHub Release for a tag aggkit/vX.Y.Z or
+# aggkit/vX.Y.Z-<pre>, and runs the gated release pipeline for the aggkit image. A tag push
+# or a manual run never starts a release; see release-component.yml and
+# docs/release_lifecycle.md.
+
+on:
+  release:
+    types: [published]
+
+# One release run per tag. A run waiting for approval is never cancelled by
+# another run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.release.tag_name }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  release:
+    # A release of another component or a plain version tag does not run this one.
+    if: startsWith(github.event.release.tag_name, 'aggkit/v')
+    # The permissions that the jobs of the pipeline ask for; each job narrows them.
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/release-component.yml
+    with:
+      component: aggkit
+      ghcr-image-variable: RELEASE_GHCR_IMAGE_AGGKIT
+      image-variable: RELEASE_IMAGE_AGGKIT
+      # A stable release that is the highest stable version of the package moves latest.
+      latest-tag: true
+      staging-package: aggkit-dev
+      context: aggkit

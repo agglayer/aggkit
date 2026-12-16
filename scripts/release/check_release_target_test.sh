@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests check_release_target.sh: the release target must be named by the
-# variables, belong to the configured project and never fall back to a default.
+# variables, be of the kind the caller asks for, belong to the configured project
+# or namespace and never fall back to a default.
 # The tests pass the exit status of a condition to expect(): $? is what is wanted there.
 # shellcheck disable=SC2319
 set -uo pipefail
@@ -19,7 +20,7 @@ GOOD_IMAGE=europe-docker.pkg.dev/acme-releases/aggkit/aggkit
 run() {
   local -a overrides=("$@")
   rm -f "$TMP/output"
-  OUT="$(env -i PATH="$PATH" GITHUB_OUTPUT="$TMP/output" \
+  OUT="$(env -i PATH="$PATH" GITHUB_OUTPUT="$TMP/output" RELEASE_TARGET_KIND=artifact-registry \
     RELEASE_GCP_PROJECT_ID="$GOOD_PROJECT" RELEASE_GCP_LOCATION=europe \
     RELEASE_GCP_WORKLOAD_IDENTITY_PROVIDER="$GOOD_PROVIDER" RELEASE_GCP_SERVICE_ACCOUNT="$GOOD_ACCOUNT" \
     RELEASE_IMAGE="$GOOD_IMAGE" IMAGE_VARIABLE=RELEASE_IMAGE_AGGKIT \
@@ -103,21 +104,23 @@ run RELEASE_GCP_SERVICE_ACCOUNT= SERVICE_ACCOUNT_OPTIONAL=1
 expect "service account optional: exit 0" "$([ "$RC" -eq 0 ]; echo $?)"
 run RELEASE_GCP_SERVICE_ACCOUNT=aggkit-publisher@other-project.iam.gserviceaccount.com SERVICE_ACCOUNT_OPTIONAL=1
 rejected "service account optional but given and wrong" "not a service account of the project"
-run RELEASE_GCP_PROJECT_ID= RELEASE_GCP_LOCATION= RELEASE_GCP_WORKLOAD_IDENTITY_PROVIDER= RELEASE_GCP_SERVICE_ACCOUNT= SERVICE_ACCOUNT_OPTIONAL=1 \
-  RELEASE_REPOSITORY=acme/widget-staging RELEASE_IMAGE=ghcr.io/acme/widget-staging/aggkit
-expect "service account optional, no other variable: ghcr target" "$([ "$RC" -eq 0 ]; echo $?)"
 
-# Artifact Registry is the mode whenever any Google Cloud variable is set.
+# The kind of target is given by the caller and nothing else.
 run
 expect "artifact registry: mode is output" "$(grep -qx "mode=artifact-registry" "$TMP/output"; echo $?)"
 run RELEASE_REPOSITORY=agglayer/aggkit
 expect "artifact registry is accepted for agglayer/aggkit" "$([ "$RC" -eq 0 ]; echo $?)"
+run RELEASE_TARGET_KIND=
+rejected "no kind of target" "RELEASE_TARGET_KIND '' is not a kind of release target"
+run RELEASE_TARGET_KIND=docker-hub
+rejected "unknown kind of target" "RELEASE_TARGET_KIND 'docker-hub' is not a kind of release target"
+run RELEASE_GCP_PROJECT_ID= RELEASE_GCP_LOCATION= RELEASE_GCP_WORKLOAD_IDENTITY_PROVIDER= RELEASE_GCP_SERVICE_ACCOUNT=
+rejected "artifact registry without the Google Cloud variables" "RELEASE_GCP_PROJECT_ID is not set"
 
-# A copy of the repository without a Google Cloud identity publishes to its own
-# ghcr.io namespace with the workflow token.
+# ghcr.io, written with the workflow token. The Google Cloud variables of the
+# configuration are not read in this kind.
 ghcr() { # [VAR=value ...]
-  run RELEASE_GCP_PROJECT_ID= RELEASE_GCP_LOCATION= RELEASE_GCP_WORKLOAD_IDENTITY_PROVIDER= RELEASE_GCP_SERVICE_ACCOUNT= \
-    RELEASE_REPOSITORY=agglayer/aggkit-staging RELEASE_IMAGE=ghcr.io/agglayer/aggkit-staging/aggkit "$@"
+  run RELEASE_TARGET_KIND=ghcr RELEASE_REPOSITORY=agglayer/aggkit-staging RELEASE_IMAGE=ghcr.io/agglayer/aggkit-staging/aggkit "$@"
 }
 ghcr
 expect "ghcr target: exit 0" "$([ "$RC" -eq 0 ]; echo $?)"
@@ -127,8 +130,22 @@ ghcr RELEASE_REPOSITORY=Agglayer/Aggkit-Staging
 expect "ghcr target: the repository name is case insensitive" "$([ "$RC" -eq 0 ]; echo $?)"
 ghcr RELEASE_IMAGE=ghcr.io/agglayer/aggkit-staging/team/ger-validator-signer
 expect "ghcr target: nested image path" "$([ "$RC" -eq 0 ]; echo $?)"
-ghcr RELEASE_REPOSITORY=agglayer/aggkit RELEASE_IMAGE=ghcr.io/agglayer/aggkit/aggkit
-rejected "ghcr target for agglayer/aggkit" "publishes only to Artifact Registry"
+expect "ghcr target: no Google Cloud value is output" "$(grep -qx "project=" "$TMP/output" && grep -qx "service_account=" "$TMP/output"; echo $?)"
+ghcr RELEASE_GCP_PROJECT_ID= RELEASE_GCP_LOCATION= RELEASE_GCP_WORKLOAD_IDENTITY_PROVIDER= RELEASE_GCP_SERVICE_ACCOUNT=
+expect "ghcr target without any Google Cloud variable" "$([ "$RC" -eq 0 ]; echo $?)"
+ghcr RELEASE_IMAGE=ghcr.io/agglayer/aggkit-staging
+expect "ghcr target: the package of the repository itself" "$([ "$RC" -eq 0 ]; echo $?)"
+# agglayer/aggkit publishes to the packages of its owner.
+ghcr RELEASE_REPOSITORY=agglayer/aggkit RELEASE_IMAGE=ghcr.io/agglayer/aggkit
+expect "ghcr target of agglayer/aggkit: ghcr.io/agglayer/aggkit" "$([ "$RC" -eq 0 ]; echo $?)"
+ghcr RELEASE_REPOSITORY=agglayer/aggkit RELEASE_IMAGE=ghcr.io/agglayer/ger-validator-signer
+expect "ghcr target of agglayer/aggkit: another package of the owner" "$([ "$RC" -eq 0 ]; echo $?)"
+ghcr RELEASE_REPOSITORY=agglayer/aggkit RELEASE_IMAGE=ghcr.io/other/aggkit
+rejected "ghcr target of agglayer/aggkit in another namespace" "is not a ghcr.io package of agglayer"
+ghcr RELEASE_REPOSITORY=agglayer/aggkit RELEASE_IMAGE=ghcr.io/agglayer/aggkit:latest
+rejected "ghcr target of agglayer/aggkit with a tag" "without tag or digest"
+ghcr RELEASE_REPOSITORY=agglayer/aggkit RELEASE_IMAGE=europe-docker.pkg.dev/acme-releases/aggkit/aggkit
+rejected "ghcr kind with an Artifact Registry image" "is not a ghcr.io package of agglayer"
 ghcr RELEASE_IMAGE=ghcr.io/agglayer/aggkit
 rejected "the public package from the staging repository" "is not a package of this repository"
 ghcr RELEASE_IMAGE=ghcr.io/agglayer/ger-validator-signer
@@ -142,19 +159,18 @@ rejected "ghcr image with a tag" "without tag or digest"
 ghcr RELEASE_IMAGE=ghcr.io/agglayer/aggkit-staging/Aggkit
 rejected "ghcr image in upper case" "lower case"
 ghcr RELEASE_IMAGE=ghcr.io/agglayer/aggkit-staging/
-rejected "ghcr namespace without an image" "must be ghcr.io/agglayer/aggkit-staging/"
+rejected "ghcr namespace without an image" "must be ghcr.io/agglayer/aggkit-staging or ghcr.io/agglayer/aggkit-staging/<image>"
 ghcr RELEASE_IMAGE=
 rejected "ghcr mode without an image" "RELEASE_IMAGE_AGGKIT is not set"
 ghcr RELEASE_REPOSITORY=
 rejected "ghcr mode without the repository" "not owner/name"
-# Mixing the modes is refused: one Google Cloud variable selects Artifact Registry, which then needs the rest.
-ghcr RELEASE_GCP_PROJECT_ID=acme-releases
-rejected "one Google Cloud variable and a ghcr image" "the repository variable RELEASE_GCP_LOCATION is not set"
+ghcr RELEASE_IMAGE=ghcr.io/agglayer/aggkit-staging/aggkit@sha256:0000
+rejected "ghcr image with a digest" "without tag or digest"
 ghcr EXPECTED_IMAGE=ghcr.io/agglayer/aggkit-staging/other
 rejected "ghcr target changed after the run started" "changed since the release run started"
 
 # No GITHUB_OUTPUT is fine.
-OUT="$(env -i PATH="$PATH" RELEASE_GCP_PROJECT_ID="$GOOD_PROJECT" RELEASE_GCP_LOCATION=europe \
+OUT="$(env -i PATH="$PATH" RELEASE_TARGET_KIND=artifact-registry RELEASE_GCP_PROJECT_ID="$GOOD_PROJECT" RELEASE_GCP_LOCATION=europe \
   RELEASE_GCP_WORKLOAD_IDENTITY_PROVIDER="$GOOD_PROVIDER" RELEASE_GCP_SERVICE_ACCOUNT="$GOOD_ACCOUNT" \
   RELEASE_IMAGE="$GOOD_IMAGE" "$HERE/check_release_target.sh" 2>&1)"
 RC=$?

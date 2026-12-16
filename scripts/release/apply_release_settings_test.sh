@@ -71,7 +71,7 @@ expect "dry run: shows a diff for the branch ruleset" "$(has '\+ *"refs/heads/re
 expect "dry run: missing release target variables are reported" "$(has 'MISSING variable RELEASE_IMAGE_AGGKIT' && has 'MISSING variable RELEASE_GCP_WORKLOAD_IDENTITY_PROVIDER'; echo $?)"
 expect "dry run: Google Cloud request is printed" "$(has 'To the Google Cloud owners' && has 'gh variable set RELEASE_IMAGE_AGGKIT --repo acme/widget'; echo $?)"
 expect "dry run: federation condition is bound to repository, environment, tag and workflow" "$(has 'assertion.repository == "acme/widget" && assertion.environment == "release"' && has 'assertion.job_workflow_ref.startsWith\("acme/widget/.github/workflows/release.yml@refs/tags/v"\)'; echo $?)"
-expect "dry run: no package or registry credential steps" "$(has 'ghcr|package|personal access token|REGISTRY_(USER|TOKEN)' && echo 1 || echo 0)"
+expect "dry run: no package or registry credential steps" "$(has 'personal access token|REGISTRY_(USER|TOKEN)' && echo 1 || echo 0)"
 expect "dry run: states that nothing is changed" "$(has '5 call\(s\) would be made'; echo $?)"
 
 run base --apply
@@ -127,18 +127,25 @@ expect "components: only the missing image variable is reported for dev_ui" "$(h
 run base --components legacy,aggkit
 expect "components: legacy and aggkit get a single request for the shared image" "$([ "$(grep -c 'To the Google Cloud owners' <<<"$OUT")" -eq 1 ]; echo $?)"
 
-# A copy of the repository publishes to its own ghcr.io namespace: --ghcr sets the image variables.
+# --ghcr sets the ghcr.io package of each image component: aggkit shares the package of
+# the repository, the others have one of their own (under the repository for a copy).
 run base --components aggkit,ger_validator_signer --ghcr
 expect "ghcr dry run: exit 0" "$([ "$RC" -eq 0 ]; echo $?)"
-expect "ghcr dry run: the image variables would be created" "$(has 'CREATE variable RELEASE_IMAGE_AGGKIT = ghcr.io/acme/widget/aggkit' && has 'CREATE variable RELEASE_IMAGE_GER_VALIDATOR_SIGNER = ghcr.io/acme/widget/ger-validator-signer'; echo $?)"
+expect "ghcr dry run: the image variables would be created" "$(has 'CREATE variable RELEASE_GHCR_IMAGE_AGGKIT = ghcr.io/acme/widget$' && has 'CREATE variable RELEASE_GHCR_IMAGE_GER_VALIDATOR_SIGNER = ghcr.io/acme/widget/ger-validator-signer'; echo $?)"
 expect "ghcr dry run: no Google Cloud request and no missing Google Cloud variable" "$(has 'To the Google Cloud owners|MISSING variable' && echo 1 || echo 0)"
 run base --components aggkit,ger_validator_signer --ghcr --apply
-expect "ghcr apply: the variables are created" "$(called 'POST repos/acme/widget/actions/variables .*"name":"RELEASE_IMAGE_AGGKIT","value":"ghcr.io/acme/widget/aggkit"' && called 'POST repos/acme/widget/actions/variables .*"name":"RELEASE_IMAGE_GER_VALIDATOR_SIGNER","value":"ghcr.io/acme/widget/ger-validator-signer"'; echo $?)"
+expect "ghcr apply: the variables are created" "$(called 'POST repos/acme/widget/actions/variables .*"name":"RELEASE_GHCR_IMAGE_AGGKIT","value":"ghcr.io/acme/widget"' && called 'POST repos/acme/widget/actions/variables .*"name":"RELEASE_GHCR_IMAGE_GER_VALIDATOR_SIGNER","value":"ghcr.io/acme/widget/ger-validator-signer"'; echo $?)"
 run converged --components aggkit --ghcr --apply
-expect "ghcr apply: an Artifact Registry value is replaced" "$(called 'PATCH repos/acme/widget/actions/variables/RELEASE_IMAGE_AGGKIT .*ghcr.io/acme/widget/aggkit'; echo $?)"
-expect "ghcr apply: a set Google Cloud variable is flagged" "$(has 'WARN   variable RELEASE_GCP_PROJECT_ID is set'; echo $?)"
-run converged --components aggkit --repo agglayer/aggkit --ghcr
-expect "ghcr is refused for agglayer/aggkit: exit 2" "$([ "$RC" -eq 2 ]; echo $?)"
+expect "ghcr apply: a wrong value is replaced" "$(called 'PATCH repos/acme/widget/actions/variables/RELEASE_GHCR_IMAGE_AGGKIT .*"value":"ghcr.io/acme/widget"'; echo $?)"
+expect "ghcr apply: the Artifact Registry variable is not touched" "$(! called 'RELEASE_IMAGE_AGGKIT'; echo $?)"
+run base --components aggkit,ger_validator_signer --repo agglayer/aggkit --ghcr
+expect "ghcr for agglayer/aggkit: the packages of the owner" "$(has 'CREATE variable RELEASE_GHCR_IMAGE_AGGKIT = ghcr.io/agglayer/aggkit$' && has 'CREATE variable RELEASE_GHCR_IMAGE_GER_VALIDATOR_SIGNER = ghcr.io/agglayer/ger-validator-signer$'; echo $?)"
+# Without RELEASE_REGISTRIES a release publishes to ghcr.io only: no Google Cloud request.
+run ghcr_only --components aggkit
+expect "ghcr only: the missing package variable is reported" "$(has 'MISSING variable RELEASE_GHCR_IMAGE_AGGKIT \(run with --ghcr to set it to ghcr.io/acme/widget\)'; echo $?)"
+expect "ghcr only: no Google Cloud variable or request" "$(has 'Artifact Registry is not in RELEASE_REGISTRIES' && ! has 'To the Google Cloud owners|RELEASE_GCP_'; echo $?)"
+run bad_registries --components aggkit
+expect "unknown registry: exit 1" "$([ "$RC" -eq 1 ] && has "RELEASE_REGISTRIES 'quay' is not valid"; echo $?)"
 run converged --components aggkit
 expect "no --ghcr: the variables are only read" "$(! has 'would run: gh api -X (POST|PATCH) .*actions/variables'; echo $?)"
 

@@ -47,3 +47,13 @@ jobs:
             echo "::error::workflows must not use unverified installs or inherited secrets"
             exit 1
           fi
+
+      # The scripts that the release workflows run have tests with stub `gh` and `docker`.
+      - name: Test the release scripts
+        run: |
+          set -euo pipefail
+          shellcheck -x scripts/release/*.sh
+          for t in scripts/release/*_test.sh; do
+            echo "==> $t"
+            bash "$t"
+          done
