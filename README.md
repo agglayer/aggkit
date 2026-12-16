@@ -60,8 +60,13 @@ package:
 | ger_validator_signer | `ger_validator_signer/vX.Y.Z` | `ghcr.io/agglayer/ger-validator-signer` |
 
 A release is published only from a published GitHub Release and after the approval of a second person. Every image is
-tagged `X.Y.Z`, `X.Y.Z-no_shell` and `X.Y.Z-dev`, signed, and has an SBOM and build provenance. The 0.12 line keeps its
-plain `v0.12.x` tags, published from the `release/0.12` branch to `ghcr.io/agglayer/aggkit`.
+tagged `X.Y.Z`, `X.Y.Z-no_shell` and `X.Y.Z-dev`, signed, and has an SBOM and build provenance. A version that is already
+published is never overwritten. A stable release also moves `X.Y` when it is the highest `X.Y.*`. `latest` (only in
+`ghcr.io/agglayer/aggkit`) points to the highest stable aggkit version, and only aggkit releases are marked as the latest
+GitHub Release.
+
+The 0.12 line keeps its plain `v0.12.x` tags, released from the `release/0.12` branch to `ghcr.io/agglayer/aggkit`
+until that line is retired. A `v0.12.x` hotfix moves `0.12` but does not take `latest` from a newer aggkit release.
 
 - [Release lifecycle](docs/release_lifecycle.md): tags, branches, how a release is cut and where it is published.
 - [Verifying release images](docs/release_verification.md): signatures, provenance and pinning by digest.
