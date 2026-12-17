@@ -32,3 +32,6 @@ overrides:
   # ws 8.21.0, which viem depends on (isows), has GHSA-37g9-w4hg-h9qr (high), fixed in 8.23.0. This is the version that the
   # tests and the build of this repository use; the published package still lets viem choose its own.
   ws: '>=8.23.0 <9'
+  # vite 7.3.7, which vitest depends on, has GHSA-p4f5-76q4-ffq7 (critical), fixed in 7.3.8. Drop this when the lockfile no longer
+  # resolves vite 7.3.7 without it.
+  vite: '>=7.3.8 <8'

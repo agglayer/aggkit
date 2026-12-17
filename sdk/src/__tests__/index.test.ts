@@ -6,15 +6,19 @@ import { DEFAULT_NETWORK } from '../constants';
 
 // Mock the submodules
 vi.mock('../core', () => ({
-  CoreClient: vi.fn().mockImplementation(() => ({
-    // Mock methods as needed
-  })),
+  CoreClient: vi.fn().mockImplementation(function () {
+    return {
+      // Mock methods as needed
+    };
+  }),
 }));
 
 vi.mock('../native', () => ({
-  NativeClient: vi.fn().mockImplementation(() => ({
-    // Mock methods as needed
-  })),
+  NativeClient: vi.fn().mockImplementation(function () {
+    return {
+      // Mock methods as needed
+    };
+  }),
 }));
 
 describe('AggLayerSDK', () => {
