@@ -220,7 +220,7 @@ describe('no external requests, CSP and the one script', () => {
     expect(csp).toContain("default-src 'none'");
     expect(csp).toContain("style-src 'unsafe-inline'");
     expect(csp).toContain('img-src data:');
-    const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)];
+    const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\b[^>]*>/gi)];
     const plain = scripts.filter((s) => !/\btype=/.test(s[1]));
     expect(plain).toHaveLength(1);
     expect(scripts).toHaveLength(2);
@@ -231,7 +231,11 @@ describe('no external requests, CSP and the one script', () => {
 
   it('works with JavaScript off: every section is static HTML', async () => {
     const { html } = await render(out);
-    const withoutScripts = html.replace(/<script\b[\s\S]*?<\/script>/g, '');
+    let withoutScripts = html;
+    for (let previous = ''; previous !== withoutScripts; ) {
+      previous = withoutScripts;
+      withoutScripts = withoutScripts.replace(/<script\b[\s\S]*?<\/script\b[^>]*>/gi, '');
+    }
     for (const id of SECTION_IDS) expect(withoutScripts).toContain(`id="${id}-h"`);
     expect(withoutScripts).toContain('<table class="data');
     expect(withoutScripts).toContain('<svg class="chart"');
@@ -697,7 +701,7 @@ describe('page text', () => {
       )
     ];
     for (const { html } of pages) {
-      const text = html.replace(/<script\b[\s\S]*?<\/script>/g, ' ').replace(/<[^>]*>/g, ' ');
+      const text = html.replace(/<script\b[\s\S]*?<\/script\b[^>]*>/gi, ' ').replace(/<[^>]*>/g, ' ');
       expect(text).not.toMatch(/\b(?:[a-z]{3,8}\s+){11,23}[a-z]{3,8}\b/);
     }
   });

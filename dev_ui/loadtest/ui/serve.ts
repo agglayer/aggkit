@@ -46,13 +46,17 @@ const isRegularFile = (filePath: string): boolean => {
 // `<route>.html` form Next's static export writes, then a directory index.
 const resolveStaticFile = (outDir: string, urlPath: string): string | null => {
   const requestPath = urlPath === '/' ? '/index.html' : urlPath;
+  const root = path.resolve(outDir);
   const candidates = [
     path.join(outDir, requestPath),
     `${path.join(outDir, requestPath)}.html`,
     path.join(outDir, requestPath, 'index.html')
   ];
   for (const candidate of candidates) {
-    if (isRegularFile(candidate)) return candidate;
+    // Whatever the request path holds, the file must be inside outDir.
+    const resolved = path.resolve(candidate);
+    if (!resolved.startsWith(root + path.sep)) continue;
+    if (isRegularFile(resolved)) return resolved;
   }
   return null;
 };
