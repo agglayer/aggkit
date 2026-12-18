@@ -1,5 +1,6 @@
 packages:
   - sdk
+  - dev_ui
 
 # Supply chain settings of every package of the workspace.
 # A version has to be on the registry for 7 days (the unit is minutes) before it can be installed.
@@ -14,14 +15,46 @@ trustPolicyExclude:
   # tsup requires chokidar ^4.0.3 and 4.0.3 is the only matching version; it was
   # published without provenance. Dev-only file watcher.
   - 'chokidar@4.0.3'
+  # Transitive deps of the dev_ui that were published without the provenance that an earlier version of the same package had.
+  - 'eslint-import-resolver-typescript@3.10.1'
+  - 'semver@6.3.1'
+  - '@noble/curves@1.8.0'
+  - '@noble/hashes@1.7.0'
+  - 'slow-redact@0.3.2'
 # Dependencies that are not from the registry (git, tarball URLs) are refused.
 blockExoticSubdeps: true
 
-# Versions with known vulnerabilities that the lockfile of the sdk had.
 overrides:
+  # Reown's adapter declares @wagmi/connectors >= 5.9.9 as an optional dependency, which without this resolves to v8 (the
+  # wagmi v3 ecosystem) and breaks the build of the dev_ui. The v5 line matches wagmi 2.x.
+  '@wagmi/connectors': ^5.9.9
+  # Transitive dependencies of the dev_ui whose parents still resolve to vulnerable versions. Each one stays inside the
+  # major that the parent asks for. Remove an entry once the parent ships a patched range.
+  '@babel/core@<7.29.6': ^7.29.6
+  'axios@<1.20.0': ^1.20.0
+  'baseline-browser-mapping@<2.11.0': ^2.11.0
+  'brace-expansion@>=5.0.0 <5.0.12': ^5.0.12
+  'browserslist@<4.28.7': ^4.28.7
+  'fast-uri@<3.1.9': ^3.1.9
+  'follow-redirects@<1.16.2': ^1.16.2
+  'form-data@>=4.0.0 <4.0.6': ^4.0.6
+  'hono@<4.13.16': ^4.13.16
+  'js-yaml@>=4.0.0 <4.3.2': ^4.3.2
+  'nanoid@>=3.0.0 <3.3.18': ^3.3.18
+  'postcss@<8.5.23': ^8.5.23
+  'socket.io-parser@>=4.0.0 <4.2.7': ^4.2.7
+  'source-map-js@<1.2.2': ^1.2.2
+  # @wagmi/connectors 5.11.2 pins @walletconnect/ethereum-provider 2.21.1, which pins @reown/appkit 1.7.8 and brings
+  # query-string 7 with decode-uri-component 0.2.2 (GHSA-qr28-fpjm-wq7f, high) and zod 3.22.4 (GHSA-mrhx-c7xc-m3w5, high).
+  # 2.23.10 depends on @reown/appkit 1.8.19, the version that the dev_ui uses directly. Remove this when
+  # @wagmi/connectors asks for @walletconnect/ethereum-provider 2.23.10 or later.
+  '@walletconnect/ethereum-provider@2.21.1': 2.23.10
+  # @reown/appkit-wallet pins zod 3.22.4 (GHSA-mrhx-c7xc-m3w5, high, fixed in 4.6.6) in every version, including 2.0.0. It
+  # uses z.object, z.string, z.record(key, value) and the like, which zod 4 keeps. Remove this when it asks for zod 4.
+  '@reown/appkit-wallet>zod': ^4.6.7
+  # The walletconnect connection library asks for the 7.x line of ws.
+  '@walletconnect/jsonrpc-ws-connection>ws': ^7.5.11
   # ws 8.21.0, which viem depends on (isows), has GHSA-37g9-w4hg-h9qr (high), fixed in 8.23.0. This is the version that the
-  # tests and the build of this repository use; the published package still lets viem choose its own.
+  # tests and the build of this repository use; the published package still lets viem choose its own. The same range keeps
+  # every 8.x ws of the dev_ui off the vulnerable versions.
   ws: '>=8.23.0 <9'
-  # vite 7.3.7, which vitest depends on, has GHSA-p4f5-76q4-ffq7 (critical), fixed in 7.3.8. Drop this when the lockfile no longer
-  # resolves vite 7.3.7 without it.
-  vite: '>=7.3.8 <8'

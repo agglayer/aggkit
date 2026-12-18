@@ -1,0 +1,55 @@
+# syntax=docker/dockerfile:1
+#
+# Runnable image for loadtest/ (the bridge load-testing CLI from PR #41),
+# headless workers only -- no Chromium/Playwright browser binary. Separate
+# from Dockerfile (which builds the static-export UI onto nginx and
+# never ships Node/pnpm/source) because this image needs the opposite: the
+# full repo source plus Node/pnpm so `pnpm loadtest <command>` (== `tsx
+# loadtest/cli.ts <command>`) can run directly.
+#
+# Build from the root of the repository (the dev_ui is a package of the pnpm
+# workspace there, and uses the sdk of the same repository):
+#   docker build -f dev_ui/Dockerfile.loadtest -t agglayer-dev-ui-loadtest .
+#
+# Run (mount a config, e.g. against a real testnet aggkit-proxy):
+#   docker run --rm -v "$(pwd)/my.loadtest.json:/app/dev_ui/my.loadtest.json" \
+#     agglayer-dev-ui-loadtest pnpm loadtest validate my.loadtest.json
+
+# Base images are pinned by digest (the multi-arch index, so linux/amd64 and
+# linux/arm64 both resolve); Dependabot's docker ecosystem bumps tag and digest.
+FROM node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54
+
+# Pin to pnpm 10.30.3 per package.json's packageManager field, on Node 24
+# per the root .nvmrc / package.json engines.node -- same pin the Dockerfile
+# uses, do not mirror whatever Node version happens to run the local shell.
+RUN corepack enable && corepack prepare pnpm@10.30.3 --activate
+
+WORKDIR /app
+
+# Copy only the manifests needed to resolve the dependency graph first, so
+# this (expensive) layer is cached across source-only changes.
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
+COPY sdk/package.json sdk/package.json
+COPY dev_ui/package.json dev_ui/package.json
+
+# Belt-and-suspenders: pnpm-workspace.yaml carries no `onlyBuiltDependencies`
+# entry for @playwright/test, so pnpm already skips its postinstall (no
+# Chromium download) by default -- this env var makes that explicit and
+# keeps it true even if that allowlist ever changes.
+ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
+RUN pnpm install --frozen-lockfile --filter agglayer-dev-ui...
+
+# Full source of the sdk and the dev_ui: loadtest/cli.ts runs straight off
+# TypeScript via `tsx` (a devDependency), so devDependencies stay installed and
+# the source tree is not pruned down the way the Dockerfile's static
+# export is. The headless workers use the sdk of this repository, built here.
+COPY sdk sdk
+COPY dev_ui dev_ui
+RUN pnpm --filter @agglayer/sdk run build
+
+WORKDIR /app/dev_ui
+
+# No fixed ENTRYPOINT: `docker run <image> pnpm loadtest <command> ...`
+# passes the full command explicitly. This default CMD only prints the
+# CLI's own usage text when the image is run with no arguments.
+CMD ["pnpm", "loadtest"]

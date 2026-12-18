@@ -1,0 +1,41 @@
+# Context of the dev_ui images, built from the root of the repository:
+#   docker build -f dev_ui/Dockerfile .
+#   docker build -f dev_ui/Dockerfile.loadtest .
+# Only the pnpm workspace, the sdk and the dev_ui go in; the Go components, the
+# documentation and the scripts stay out. The images of the Go components are
+# built with their own folder as the context and have their own .dockerignore.
+*
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!.npmrc
+!.nvmrc
+!sdk
+!dev_ui
+
+# Never the dependencies or the build output of a local checkout
+**/node_modules
+**/dist
+**/.next
+**/.next-partial-failure
+dev_ui/out
+**/*.tsbuildinfo
+**/.DS_Store
+**/.git
+dev_ui/test-results
+dev_ui/playwright-report
+dev_ui/playwright-report-container
+dev_ui/playwright-report-loadtest-e2e
+dev_ui/blob-report
+dev_ui/coverage
+sdk/coverage
+
+# Secrets / build-time env files. A-1 §6.3(b) binding constraint: never let a
+# developer's local .env.local (or .env, .env.staging) leak into the image --
+# .env.local in particular can carry a real Reown project ID or devnet
+# overrides. dev_ui/.env.production is the one exception: it is git-tracked,
+# contains only comments, and `pnpm run build:production` copies it to
+# .env.local *inside* the build, so it must be present in the build context for
+# that RUN step to find it.
+dev_ui/.env*
+!dev_ui/.env.production

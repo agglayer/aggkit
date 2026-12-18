@@ -1,0 +1,70 @@
+name: dev_ui CI
+
+# Build, lint, type check and unit tests of the dev_ui (agglayer-dev-ui) against the sdk of this repository, and
+# the check that no production build can enable the end-to-end signer. ci-gate calls it when the dev_ui, the sdk
+# or the files of the pnpm workspace at the root change.
+#
+# The package is built with the plain steps of the other components and not with the CI action of
+# 0xPolygon/pipelines, which installs and runs the scripts of the root of the repository only: it has no way to
+# select a package of a workspace.
+
+on:
+  workflow_call: {}
+  workflow_dispatch: {}
+
+permissions: {}
+
+jobs:
+  ci:
+    name: dev_ui
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PACKAGE: agglayer-dev-ui
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      # Corepack, which comes with Node, installs the pnpm of the packageManager field of the root package.json and
+      # checks its signature.
+      - name: Set up pnpm
+        env:
+          COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
+        run: |
+          corepack enable pnpm
+          pnpm --version
+
+      - name: Install the dependencies
+        run: pnpm install --frozen-lockfile
+
+      # The dev_ui uses the sdk of this repository ("workspace:*"), so the sdk is built first.
+      - name: Build the sdk and the dev_ui
+        run: pnpm --filter "${PACKAGE}..." run build
+
+      - name: Lint
+        run: pnpm --filter "$PACKAGE" run lint
+
+      - name: Type check
+        run: pnpm --filter "$PACKAGE" run typecheck
+
+      - name: Test
+        run: pnpm --filter "$PACKAGE" run test
+
+      - name: Validate config.json
+        run: pnpm --filter "$PACKAGE" run validate:config
+
+      # The runtime E2E key override (app/context/e2eAccount.ts) is only safe while NEXT_PUBLIC_E2E_ENABLED stays
+      # out of every production build surface. That guarantee is otherwise implicit (the app compares the variable
+      # to the literal 'true' and every current surface omits it); this makes it explicit at review time.
+      - name: Assert production builds never enable E2E
+        run: pnpm --filter "$PACKAGE" run check:prod-e2e
