@@ -364,3 +364,5 @@ The dev_ui is meant to be forked or copied as the starting point of a bridge UI 
   add a `pnpm-workspace.yaml` with the `overrides` and the supply chain settings that you need (the ones of the root
   `pnpm-workspace.yaml` are a starting point), and run `pnpm install` to create your own lockfile. The Docker build
   then needs the Dockerfile adapted too: it copies `sdk/` and builds it, which a standalone copy does not have.
+
+<!-- ci scope probe -->
