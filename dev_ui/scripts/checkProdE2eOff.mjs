@@ -7,8 +7,6 @@
 // Surfaces (a build-time var reaches the bundle only through these):
 //   - .env.production                      (copied over .env.local by
 //                                           build:production / the Dockerfile)
-//   - .github/workflows/deploy.yaml        (Cloudflare Workers deploy; its
-//                                           env: values are build-time env)
 //   - Dockerfile                           (the production image; Dockerfile
 //                                           .loadtest is a test-harness image
 //                                           and deliberately NOT scanned)
@@ -36,7 +34,6 @@ const E2E_KEY = 'NEXT_PUBLIC_E2E_ENABLED';
 // labels; values are repo-root-relative paths.
 const PROD_SURFACES = [
   { kind: 'env-file', path: '.env.production' },
-  { kind: 'workflow-env', path: '.github/workflows/deploy.yaml' },
   { kind: 'dockerfile', path: 'Dockerfile' }
 ];
 

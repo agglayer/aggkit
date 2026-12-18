@@ -3,7 +3,7 @@ import type { JsonConfig } from '@/app/types/config';
 import { normalizeConfigOrThrow } from '@/config/configLoader.mjs';
 
 // Root-absolute path. Documented limitation: this assumes the app is served
-// at origin root (matches docs/deployment.md and wrangler.toml — next.config.ts
+// at origin root (matches docs/deployment.md — next.config.ts
 // sets no basePath). If one is ever added, this constant must be prefixed.
 export const APP_CONFIG_URL = '/config.json';
 

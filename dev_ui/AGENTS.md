@@ -1,9 +1,3 @@
-## Team Standards — see `docs/team-standards.md` (vendored from the apps-team gist,
-revision `8a356d52f61b67bd26aa78f3076a4134aac4e3b3`, 2026-08-10). Update by
-re-vendoring deliberately — do not fetch live.
-
----
-
 # AGENTS.md
 
 `dev_ui` is the `agglayer-dev-ui` package: a configurable, self-hosted

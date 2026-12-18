@@ -95,11 +95,10 @@ both are present). This exists purely as a local-dev/Playwright convenience, so
 `build:production`'s `.env.production` deliberately never sets `NEXT_PUBLIC_PROJECT_ID`
 (see that file's own header comment), so a published Docker image never has an override to
 fall back to and always reads the mounted `config.json`'s value — exactly the property the
-two-configs-one-image proof in `docs/docker.md` demonstrates. The Cloudflare Workers
-deploy path is unaffected: `deploy.yaml` sets `NEXT_PUBLIC_PROJECT_ID` as a real build-time
-secret, which still takes effect there since that path has no runtime config bind mount at
-all — the entire app config, including `walletConnect.projectId`, is decided once at build
-time for that deployment target.
+two-configs-one-image proof in `docs/docker.md` demonstrates. A build that runs with
+`NEXT_PUBLIC_PROJECT_ID` already set as a real shell environment variable is the exception:
+Next.js's env loader never overrides it from a `.env` file, so it still takes effect, and the
+value is then decided once at build time.
 
 Supporting files:
 - `config/configSchema.mjs` — shared Zod schema (single source of truth)

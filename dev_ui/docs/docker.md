@@ -345,33 +345,15 @@ This is a build-time mechanism, not something the running container does — see
 [`docs/config.md`](./config.md) for the full explanation of that pipeline and its
 implications for local development.
 
-## Known deviations from `docs/team-standards.md`
+## Known deviations from the apps-team conventions
 
-This image and its publish workflow deliberately diverge from a few conventions in
-`docs/team-standards.md`. Recorded here per that document's expectation that deviations
-be explained, not silently made:
+The image deliberately diverges from two conventions of the team's standard Docker setup:
 
-- **GHCR instead of GCP Artifact Registry** (`docs/team-standards.md:114,168,210`). The
-  team standard's Dockerfile/release conventions route through the shared
-  `docker-release-trigger.yml` → `apps-docker-release.yml` pipeline, which publishes to
-  GCP Artifact Registry as part of the dry-dock/Kargo deployment path. This repo instead
-  publishes directly to `ghcr.io/agglayer/agglayer-dev-ui` via its own
-  `.github/workflows/docker-publish.yaml`. Rationale: `agglayer-dev-ui` is a
-  self-hosted, operator-run artifact (like `ghcr.io/agglayer/aggkit`), not a GCP-deployed
-  Polygon Labs backend service — there is no dry-dock stage or Kargo project for it, and
-  GHCR is where its sibling `agglayer/*` images already live.
-- **No `.changeset`** (`docs/team-standards.md:80-90`). This repo is `private: true` and
-  never published to npm (see `CLAUDE.md`'s "Other known deferrals"), so the changeset
-  machinery the team standard requires for workspace-package PRs and Docker release tags
-  does not apply here — there is no npm package whose version a changeset would bump, and
-  the image tag is instead derived directly from the GitHub Release tag (see "Tag
-  scheme" above).
-- **Workflow logic inline, not under `.github/scripts/`** (deviates from
-  `docs/team-standards.md:105-109`, "Keep workflow YAML thin"). The tag-computation and
-  smoke-test logic in `docker-publish.yaml` lives inline in `run:` steps rather than in a
-  separate script file. Accepted as a one-workflow-file exception; the logic is under 70
-  lines total and heavily commented in place.
-- **`concurrency.cancel-in-progress: false`**, unlike this repo's `deploy.yaml`/
-  `e2e.yaml` (`.github/workflows/docker-publish.yaml:62-70`). A cancelled build mid-push
-  could leave a partially-written manifest or tag in GHCR; overlapping runs (e.g. a
-  release publish racing a manual dispatch) queue and run strictly serially instead.
+- **GHCR instead of GCP Artifact Registry.** The team standard routes images through a shared
+  release pipeline that publishes to GCP Artifact Registry as part of an internal deployment
+  path. The dev_ui is a self-hosted, operator-run artifact (like `ghcr.io/agglayer/aggkit`),
+  not a Polygon Labs backend service, so it is published to
+  `ghcr.io/agglayer/agglayer-dev-ui`, where its sibling `agglayer/*` images already live.
+- **No `.changeset`.** The package is `private: true` and never published to npm (see
+  `AGENTS.md`, "Other known deferrals"), so the changeset machinery that the standard requires
+  for workspace-package PRs does not apply: the image tag comes from the release tag.
