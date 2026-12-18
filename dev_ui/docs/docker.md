@@ -4,6 +4,16 @@ This is the consumption contract for the `agglayer-dev-ui` container image: what
 how to configure it, and how a new build gets published. It is written to stand alone —
 you should not need any other document in this repo to run the image.
 
+## Where the image is built and published
+
+This folder is the `dev_ui/` folder of the agglayer/aggkit repository. The image is built from the root of that
+repository, because it uses the sdk of the same repository (`sdk/`): see "Building the image locally". Its CI
+(`.github/workflows/dev_ui-build-image.yml`) builds and smoke-tests it and never publishes it.
+
+**Publishing has not moved yet.** The image `ghcr.io/agglayer/agglayer-dev-ui` is still published by
+`docker-publish.yaml` in the agglayer/agglayer-dev-ui repository, and "Tag scheme" and "Release process" below describe
+that workflow. They change when the release of the dev_ui moves here.
+
 ## Status: images are published via `workflow_dispatch`
 
 Multiple images have been published to GHCR from this branch via `workflow_dispatch`
@@ -71,7 +81,7 @@ Then open `http://localhost:8080`.
 
 The image ships with a **baked-in default config** — the repo's own committed root
 `config.json`, copied into the webroot at build time (`Dockerfile:106`
-`COPY --from=app-builder /app/out /usr/share/nginx/html`). That default's `mainnet` and
+`COPY --from=app-builder /app/dev_ui/out /usr/share/nginx/html`). That default's `mainnet` and
 `testnet` app modes point `aggkitProxy` at placeholder hosts
 (`https://PLACEHOLDER-mainnet-aggkit-proxy`, `https://PLACEHOLDER-testnet-aggkit-proxy`)
 that do not resolve. The baked default **passes
@@ -175,13 +185,13 @@ field types, or duplicate `networkId`s across chains — any of the semantic rul
 top-level shape can pass this check and container startup, and then **fail at the
 browser**, where the app's real Zod validation runs (behind `AppConfigGate`, rendering
 its `data-test-id="app-config-error"` screen). Always run the repo's real validator
-against a candidate `config.json` before mounting it — from a dev-ui checkout:
+against a candidate `config.json` before mounting it — from a checkout of the repository, in `dev_ui/`:
 
 ```bash
 pnpm run validate:config -- /path/to/your/config.json
 ```
 
-(with no argument it validates the repo-root `config.json`). See
+(with no argument it validates the `config.json` of this folder). See
 [`docs/config.md`](./config.md#validation).
 
 ## Cache semantics
@@ -216,19 +226,22 @@ tag.
 
 ## Building the image locally
 
-No prerequisites: `@agglayer/sdk` resolves from npm like every other dependency (pinned
-to a published snapshot version — see `package.json` and `pnpm-workspace.yaml`'s
-`overrides`), so the build needs nothing staged into the context beforehand.
+The build context is the root of the repository (the image is built with the sdk of the same
+repository, from source: nothing of it is fetched from a registry), and the Dockerfile is
+`dev_ui/Dockerfile`:
 
 ```bash
-docker build -t agglayer-dev-ui .
+docker build -f dev_ui/Dockerfile -t agglayer-dev-ui .
 ```
 
-The build context is this repo's root — the same `docker build .` invocation works
-identically locally and in CI (`plans/dev-ui-docker-ghcr/d2-adr-dependency-strategy.md`
-§4.2). No parent-directory context, no `-f` flag.
+`.dockerignore` at the root keeps everything but the pnpm workspace, `sdk/` and `dev_ui/` out of the
+context. The same command works identically locally and in CI. Build arguments `DEV_UI_BUILD_COMMIT`
+and `DEV_UI_BUILD_VERSION` set the commit and the version that `/version.json` reports. The loadtest
+image is built the same way, with `-f dev_ui/Dockerfile.loadtest`.
 
 ## Release process
+
+This section describes the workflow of the agglayer/agglayer-dev-ui repository, which still publishes the image.
 
 ### Prerequisite for either path: the workflow must be on `main`
 

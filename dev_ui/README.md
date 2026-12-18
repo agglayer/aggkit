@@ -1,13 +1,20 @@
 # Agglayer Dev UI
 
-The Agglayer Dev UI is a configurable, self-hosted bridging interface powered by the [Agglayer SDK](https://github.com/agglayer/sdk) and the [aggkit bridge service](https://github.com/agglayer/aggkit).
+The Agglayer Dev UI is a configurable, self-hosted bridging interface powered by the [Agglayer SDK](../sdk) and the [aggkit bridge service](../aggkit).
+
+It is the `dev_ui/` folder of the agglayer/aggkit repository, a package of the pnpm workspace at the root, and it
+uses the sdk of the same repository (`sdk/`, as `"@agglayer/sdk": "workspace:*"`): a change of the sdk is built and
+tested with the dev_ui. Its container image is described in [`docs/docker.md`](docs/docker.md). The commands below
+run in this folder, after the install at the root.
 
 ## Quickstart
 
-1) Install dependencies:
+1) Install dependencies, from the root of the repository, and build the sdk that the dev_ui uses:
 
 ```bash
-pnpm install
+pnpm install --frozen-lockfile
+pnpm --filter @agglayer/sdk run build
+cd dev_ui
 ```
 
 2) Configure the app:
@@ -46,7 +53,7 @@ Open `http://localhost:3000`.
 
 ## Scripts
 
-- `pnpm run dev` — start dev server
+- `pnpm run dev` — start dev server (needs the sdk built, see above)
 - `pnpm run build` — production build
 - `pnpm run start` — run production server
 - `pnpm run lint` — lint
@@ -86,7 +93,7 @@ of E2E-only env vars.
 
 ### CI-devnet quick start (vendored compose, no Kurtosis toolchain)
 
-`.github/workflows/e2e.yaml` doesn't bring up a live Kurtosis enclave at all -- it
+`.github/workflows/dev_ui-e2e.yml` doesn't bring up a live Kurtosis enclave at all -- it
 vendors a frozen, self-contained snapshot bundle (`tests/devnet/`, see
 [`tests/devnet/README.md`](tests/devnet/README.md)) produced by
 `0xPolygon/kurtosis-cdk`'s [anvil-flavor
@@ -121,13 +128,10 @@ pnpm run validate:config
 # playwright.config.ts THROWS unless these are set, and globalSetup falls
 # back to deploying its own ERC20 via `sudo docker run` without
 # E2E_ERC20_ADDRESS. Chain ids/ERC20 address are the exact literals
-# .github/workflows/e2e.yaml uses -- all public devnet fixtures, never
+# .github/workflows/dev_ui-e2e.yml uses -- all public devnet fixtures, never
 # secrets. Keep them in sync with tests/devnet/summary.json (the workflow has
 # a step that asserts this). NEXT_PUBLIC_AGGKIT_PROXY is this config surface
-# cleanup's field -- .github/workflows/e2e.yaml (owned by a later step in this
-# migration) still sets the retired NEXT_PUBLIC_AGGKIT_BRIDGE_APIS literal as
-# of this writing; use NEXT_PUBLIC_AGGKIT_PROXY here regardless, since
-# playwright.config.ts now requires it.
+# cleanup's field; playwright.config.ts requires it.
 export E2E_PRIVATE_KEY='0x12d7de8621a77640c9241b2595ba78ce443d05e94090365ab3bb5e19df82c625'
 export NEXT_PUBLIC_PROJECT_ID='ci-e2e'
 export NEXT_PUBLIC_AGGKIT_PROXY='http://127.0.0.1:8555/aggkitapi'
@@ -141,7 +145,7 @@ export E2E_ERC20_ADDRESS="$(jq -r .erc20_address tests/devnet/summary.json)"
 # the values above and will silently point the suite at a dead ephemeral
 # enclave port. Remove or rename it first if you have one.
 
-# Run the suite (same invocations e2e.yaml uses).
+# Run the suite (same invocations dev_ui-e2e.yml uses).
 pnpm exec playwright test tests/e2e/preflight.spec.ts
 pnpm exec playwright test tests/bridge
 
@@ -346,3 +350,17 @@ All app configuration lives in `config.json` at the project root. See [`docs/con
 ## License
 
 Licensed under the Apache License, Version 2.0. See `LICENSE`.
+
+## Using it as a base for a custom UI
+
+The dev_ui is meant to be forked or copied as the starting point of a bridge UI for your own network.
+
+- **Inside the repository** (a fork of agglayer/aggkit, or a branch): keep the folder where it is. It builds with
+  the sdk of the repository through the workspace, so nothing is fetched from a registry for it, and the sdk can be
+  changed alongside.
+- **Outside the repository**: the folder cannot be built on its own, because `"@agglayer/sdk": "workspace:*"` only
+  resolves inside the workspace. Copy `dev_ui/` and switch the dependency to a published version of the sdk:
+  `"@agglayer/sdk": "<version>"` in `package.json` (the versions are on npm, see [`sdk/README.md`](../sdk/README.md)),
+  add a `pnpm-workspace.yaml` with the `overrides` and the supply chain settings that you need (the ones of the root
+  `pnpm-workspace.yaml` are a starting point), and run `pnpm install` to create your own lockfile. The Docker build
+  then needs the Dockerfile adapted too: it copies `sdk/` and builds it, which a standalone copy does not have.

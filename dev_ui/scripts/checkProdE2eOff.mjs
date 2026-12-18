@@ -106,7 +106,7 @@ const run = async () => {
         'assignment(s):',
         ...failures.map((f) => `  - ${f}`),
         "Remove the assignment (or set it explicitly to 'false'). E2E builds set",
-        `${E2E_KEY}=true in .github/workflows/e2e.yaml only.`
+        `${E2E_KEY}=true in .github/workflows/dev_ui-e2e.yml only.`
       ].join('\n') + '\n'
     );
     process.exitCode = 1;

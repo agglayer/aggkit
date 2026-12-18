@@ -12,7 +12,7 @@ browser → reverse proxy (TLS, single origin)
                                   └── TRACKER component → agglayer gRPC + L1/L2 RPCs
 ```
 
-Versions this guide is validated against: aggkit `v0.11.0-rc17` (image `ghcr.io/agglayer/aggkit:0.11.0-rc17` — the version the vendored e2e devnet bundle runs, see [`tests/devnet/README.md`](../tests/devnet/README.md)), dev-ui `feat/aggkit-backend`, sdk `1.0.0-snapshot-ca6df75e` (published npm snapshot; see `package.json`).
+Versions this guide is validated against: aggkit `v0.11.0-rc17` (image `ghcr.io/agglayer/aggkit:0.11.0-rc17` — the version the vendored e2e devnet bundle runs, see [`tests/devnet/README.md`](../tests/devnet/README.md)), the dev_ui and the sdk of this repository (the dev_ui is built with `sdk/`, see `package.json`).
 
 > Earlier revisions of this guide were validated against `v0.11.0-rc5`. Nothing in the configuration below changed between rc5 and rc8 (and the e2e devnet has since moved on to rc17) — the bump was needed for `/tracker/v1/activity/from/{address}`, which 404s before rc8 (first tag carrying [agglayer/aggkit#1815](https://github.com/agglayer/aggkit/pull/1815)) and which the Transactions view now hard-depends on.
 
@@ -51,41 +51,22 @@ The UI expects the proxy under a single path on the same origin (default `/aggki
 
 ## 4. Deploy the Bridge UI
 
-Repo: [agglayer/agglayer-dev-ui](https://github.com/agglayer/agglayer-dev-ui/tree/feat/aggkit-backend). It consumes the proxy via [`@agglayer/sdk`](https://github.com/agglayer/sdk/tree/feat/aggkit-bridge-client) (`getBridgeTracking` et al.) — no direct chain indexing of its own beyond RPCs.
+Source: the `dev_ui/` folder of [agglayer/aggkit](https://github.com/agglayer/aggkit/tree/develop/dev_ui). It consumes the proxy via `@agglayer/sdk` (`getBridgeTracking` et al., the `sdk/` folder of the same repository) — no direct chain indexing of its own beyond RPCs.
 
-Two deployment paths exist. Pick one:
+The supported way to run it is the **container image**: `docker run` the published image with your `config.json` bind-mounted. See [`docs/docker.md`](./docker.md) for the full image contract, tags, and a copy-pasteable `docker run` example — including `walletConnect.projectId`, the prod-required WalletConnect/Reown value, which (unlike `NEXT_PUBLIC_AGGKIT_PROXY`) is read from the mounted `config.json` at runtime and can be set per deployment with no rebuild.
 
-- **Container image** (recommended for self-hosting): `docker run` the published image
-  with your `config.json` bind-mounted. See [`docs/docker.md`](./docker.md) for the full
-  image contract, tags, and a copy-pasteable `docker run` example — including
-  `walletConnect.projectId`, the prod-required WalletConnect/Reown value, which (unlike
-  `NEXT_PUBLIC_AGGKIT_PROXY`) is read from the mounted `config.json` at runtime and can be
-  set per deployment with no rebuild. See that document's Status section for which tags
-  currently exist.
-- **Cloudflare Workers**: the steps below.
+The Cloudflare Workers deployment of the public site (the `deploy.yaml` workflow and `wrangler.toml` of the repository this folder came from) is not part of this repository.
 
-### Cloudflare Workers path
+To build and serve the UI without the image: [README §Quickstart](../README.md#quickstart) (`pnpm install` at the root of the repository, then `pnpm run build` and `pnpm start` in `dev_ui/`, Node 24). The essentials of `config.json` per environment — full schema in [docs/config.md](./config.md): chain list (RPC URLs, bridge contract addresses) and the mode's `aggkitProxy` set to your reverse proxy's `/aggkitapi` origin (this guide's whole component picture is one `aggkit-proxy` per environment — that is exactly what the single-URL `aggkitProxy` field models). What the tracker UI does and how it polls (5s per pending row, stops on terminal states — relevant for capacity planning): [README §Bridge Tracking](../README.md#bridge-tracking).
 
-**First time pointing this worker at an existing live domain?** See
-[`docs/deploy-cutover.md`](./deploy-cutover.md) first — migrating
-`dev-ui.agglayer.dev` from an older worker onto this repo's `agglayer-dev-ui` worker
-needs SPEC coordination (the old worker's teardown and the custom-domain handoff) that
-this generic guide doesn't cover. Skip straight to the steps below for a routine
-deploy of an already-cut-over environment.
-
-1. Build/run: see [README §Quickstart](https://github.com/agglayer/agglayer-dev-ui/blob/feat/aggkit-backend/README.md#quickstart) (standard Next.js: `pnpm install && pnpm build && pnpm start`, Node 24).
-2. Configure `config.json` — full schema: [docs/config.md](https://github.com/agglayer/agglayer-dev-ui/blob/feat/aggkit-backend/docs/config.md). The essentials per environment: chain list (RPC URLs, bridge contract addresses) and the mode's `aggkitProxy` set to your reverse proxy's `/aggkitapi` origin (this guide's whole component picture is one `aggkit-proxy` per environment — that is exactly what the single-URL `aggkitProxy` field models).
-3. What the tracker UI does and how it polls (5s per pending row, stops on terminal states — relevant for capacity planning): [README §Bridge Tracking](https://github.com/agglayer/agglayer-dev-ui/blob/feat/aggkit-backend/README.md#bridge-tracking).
-
-### Container path
+### Running the image
 
 1. Mount your `config.json` and run the image — see
    [`docs/docker.md`](./docker.md#copy-pasteable-example) for the exact command. Config
-   schema is the same [docs/config.md](./config.md) either way; only the delivery
-   mechanism (bind-mount vs. Next.js env/build) differs.
+   schema is [docs/config.md](./config.md).
 2. The image serves the aggkit proxy configuration exactly as configured in the mounted
    `config.json`'s `aggkitProxy` — point it at your reverse proxy's `/aggkitapi`
-   origin the same way you would for the Cloudflare Workers path, either as an absolute
+   origin, either as an absolute
    URL or (if the container is itself behind a single-origin reverse proxy) an
    origin-relative path like `/aggkitapi` (see [docs/config.md](./config.md#relative-aggkitproxy-urls)).
 
@@ -102,7 +83,7 @@ curl -s "https://<origin>/aggkitapi/bridge/v1/sync-status?network_id=1"
 curl -s https://<origin>/aggkitapi/tracker/v1/network/<id>/tx/<hash>
 ```
 
-Expected response shapes: [bridgetracker API.md](https://github.com/agglayer/aggkit/blob/v0.11.0-rc17/docs/bridgetracker/API.md) — API.md was corrected in rc5 ([agglayer/aggkit#1781](https://github.com/agglayer/aggkit/issues/1781)); sdk [`src/aggkit/types.ts`](https://github.com/agglayer/sdk/blob/ca6df75edaad28dc91037334075a9a4fcb452f88/src/aggkit/types.ts) (the commit behind the pinned `1.0.0-snapshot-ca6df75e` release) matches the wire format it documents.
+Expected response shapes: [bridgetracker API.md](https://github.com/agglayer/aggkit/blob/v0.11.0-rc17/docs/bridgetracker/API.md) — API.md was corrected in rc5 ([agglayer/aggkit#1781](https://github.com/agglayer/aggkit/issues/1781)); the sdk's [`src/aggkit/types.ts`](../../sdk/src/aggkit/types.ts) matches the wire format it documents.
 
 Functional check: send one bridge per direction you support and watch the row's progress bar complete (on a real environment L1→L2 and L2→L2 are autoclaimed by the environment's autoclaimer and L2→L1 parks at "Ready to claim" until claimed; on the e2e devnet, which runs rc17 without an autoclaimer, every direction parks at "Ready to claim" until claimed — note upstream [agglayer/aggkit#1786](https://github.com/agglayer/aggkit/issues/1786) (OPEN): the tracker's `WaitingClaim` step routinely precedes actual claimability by seconds to tens of seconds, so the UI intentionally gates the Claim button on its own `READY_TO_CLAIM` status rather than on the tracker step).
 
@@ -119,16 +100,15 @@ The kurtosis-cdk 2-L2 devnet deploys this whole stack (aggkit rc17, proxy+tracke
 Nothing here has a one-command in-place downgrade; each layer rolls back independently.
 
 - **aggkit-proxy / enclave (kurtosis-cdk)**: repin `aggkit_image` to the previous tag in both params files and recreate the enclave (`kurtosis enclave rm -f cdk` + the 2-run bring-up recipe) — enclave state is disposable by design, so there is no in-place downgrade. Downgrade floor: **rc8 is the minimum usable version for this UI** — `/tracker/v1/activity/from/{address}` 404s on rc7 and earlier, which breaks the Transactions view outright (there is no fallback path). Config is backward-compatible across the whole rc5–rc8 range (only defaults/validation changed, not schema), so the committed `config.toml` template works unchanged on any of them — but only rc8+ serves the endpoint the UI needs.
-- **sdk**: consumed as a published npm version — currently the commit-keyed snapshot `1.0.0-snapshot-ca6df75e`, pinned in both `package.json` and `pnpm-workspace.yaml`'s `overrides` (release is a manual `workflow_dispatch`, never automatic on merge). Rollback is pinning the previous published version in both places and refreshing `pnpm-lock.yaml`; there is no longer any local-source/`file:../sdk` path to fall back to.
-- **dev-ui (Cloudflare Workers path)**: deployed via `wrangler deploy` on push-to-`main`. Rollback is `wrangler rollback` (reverts to the previously deployed Worker version) or redeploying the previous commit's build — the app is a static export with no server-side data migrations, so there is no data-compatibility concern either direction.
-- **dev-ui (container image path)**: rollback is pinning a prior tag. Image tags are
+- **sdk**: built from source in this repository (`sdk/`, a package of the same pnpm workspace; the dev_ui depends on it as `"@agglayer/sdk": "workspace:*"`), so the image carries the sdk of the commit it was built from. Rolling back is deploying the image of an earlier release.
+- **dev_ui (container image)**: rollback is pinning a prior tag. Image tags are
   immutable per publish (a given `X.Y.Z` is written once, at that release), so
   redeploying with the previous version's tag — e.g. changing
-  `ghcr.io/agglayer/agglayer-dev-ui:X.Y.Z` to `:X.Y.Z-1` in whatever orchestrator/compose
+  `ghcr.io/agglayer/agglayer-dev-ui:X.Y.Z` to the previous version in whatever orchestrator/compose
   file references it — is the entire rollback. No data migration concern either
   direction: the container is stateless and the mounted `config.json` is reused
   unchanged. See [`docs/docker.md`](./docker.md#rollback).
 
 ---
 
-*Branch links (`feat/aggkit-bridge-ui-backend`, `feat/aggkit-backend`) are pre-merge; swap to `main` once the phase PRs land. aggkit links are pinned to tag `v0.11.0-rc17`; the sdk link is pinned to the commit behind the published `1.0.0-snapshot-ca6df75e` snapshot.*
+*Branch links (`feat/aggkit-bridge-ui-backend`) are pre-merge; swap to `main` once the phase PRs land. aggkit links are pinned to tag `v0.11.0-rc17`.*
