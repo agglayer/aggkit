@@ -1,0 +1,173 @@
+# PR-time image build + smoke test for agglayer-dev-ui.
+#
+# Closes plan gap P4 (plans/dev-ui-docker-ghcr-plan.md): before this
+# workflow, nothing in CI built or smoke-tested the Docker image, so a
+# broken Dockerfile or config contract only surfaced at deploy time. This
+# workflow builds the image on every pull request (single arch, never
+# pushed) and smoke-tests it, so a regression turns the PR red instead.
+#
+# Deliberately separate from docker-publish.yaml (the release/dispatch
+# workflow): that workflow publishes multi-arch images to GHCR and must
+# never run on untrusted PR heads with push credentials in scope. This
+# workflow never logs in to a registry and never sets `push: true`.
+#
+# Per plans/dev-ui-docker-ghcr/d2-adr-dependency-strategy.md §6.3, the
+# "skip if blocked by sdk#28" escape hatch that the plan originally allowed
+# for this step is WITHDRAWN: D-2 proved the image builds today without
+# waiting on sdk#28 (§3, verified build EXIT=0), so this job always builds
+# and smoke-tests -- no skip condition, no continue-on-error, no `if:`
+# guard tied to sdk#28. Kept as the record of WHY there is no skip guard;
+# the question is moot either way now that agglayer/sdk#28's APIs ship in a
+# published npm release (`@agglayer/sdk` is pinned in package.json) and the
+# repo carries no SDK source-vendoring at all -- see review comment
+# 3862947960 / C5.
+name: Docker PR Build and Smoke Test
+
+on:
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  IMAGE_TAG: agglayer-dev-ui:pr-smoke
+
+jobs:
+  build-and-smoke-test:
+    name: Build (single-arch, no push) and smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout agglayer-dev-ui
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Resolve build metadata
+        id: meta
+        run: |
+          set -euo pipefail
+          echo "built_sha=$(git rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      # No push, no registry login: this is the deliberate boundary between
+      # this workflow and docker-publish.yaml. `load: true` pulls the built
+      # image into the local Docker daemon so the smoke-test steps below can
+      # `docker run` it. Single-arch (the runner's native linux/amd64) per
+      # the plan's acceptance criterion -- multi-arch + `load` is not
+      # supported by the default docker driver anyway.
+      - name: 'Build image (single-arch, push: false)'
+        id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: ${{ env.IMAGE_TAG }}
+          cache-from: type=gha,scope=docker-pr
+          cache-to: type=gha,mode=max,scope=docker-pr
+          # Same DEV_UI_BUILD_COMMIT thread as docker-publish.yaml, so a PR
+          # build's /version.json is also traceable to the PR head commit
+          # instead of "unknown" (see Dockerfile). No DEV_UI_BUILD_VERSION
+          # override here -- a PR build has no release/dispatch tag to give
+          # it, so it falls back to package.json's version like `pnpm dev`
+          # would.
+          build-args: |
+            DEV_UI_BUILD_COMMIT=${{ steps.meta.outputs.built_sha }}
+
+      - name: Smoke test image (HTTP 200, valid /config.json)
+        run: |
+          set -euo pipefail
+
+          docker run -d --name devui-smoke -p 8080:80 "${{ env.IMAGE_TAG }}"
+
+          ready=""
+          for _ in $(seq 1 30); do
+            if curl -fsS -o /dev/null http://localhost:8080/; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          if [ -z "$ready" ]; then
+            echo "::error::container never became ready on http://localhost:8080/ -- likely a broken Dockerfile, build, or entrypoint" >&2
+            docker logs devui-smoke >&2 || true
+            exit 1
+          fi
+
+          root_status="$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/)"
+          if [ "$root_status" != "200" ]; then
+            echo "::error::expected HTTP 200 from /, got $root_status" >&2
+            docker logs devui-smoke >&2 || true
+            exit 1
+          fi
+
+          config_status="$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/config.json)"
+          if [ "$config_status" != "200" ]; then
+            echo "::error::expected HTTP 200 from /config.json, got $config_status" >&2
+            docker logs devui-smoke >&2 || true
+            exit 1
+          fi
+
+          config_body="$(curl -fsS http://localhost:8080/config.json)"
+          if ! echo "$config_body" | jq empty 2>/dev/null; then
+            echo "::error::config.json served by the container is not valid JSON -- config contract is broken" >&2
+            echo "$config_body" >&2
+            docker logs devui-smoke >&2 || true
+            exit 1
+          fi
+
+          # Guards against the DEV_UI_BUILD_COMMIT build-arg above silently
+          # regressing back to the Dockerfile's "unknown" fallback.
+          expected_commit="${{ steps.meta.outputs.built_sha }}"
+          version_body="$(curl -fsS http://localhost:8080/version.json)"
+          actual_commit="$(echo "$version_body" | jq -r '.commit')"
+          if [ "$actual_commit" != "$expected_commit" ]; then
+            echo "::error::published /version.json commit does not match this build -- expected $expected_commit, got $version_body" >&2
+            docker logs devui-smoke >&2 || true
+            exit 1
+          fi
+
+          echo "Smoke test passed: / -> $root_status, /config.json -> $config_status (valid JSON), /version.json commit -> $actual_commit"
+          docker logs devui-smoke
+          docker rm -f devui-smoke
+
+      # Per C-2 (plans/dev-ui-docker-ghcr-plan.md line ~469): assert the
+      # app-config-error path too, not only "the container starts". This is
+      # the container-level analog of the browser-rendered
+      # data-test-id="app-config-error" screen (that gate lives in
+      # app/components/appConfigGate.tsx and is T-1's concern, requiring a
+      # browser) -- entrypoint.sh's own structural jq validation is the
+      # equivalent contract at the container boundary: a deliberately
+      # invalid mounted config.json must make the container refuse to start
+      # (exit non-zero), not silently serve a blank or broken page. Fast
+      # (a few seconds, no port, no polling loop) and legible (its own
+      # ::error on failure).
+      - name: Smoke test invalid mounted config (container must exit non-zero)
+        run: |
+          set -euo pipefail
+
+          invalid_config="$RUNNER_TEMP/invalid-config.json"
+          echo '{"not":"a valid agglayer-dev-ui config"}' > "$invalid_config"
+
+          set +e
+          docker run --rm \
+            -v "$invalid_config:/etc/agglayer-dev-ui/config.json:ro" \
+            "${{ env.IMAGE_TAG }}"
+          exit_code=$?
+          set -e
+
+          if [ "$exit_code" -eq 0 ]; then
+            echo "::error::container exited 0 for a deliberately invalid mounted config.json -- entrypoint.sh's structural validation regressed (config contract broken)" >&2
+            exit 1
+          fi
+
+          echo "Invalid-config smoke test passed: container correctly exited non-zero ($exit_code) instead of starting with a broken config"
