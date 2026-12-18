@@ -1,0 +1,148 @@
+name: dev_ui image
+
+# Builds the image of the dev_ui (single-arch, never pushed) and smoke-tests it, so a broken Dockerfile, a broken
+# workspace build or a broken config contract turns the pull request red instead of surfacing at release time.
+# ci-gate calls it when the dev_ui, the sdk or the files of the pnpm workspace at the root change.
+#
+# It never logs in to a registry and never pushes.
+
+on:
+  workflow_call: {}
+  workflow_dispatch: {}
+
+permissions: {}
+
+env:
+  IMAGE_TAG: agglayer-dev-ui:pr-smoke
+
+jobs:
+  build-and-smoke-test:
+    name: dev_ui image
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve build metadata
+        id: meta
+        run: |
+          set -euo pipefail
+          echo "built_sha=$(git rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+
+      # The build context is the root of the repository: the image uses the sdk of the same repository. `load: true`
+      # pulls the built image into the local Docker daemon so the smoke-test steps below can `docker run` it.
+      # Single-arch (the runner's native linux/amd64): multi-arch + `load` is not supported by the default docker
+      # driver.
+      - name: 'Build image (single-arch, push: false)'
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .
+          file: dev_ui/Dockerfile
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: ${{ env.IMAGE_TAG }}
+          # So that a build's /version.json is traceable to the commit instead of "unknown" (see the Dockerfile). No
+          # version override here: it falls back to the version of package.json like `pnpm dev` would.
+          build-args: |
+            DEV_UI_BUILD_COMMIT=${{ steps.meta.outputs.built_sha }}
+
+      - name: Smoke test image (HTTP 200, valid /config.json)
+        env:
+          BUILT_SHA: ${{ steps.meta.outputs.built_sha }}
+        run: |
+          set -euo pipefail
+
+          docker run -d --name devui-smoke -p 8080:80 "$IMAGE_TAG"
+
+          ready=""
+          for _ in $(seq 1 30); do
+            if curl -fsS -o /dev/null http://localhost:8080/; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          if [ -z "$ready" ]; then
+            echo "::error::container never became ready on http://localhost:8080/ -- likely a broken Dockerfile, build, or entrypoint" >&2
+            docker logs devui-smoke >&2 || true
+            exit 1
+          fi
+
+          root_status="$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/)"
+          if [ "$root_status" != "200" ]; then
+            echo "::error::expected HTTP 200 from /, got $root_status" >&2
+            docker logs devui-smoke >&2 || true
+            exit 1
+          fi
+
+          config_status="$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/config.json)"
+          if [ "$config_status" != "200" ]; then
+            echo "::error::expected HTTP 200 from /config.json, got $config_status" >&2
+            docker logs devui-smoke >&2 || true
+            exit 1
+          fi
+
+          config_body="$(curl -fsS http://localhost:8080/config.json)"
+          if ! echo "$config_body" | jq empty 2>/dev/null; then
+            echo "::error::config.json served by the container is not valid JSON -- config contract is broken" >&2
+            echo "$config_body" >&2
+            docker logs devui-smoke >&2 || true
+            exit 1
+          fi
+
+          # Guards against the DEV_UI_BUILD_COMMIT build-arg above silently
+          # regressing back to the Dockerfile's "unknown" fallback.
+          expected_commit="$BUILT_SHA"
+          version_body="$(curl -fsS http://localhost:8080/version.json)"
+          actual_commit="$(echo "$version_body" | jq -r '.commit')"
+          if [ "$actual_commit" != "$expected_commit" ]; then
+            echo "::error::published /version.json commit does not match this build -- expected $expected_commit, got $version_body" >&2
+            docker logs devui-smoke >&2 || true
+            exit 1
+          fi
+
+          echo "Smoke test passed: / -> $root_status, /config.json -> $config_status (valid JSON), /version.json commit -> $actual_commit"
+          docker logs devui-smoke
+          docker rm -f devui-smoke
+
+      # Per C-2 (plans/dev-ui-docker-ghcr-plan.md line ~469): assert the
+      # app-config-error path too, not only "the container starts". This is
+      # the container-level analog of the browser-rendered
+      # data-test-id="app-config-error" screen (that gate lives in
+      # app/components/appConfigGate.tsx and is T-1's concern, requiring a
+      # browser) -- entrypoint.sh's own structural jq validation is the
+      # equivalent contract at the container boundary: a deliberately
+      # invalid mounted config.json must make the container refuse to start
+      # (exit non-zero), not silently serve a blank or broken page. Fast
+      # (a few seconds, no port, no polling loop) and legible (its own
+      # ::error on failure).
+      - name: Smoke test invalid mounted config (container must exit non-zero)
+        run: |
+          set -euo pipefail
+
+          invalid_config="$RUNNER_TEMP/invalid-config.json"
+          echo '{"not":"a valid agglayer-dev-ui config"}' > "$invalid_config"
+
+          set +e
+          docker run --rm \
+            -v "$invalid_config:/etc/agglayer-dev-ui/config.json:ro" \
+            "$IMAGE_TAG"
+          exit_code=$?
+          set -e
+
+          if [ "$exit_code" -eq 0 ]; then
+            echo "::error::container exited 0 for a deliberately invalid mounted config.json -- entrypoint.sh's structural validation regressed (config contract broken)" >&2
+            exit 1
+          fi
+
+          echo "Invalid-config smoke test passed: container correctly exited non-zero ($exit_code) instead of starting with a broken config"

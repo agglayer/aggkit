@@ -5,8 +5,12 @@
 # entrypoint.sh) -- no Node, pnpm, source, or node_modules ship in the final
 # image.
 #
-# Build from the repo root, identically locally and in CI:
-#   docker build -t agglayer-dev-ui .
+# The dev_ui is a package of the pnpm workspace at the root of the repository and
+# uses the sdk of the same repository (sdk/), so the build context is the root of
+# the repository, identically locally and in CI:
+#   docker build -f dev_ui/Dockerfile -t agglayer-dev-ui .
+# The .dockerignore at the root keeps everything but the workspace, the sdk and the
+# dev_ui out of the context.
 
 # =============================================================================
 # Stage: app-builder
@@ -24,16 +28,22 @@ RUN corepack enable && corepack prepare pnpm@10.30.3 --activate
 WORKDIR /app
 
 # Copy only the manifests needed to resolve the dependency graph first, so
-# this (expensive) layer is cached across source-only changes.
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+# this (expensive) layer is cached across source-only changes. The workspace
+# has two packages, the sdk and the dev_ui; the lockfile is the one of the root,
+# and no install script runs (.npmrc).
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
+COPY sdk/package.json sdk/package.json
+COPY dev_ui/package.json dev_ui/package.json
+RUN pnpm install --frozen-lockfile --filter agglayer-dev-ui...
 
-# Proven (D-1/D-2) to cleanly skip the `prepare` script's git-hooks install --
-# there is no .git directory in this build context, so husky would otherwise
-# fail with ".git can't be found" noise.
-ENV HUSKY=0
-RUN pnpm install --frozen-lockfile
+COPY sdk sdk
+COPY dev_ui dev_ui
 
-COPY . .
+# The dev_ui consumes the sdk of this repository ("workspace:*"), built from
+# source: nothing is fetched from a registry for it.
+RUN pnpm --filter @agglayer/sdk run build
+
+WORKDIR /app/dev_ui
 
 # A-1 §6.3(a) binding constraint: the builder must NOT set or forward
 # NEXT_PUBLIC_AGGKIT_PROXY. It is a build-time-only affordance for local dev /
@@ -54,11 +64,10 @@ COPY . .
 # scripts/writeVersionInfo.mjs (invoked by build:production) so the baked
 # public/version.json reflects the real commit and released version instead
 # of falling back to "unknown" / package.json's untouched placeholder. This
-# stage has no .git directory (see the HUSKY=0 comment above), so a build
-# pipeline that knows both -- e.g. docker-publish.yaml, which already
-# resolves the built SHA and the release/dispatch tag for image tagging --
-# must pass them in as build args; unset here (a plain `docker build .`)
-# writeVersionInfo.mjs falls back to "unknown" / package.json as before.
+# stage has no .git directory (the context has no .git), so a build
+# pipeline that knows both must pass them in as build args; unset here (a
+# plain `docker build`) writeVersionInfo.mjs falls back to "unknown" /
+# package.json as before.
 ARG DEV_UI_BUILD_COMMIT
 ARG DEV_UI_BUILD_VERSION
 ENV DEV_UI_BUILD_COMMIT=${DEV_UI_BUILD_COMMIT}
@@ -76,9 +85,9 @@ FROM nginx:1.31.9-alpine@sha256:fb4658584bd9a916ffb6f6e365f97c25cfdb2923801f551e
 # header comment for the explicit limitations of the jq-based check.
 RUN apk add --no-cache jq
 
-COPY nginx.conf /etc/nginx/conf.d/default.conf
-COPY --from=app-builder /app/out /usr/share/nginx/html
-COPY entrypoint.sh /entrypoint.sh
+COPY dev_ui/nginx.conf /etc/nginx/conf.d/default.conf
+COPY --from=app-builder /app/dev_ui/out /usr/share/nginx/html
+COPY dev_ui/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
 # See nginx.conf for the listen directive this matches.

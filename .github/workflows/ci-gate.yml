@@ -10,6 +10,8 @@ name: ci-gate
 #                         aggkit-test-e2e-exit-certificate
 #   ger_validator_signer  go-lint, go-test-unit, go-mockery, govulncheck, ger_validator_signer-test
 #   sdk                   sdk-test
+#   dev_ui                dev_ui-ci, dev_ui-build-image, dev_ui-loadtest-image, dev_ui-e2e (it is built with the sdk of
+#                         this repository, so a change of the sdk runs them too)
 #   repository            lint-workflows (zizmor, and the tests of scripts/release), dependency-review
 #
 # Run it by hand (workflow_dispatch) to run the jobs of every component.
@@ -41,6 +43,7 @@ jobs:
       aggkit: ${{ steps.components.outputs.aggkit }}
       ger_validator_signer: ${{ steps.components.outputs.ger_validator_signer }}
       sdk: ${{ steps.components.outputs.sdk }}
+      dev_ui: ${{ steps.components.outputs.dev_ui }}
       exit_certificate: ${{ steps.components.outputs.exit_certificate }}
       workflows: ${{ steps.components.outputs.workflows }}
       go-components: ${{ steps.components.outputs.go-components }}
@@ -90,6 +93,18 @@ jobs:
               - '.nvmrc'
               - '.github/workflows/sdk-*.yml'
               - '.github/workflows/ci-gate.yml'
+            dev_ui:
+              - 'dev_ui/**'
+              # the sdk that the dev_ui is built with, and the pnpm workspace that both are installed and built in
+              - 'sdk/**'
+              - 'package.json'
+              - 'pnpm-workspace.yaml'
+              - 'pnpm-lock.yaml'
+              - '.npmrc'
+              - '.nvmrc'
+              - '.dockerignore'
+              - '.github/workflows/dev_ui-*.yml'
+              - '.github/workflows/ci-gate.yml'
             exit_certificate:
               - 'aggkit/tools/exit_certificate/**'
               - 'aggkit/tools/exit_certificate_claimer/**'
@@ -115,6 +130,7 @@ jobs:
           AGGKIT: ${{ steps.filter.outputs.aggkit }}
           GER_VALIDATOR_SIGNER: ${{ steps.filter.outputs.ger_validator_signer }}
           SDK: ${{ steps.filter.outputs.sdk }}
+          DEV_UI: ${{ steps.filter.outputs.dev_ui }}
           EXIT_CERTIFICATE: ${{ steps.filter.outputs.exit_certificate }}
           GOVULNCHECK_AGGKIT: ${{ steps.filter.outputs.govulncheck_aggkit }}
           GOVULNCHECK_GER_VALIDATOR_SIGNER: ${{ steps.filter.outputs.govulncheck_ger_validator_signer }}
@@ -130,6 +146,7 @@ jobs:
           aggkit=$(flag "$AGGKIT")
           ger_validator_signer=$(flag "$GER_VALIDATOR_SIGNER")
           sdk=$(flag "$SDK")
+          dev_ui=$(flag "$DEV_UI")
           exit_certificate=$(flag "$EXIT_CERTIFICATE")
           workflows=$(flag "$WORKFLOWS")
 
@@ -144,6 +161,7 @@ jobs:
             echo "aggkit=$aggkit"
             echo "ger_validator_signer=$ger_validator_signer"
             echo "sdk=$sdk"
+            echo "dev_ui=$dev_ui"
             echo "exit_certificate=$exit_certificate"
             echo "workflows=$workflows"
             echo "go-components=$(json "${go[@]}")"
@@ -234,6 +252,38 @@ jobs:
       contents: read
     uses: ./.github/workflows/sdk-test.yml
 
+  dev_ui-ci:
+    name: dev_ui-ci
+    needs: changes
+    if: needs.changes.outputs.dev_ui == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/dev_ui-ci.yml
+
+  dev_ui-build-image:
+    name: dev_ui-build-image
+    needs: changes
+    if: needs.changes.outputs.dev_ui == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/dev_ui-build-image.yml
+
+  dev_ui-loadtest-image:
+    name: dev_ui-loadtest-image
+    needs: changes
+    if: needs.changes.outputs.dev_ui == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/dev_ui-loadtest-image.yml
+
+  dev_ui-e2e:
+    name: dev_ui-e2e
+    needs: changes
+    if: needs.changes.outputs.dev_ui == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/dev_ui-e2e.yml
+
   lint-workflows:
     name: lint-workflows
     needs: changes
@@ -265,6 +315,10 @@ jobs:
       - aggkit-test-e2e-exit-certificate
       - ger_validator_signer-test
       - sdk-test
+      - dev_ui-ci
+      - dev_ui-build-image
+      - dev_ui-loadtest-image
+      - dev_ui-e2e
       - lint-workflows
       - dependency-review
     permissions: {}

@@ -66,6 +66,21 @@ updates:
           - "*"
     reviewers:
       - "agglayer/aggkit"
+  # The Dockerfiles of the dev_ui; their build context is the root of the repository
+  - package-ecosystem: docker
+    directory: /dev_ui
+    schedule:
+      interval: weekly
+    target-branch: develop
+    open-pull-requests-limit: 10
+    cooldown:
+      default-days: 7
+    groups:
+      docker:
+        patterns:
+          - "*"
+    reviewers:
+      - "agglayer/aggkit"
   - package-ecosystem: github-actions
     directory: /
     schedule:
@@ -80,8 +95,8 @@ updates:
           - "*"
     reviewers:
       - "agglayer/aggkit"
-  # The sdk is a package of the pnpm workspace at the root, which has the only lockfile. lockfile-only never proposes a
-  # version that needs a package.json change, so a major upgrade is a deliberate edit of the package.
+  # The sdk and the dev_ui are packages of the pnpm workspace at the root, which has the only lockfile. lockfile-only
+  # never proposes a version that needs a package.json change, so a major upgrade is a deliberate edit of the package.
   - package-ecosystem: npm
     directory: /
     schedule:
