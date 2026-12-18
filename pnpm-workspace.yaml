@@ -49,6 +49,9 @@ overrides:
   # 2.23.10 depends on @reown/appkit 1.8.19, the version that the dev_ui uses directly. Remove this when
   # @wagmi/connectors asks for @walletconnect/ethereum-provider 2.23.10 or later.
   '@walletconnect/ethereum-provider@2.21.1': 2.23.10
+  # @reown/appkit-wallet pins zod 3.22.4 (GHSA-mrhx-c7xc-m3w5, high, fixed in 4.6.6) in every version, including 2.0.0. It
+  # uses z.object, z.string, z.record(key, value) and the like, which zod 4 keeps. Remove this when it asks for zod 4.
+  '@reown/appkit-wallet>zod': ^4.6.7
   # The walletconnect connection library asks for the 7.x line of ws.
   '@walletconnect/jsonrpc-ws-connection>ws': ^7.5.11
   # ws 8.21.0, which viem depends on (isows), has GHSA-37g9-w4hg-h9qr (high), fixed in 8.23.0. This is the version that the
