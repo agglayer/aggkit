@@ -6,6 +6,7 @@ This page is for people who run the components of this repository. It explains w
 | --- | --- | --- |
 | `aggkit` | `aggkit` | `ghcr.io/agglayer/aggkit` |
 | `ger_validator_signer` | `ger_validator_signer` | `ghcr.io/agglayer/ger-validator-signer` |
+| `dev_ui` | `dev_ui` | `ghcr.io/agglayer/agglayer-dev-ui` |
 
 ## Published tags
 
@@ -32,7 +33,7 @@ A stable release also moves these tags:
 | Tag | Points to |
 | --- | --- |
 | `X.Y`, `X.Y-no_shell`, `X.Y-dev` | the highest stable `X.Y.*` (production, alias, development) |
-| `latest` | `aggkit` only: the highest stable version of the package; `ger-validator-signer` has no `latest` |
+| `latest` | `aggkit` and `dev_ui`: the highest stable version of the package; `ger-validator-signer` has no `latest` |
 
 Moving tags change with every release and can be overwritten by anyone who can write the package. Use them to find a version, then pin it (see below) and verify it.
 
@@ -44,7 +45,7 @@ Each platform image carries an SBOM and build provenance and has a GitHub build 
 
 ### Branch builds and staged release candidates
 
-Each component has a staging package in the repository, `ghcr.io/<owner>/<repository>/<image>-dev` (`aggkit-dev` and `ger-validator-signer-dev`). It holds the images built manually from a branch, tagged with the branch name, a timestamp and the commit: they are for testing only, are not release candidates and are not signed as releases.
+Each component has a staging package in the repository, `ghcr.io/<owner>/<repository>/<image>-dev` (`aggkit-dev`, `ger-validator-signer-dev` and `dev-ui-dev`). It holds the images built manually from a branch, tagged with the branch name, a timestamp and the commit: they are for testing only, are not release candidates and are not signed as releases.
 
 It is also the staging area of the release workflow. While a release is built and waiting for approval, its per-platform images are pushed there by digest, without a tag, next to the branch builds. These images are not published releases: they are unsigned, may belong to a release that is never approved, and can be written to by anyone who has write access to the package. Use only the tags in `IMAGE`, and verify them as described below. The approved images are copied to `IMAGE` by digest, so the platform images in a published version are the ones that were built and reviewed in the same run.
 
