@@ -7,3 +7,4 @@
 # Components
 /aggkit/                 @agglayer/aggkit @agglayer/agglayer-developers
 /ger_validator_signer/   @agglayer/aggkit @agglayer/agglayer-developers
+/sdk/                   @agglayer/aggkit @agglayer/agglayer-developers
