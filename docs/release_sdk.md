@@ -26,7 +26,7 @@ Releases are immutable once published: check the tag and the notes first. A publ
 ## What the pipeline does
 
 - **`preflight`** checks the tag (`sdk/` prefix, strict semver, the commit of the release, on `develop` or `release/sdk/*`), the title and the pre-release flag of the release, the release target (below), that `sdk/package.json` is the package `@agglayer/sdk` at the version of the tag and is not private, and that the version is not published yet.
-- **`build`** installs the dependencies from the frozen lockfile (no install script runs, and a version younger than 7 days is not accepted), runs the type check, the lint, the format check and the tests, builds, packs the tarball and audits the registry signatures of its dependencies. It has no cache. It records a build provenance attestation for the tarball and stores the tarball as a run artifact. It writes to no registry.
+- **`build`** installs the dependencies from the frozen lockfile (no install script runs, and a version younger than 14 days is not accepted), runs the type check, the lint, the format check and the tests, builds, packs the tarball and audits the registry signatures of its dependencies. It has no cache. It records a build provenance attestation for the tarball and stores the tarball as a run artifact. It writes to no registry.
 - **`publish`** (npmjs.org) or **`publish-github-packages`** (GitHub Packages) runs in the environment `release-sdk`, so only after the approval. It checks the target and the package again, verifies that the tarball has the attestation of this repository, this workflow, this tag and this commit, checks that the version is still free, publishes that tarball and compares what the registry holds with it. It builds nothing.
 
 ## The release target
