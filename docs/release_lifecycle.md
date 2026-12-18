@@ -42,10 +42,13 @@ The repository holds several components, and each one has its own version line. 
 | --- | --- | --- | --- |
 | `aggkit` | `aggkit/vX.Y.Z` or `aggkit/vX.Y.Z-<pre>` | `aggkit vX.Y.Z` | `ghcr.io/agglayer/aggkit` |
 | `ger_validator_signer` | `ger_validator_signer/vX.Y.Z` or `ger_validator_signer/vX.Y.Z-<pre>` | `ger_validator_signer vX.Y.Z` | `ghcr.io/agglayer/ger-validator-signer` |
+| `sdk` | `sdk/vX.Y.Z`, `sdk/vX.Y.Z-alpha.N` or `sdk/vX.Y.Z-beta.N` | `sdk vX.Y.Z` | npm package `@agglayer/sdk` |
 
 Versions follow [Semantic Versioning](https://semver.org/) without leading zeros; a pre-release part named `dev` or ending in `-dev` is reserved for the development images and is refused. The version inside the binary and the image is the tag without the component, for example `v0.9.0` (`git describe --match '<component>/v*'`). Only the `aggkit` release is marked as the latest release of the repository; the other components' releases are not.
 
 Release branches of a component are named `release/<component>/<minor>`, for example `release/aggkit/0.13`. A tag of a component must be on `develop` or on a `release/<component>/*` branch.
+
+The `sdk` component is an npm package, not an image: its release has the same gates (tag, published GitHub Release, approval of the environment `release-sdk`) through the workflow `release-component-npm.yml`, and is described in [Releasing @agglayer/sdk](./release_sdk.md). The rest of this page is about the images.
 
 ## Publishing and verifying images
 
