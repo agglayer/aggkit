@@ -80,3 +80,28 @@ updates:
           - "*"
     reviewers:
       - "agglayer/aggkit"
+  # The sdk is a package of the pnpm workspace at the root, which has the only lockfile. lockfile-only never proposes a
+  # version that needs a package.json change, so a major upgrade is a deliberate edit of the package.
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    target-branch: develop
+    open-pull-requests-limit: 5
+    versioning-strategy: lockfile-only
+    cooldown:
+      default-days: 14
+      semver-major-days: 90
+    groups:
+      npm-minor-patch:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+      npm-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
+    reviewers:
+      - "agglayer/aggkit"
