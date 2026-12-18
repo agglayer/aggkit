@@ -42,6 +42,7 @@ The repository holds several components, and each one has its own version line. 
 | --- | --- | --- | --- |
 | `aggkit` | `aggkit/vX.Y.Z` or `aggkit/vX.Y.Z-<pre>` | `aggkit vX.Y.Z` | `ghcr.io/agglayer/aggkit` |
 | `ger_validator_signer` | `ger_validator_signer/vX.Y.Z` or `ger_validator_signer/vX.Y.Z-<pre>` | `ger_validator_signer vX.Y.Z` | `ghcr.io/agglayer/ger-validator-signer` |
+| `dev_ui` | `dev_ui/vX.Y.Z` or `dev_ui/vX.Y.Z-<pre>` | `dev_ui vX.Y.Z` | `ghcr.io/agglayer/agglayer-dev-ui` |
 | `sdk` | `sdk/vX.Y.Z`, `sdk/vX.Y.Z-alpha.N` or `sdk/vX.Y.Z-beta.N` | `sdk vX.Y.Z` | npm package `@agglayer/sdk` |
 
 Versions follow [Semantic Versioning](https://semver.org/) without leading zeros; a pre-release part named `dev` or ending in `-dev` is reserved for the development images and is refused. The version inside the binary and the image is the tag without the component, for example `v0.9.0` (`git describe --match '<component>/v*'`). Only the `aggkit` release is marked as the latest release of the repository; the other components' releases are not.
@@ -52,13 +53,13 @@ The `sdk` component is an npm package, not an image: its release has the same ga
 
 ## Publishing and verifying images
 
-Release images are published only when a release manager publishes a GitHub Release for a component tag. A tag push or a manual run never starts a release. Each component has a small workflow (`aggkit-release.yml`, `ger_validator_signer-release.yml`) that starts on the published release of its own tag prefix and calls the shared pipeline `release-component.yml`. To cut a release:
+Release images are published only when a release manager publishes a GitHub Release for a component tag. A tag push or a manual run never starts a release. Each component has a small workflow (`aggkit-release.yml`, `ger_validator_signer-release.yml`, `dev_ui-release.yml`) that starts on the published release of its own tag prefix and calls the shared pipeline `release-component.yml`. To cut a release:
 
 1. Create the tag `<component>/vX.Y.Z` (or `<component>/vX.Y.Z-<pre>` for a pre-release) on a commit of `develop` or a `release/<component>/*` branch. Only the `release-manager` team can create release tags.
 2. Publish a GitHub Release for that tag, titled `<component> vX.Y.Z` (marked as a pre-release for a pre-release version, and as the latest release only for `aggkit`). This starts the release workflow of the component. Releases are immutable once published, so check the tag and the notes first.
 3. The pipeline runs `preflight` (the tag, its commit, its ancestry, the title and the pre-release flag of the release, the release targets, and that the version is not published in any of them yet), then `build` (the images are built, attested and staged by digest in a package of this repository, `<repository>/<image>-dev`, with the workflow token). A reviewer from `release-approvers`, other than the person who published the release, then approves the `release-<component>` environment. Only after the approval the publish job verifies the attestations of the staged images, checks again that the version is not published, copies exactly those images by digest to the release target with the tags `X.Y.Z`, `X.Y.Z-no_shell` and `X.Y.Z-dev`, and signs them. Each image has an SBOM and build provenance.
 
-Each component is published to a ghcr.io package of its own, with the workflow token of the release run (no stored credential): `aggkit` to `ghcr.io/agglayer/aggkit`, the package that also holds the earlier plain `v*` releases, and `ger_validator_signer` to `ghcr.io/agglayer/ger-validator-signer`. The packages are named only by repository variables (`RELEASE_GHCR_IMAGE_<COMPONENT>`), never by a default in the workflow, and a missing or wrong variable fails the run before anything is built. A copy of the repository (`agglayer/aggkit-staging`, `agglayer/aggkit-private`) can only name `ghcr.io/<owner>/<repository>` or a package under it, so a copy never reaches a package of `agglayer/aggkit`.
+Each component is published to a ghcr.io package of its own, with the workflow token of the release run (no stored credential): `aggkit` to `ghcr.io/agglayer/aggkit`, the package that also holds the earlier plain `v*` releases, `ger_validator_signer` to `ghcr.io/agglayer/ger-validator-signer`, and `dev_ui` to `ghcr.io/agglayer/agglayer-dev-ui`, the package that its images have always used (earlier tags stay in it, and the pipeline refuses a version that is already there). The packages are named only by repository variables (`RELEASE_GHCR_IMAGE_<COMPONENT>`), never by a default in the workflow, and a missing or wrong variable fails the run before anything is built. A copy of the repository (`agglayer/aggkit-staging`, `agglayer/aggkit-private`) can only name `ghcr.io/<owner>/<repository>` or a package under it, so a copy never reaches a package of `agglayer/aggkit`.
 
 The repository variable `RELEASE_REGISTRIES` lists the registries a release goes to: `ghcr` (the default when it is not set) and `artifact-registry`, a Google Artifact Registry repository reached with GitHub OIDC and Workload Identity Federation (`RELEASE_IMAGE_<COMPONENT>` and the `RELEASE_GCP_*` variables). Each listed registry has its own publish job in the same environment, and a release is published to every one of them after the same approval.
 
@@ -67,9 +68,9 @@ ghcr.io tags can be overwritten, so the pipeline refuses a version that is alrea
 | Tag | Moved by | Condition |
 | --- | --- | --- |
 | `X.Y`, `X.Y-no_shell`, `X.Y-dev` | a stable release of any component | the version is the highest stable `X.Y.*` in the package |
-| `latest` | a stable release of `aggkit` | the version is the highest stable version in `ghcr.io/agglayer/aggkit` |
+| `latest` | a stable release of `aggkit` or `dev_ui` | the version is the highest stable version in its package (`ghcr.io/agglayer/aggkit`, `ghcr.io/agglayer/agglayer-dev-ui`) |
 
-A pre-release moves no tag, and the `ger-validator-signer` package has no `latest` tag: pin a version (or `X.Y`). Artifact Registry repositories have immutable tags, so only the exact version tags are published there.
+A pre-release moves no tag, and the `ger-validator-signer` package has no `latest` tag: pin a version (or `X.Y`). The `dev_ui` image is a web server without a shell variant: `X.Y.Z`, `X.Y.Z-no_shell` and `X.Y.Z-dev` are the same image, and the pipeline checks it by starting it and reading the version that it serves at `/version.json`; it is built from the root of the repository, with `dev_ui/Dockerfile`, because it uses the sdk of the repository. Artifact Registry repositories have immutable tags, so only the exact version tags are published there.
 
 - [Verifying release images](./release_verification.md): published tags, signature and provenance verification, pinning by digest.
 - [Release settings runbook](./release_admin_runbook.md): the repository and organization settings that protect the release process, and how to check them.
