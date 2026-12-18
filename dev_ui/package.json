@@ -8,7 +8,6 @@
     "node": ">=24"
   },
   "scripts": {
-    "prepare": "husky",
     "dev": "node ./scripts/syncPublicConfig.mjs && node ./scripts/writeVersionInfo.mjs && next dev",
     "build": "node ./scripts/syncPublicConfig.mjs && node ./scripts/writeVersionInfo.mjs && next build",
     "build:production": "cp .env.production .env.local && rm -f .env.staging && node ./scripts/syncPublicConfig.mjs && node ./scripts/writeVersionInfo.mjs && next build",
@@ -18,6 +17,7 @@
     "format": "prettier --check .",
     "format:fix": "prettier --write .",
     "test": "vitest run",
+    "test:run": "vitest run",
     "test:e2e": "playwright test",
     "validate:config": "node ./scripts/validateConfig.mjs",
     "check:prod-e2e": "node ./scripts/checkProdE2eOff.mjs",
@@ -27,7 +27,7 @@
     "loadtest:test": "vitest run loadtest"
   },
   "dependencies": {
-    "@agglayer/sdk": "1.0.0-beta.34",
+    "@agglayer/sdk": "workspace:*",
     "@reown/appkit": "^1.8.15",
     "@reown/appkit-adapter-wagmi": "^1.8.15",
     "@tanstack/react-query": "^5.90.16",
@@ -44,8 +44,6 @@
     "zod": "^4.3.6"
   },
   "devDependencies": {
-    "@commitlint/cli": "^19.0.0",
-    "@commitlint/config-conventional": "^19.0.0",
     "@next/env": "^16.4.6",
     "@playwright/test": "^1.57.0",
     "@polygonlabs/apps-team-lint": "^2.1.0",
@@ -59,9 +57,7 @@
     "@vitejs/plugin-react": "^5.1.1",
     "eslint": "^10.0.0",
     "eslint-import-resolver-typescript": "^4.4.4",
-    "husky": "^9.0.0",
     "jsdom": "^27.2.0",
-    "lint-staged": "^16.2.7",
     "prettier": "^3.7.4",
     "tailwindcss": "^4",
     "tsx": "^4.23.13",
