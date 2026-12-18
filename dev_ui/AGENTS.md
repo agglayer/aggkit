@@ -26,7 +26,7 @@ Then run the scripts below in this folder (or with
 `pnpm --filter agglayer-dev-ui run <script>` from the root). There is one
 lockfile, `../pnpm-lock.yaml`; add dependencies with
 `pnpm --filter agglayer-dev-ui add <name>`. The supply chain settings
-(release age of 7 days, overrides, trust policy) are in
+(release age of 14 days, overrides, trust policy) are in
 `../pnpm-workspace.yaml`. The image is built from the root of the
 repository: `docker build -f dev_ui/Dockerfile .`.
 
