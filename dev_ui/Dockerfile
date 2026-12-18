@@ -68,11 +68,19 @@ WORKDIR /app/dev_ui
 # pipeline that knows both must pass them in as build args; unset here (a
 # plain `docker build`) writeVersionInfo.mjs falls back to "unknown" /
 # package.json as before.
+#
+# The release pipeline (.github/workflows/release-component.yml) passes the same
+# build arguments to every component: VERSION is the release version with a
+# leading "v" (v1.2.3) and GIT_REV the short commit. When they are set they win
+# over DEV_UI_BUILD_*, and the version is baked without the "v".
 ARG DEV_UI_BUILD_COMMIT
 ARG DEV_UI_BUILD_VERSION
-ENV DEV_UI_BUILD_COMMIT=${DEV_UI_BUILD_COMMIT}
-ENV DEV_UI_BUILD_VERSION=${DEV_UI_BUILD_VERSION}
-RUN pnpm run build:production
+ARG VERSION
+ARG GIT_REV
+RUN set -eu; \
+    [ -z "${GIT_REV:-}" ] || export DEV_UI_BUILD_COMMIT="${GIT_REV}"; \
+    [ -z "${VERSION:-}" ] || export DEV_UI_BUILD_VERSION="${VERSION#v}"; \
+    pnpm run build:production
 
 # =============================================================================
 # Stage: runtime
