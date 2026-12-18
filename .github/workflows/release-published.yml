@@ -22,10 +22,12 @@ jobs:
           TAG: ${{ github.event.release.tag_name }}
           GHCR_IMAGE_AGGKIT: ${{ vars.RELEASE_GHCR_IMAGE_AGGKIT }}
           GHCR_IMAGE_GER_VALIDATOR_SIGNER: ${{ vars.RELEASE_GHCR_IMAGE_GER_VALIDATOR_SIGNER }}
+          GHCR_IMAGE_DEV_UI: ${{ vars.RELEASE_GHCR_IMAGE_DEV_UI }}
         run: |
           case "$TAG" in
             aggkit/v*) image="$GHCR_IMAGE_AGGKIT" ;;
             ger_validator_signer/v*) image="$GHCR_IMAGE_GER_VALIDATOR_SIGNER" ;;
+            dev_ui/v*) image="$GHCR_IMAGE_DEV_UI" ;;
             *) image="" ;;
           esac
           if [ -n "$image" ]; then

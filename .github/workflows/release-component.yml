@@ -68,9 +68,20 @@ on:
         type: string
         required: true
       context:
-        description: Build context, a folder of the repository that has the Dockerfile
+        description: Build context, a folder of the repository that has the Dockerfile (or . for the whole repository)
         type: string
         required: true
+      dockerfile:
+        description: Dockerfile, relative to the root of the repository; by default the Dockerfile in the build context
+        type: string
+        default: ""
+      version-http-path:
+        description: >-
+          Path that the image serves on port 80 with a JSON document whose version field is the release version
+          (for example /version.json). By default the image is a command line program and the check runs
+          `<image> version`.
+        type: string
+        default: ""
 
 permissions: {}
 
@@ -286,7 +297,7 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
         with:
           context: ${{ inputs.context }}
-          file: ${{ inputs.context }}/Dockerfile
+          file: ${{ inputs.dockerfile || format('{0}/Dockerfile', inputs.context) }}
           push: false
           platforms: ${{ matrix.platform }}
           labels: ${{ (matrix.variant.suffix == '') && steps.meta_prod.outputs.labels || steps.meta_dev.outputs.labels }}
@@ -301,6 +312,7 @@ jobs:
           outputs: type=image,name=${{ env.STAGING_IMAGE }},push-by-digest=true,push=true
 
       - name: Verify version in image
+        if: inputs.version-http-path == ''
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
           EXPECTED_VERSION: ${{ steps.info.outputs.VERSION }}
@@ -309,6 +321,35 @@ jobs:
           ver=$(echo "$out" | awk '/^Version:/{print $2}')
           [ -n "$ver" ] || { echo "ERROR: Docker image has no version embedded"; exit 1; }
           [ "$ver" = "$EXPECTED_VERSION" ] || { echo "ERROR: the image reports version ${ver}, the release is ${EXPECTED_VERSION}"; exit 1; }
+          echo "Version check passed: $ver"
+          echo "VERSION_IN_IMAGE=$ver" >> "$GITHUB_ENV"
+
+      # An image that is a web server has no version command: it is started and asked
+      # for the version document, which must name this release and, when it has one,
+      # this commit.
+      - name: Verify version in image (served)
+        if: inputs.version-http-path != ''
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          EXPECTED_VERSION: ${{ steps.info.outputs.VERSION }}
+          EXPECTED_REV: ${{ steps.info.outputs.GIT_REV }}
+          VERSION_HTTP_PATH: ${{ inputs.version-http-path }}
+        run: |
+          set -euo pipefail
+          case "$VERSION_HTTP_PATH" in /*) ;; *) echo "ERROR: version-http-path must start with /"; exit 1 ;; esac
+          cid=$(docker run -d -p 127.0.0.1:8080:80 "${STAGING_IMAGE}@${DIGEST}")
+          trap 'docker logs "$cid" >&2 || true; docker rm -f "$cid" >/dev/null || true' EXIT
+          doc=""
+          for _ in $(seq 1 30); do
+            if doc=$(curl -fsS "http://127.0.0.1:8080${VERSION_HTTP_PATH}" 2>/dev/null); then break; fi
+            doc=""
+            sleep 1
+          done
+          [ -n "$doc" ] || { echo "ERROR: the image did not serve ${VERSION_HTTP_PATH}"; exit 1; }
+          ver=$(jq -er '.version' <<<"$doc") || { echo "ERROR: ${VERSION_HTTP_PATH} has no version: ${doc}"; exit 1; }
+          [ "${ver#v}" = "${EXPECTED_VERSION#v}" ] || { echo "ERROR: the image reports version ${ver}, the release is ${EXPECTED_VERSION}"; exit 1; }
+          rev=$(jq -r '.commit // empty' <<<"$doc")
+          [ -z "$rev" ] || [ "$rev" = "$EXPECTED_REV" ] || { echo "ERROR: the image reports commit ${rev}, the release is ${EXPECTED_REV}"; exit 1; }
           echo "Version check passed: $ver"
           echo "VERSION_IN_IMAGE=$ver" >> "$GITHUB_ENV"
 
