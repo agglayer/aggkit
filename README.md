@@ -22,9 +22,12 @@ This repository holds one folder per component. Each one is built, tested and do
 |---|---|---|
 | aggkit | [`aggkit/`](aggkit/) | The AggKit binaries (aggoracle, aggsender, bridge service, ...) and their tools. Go module `github.com/agglayer/aggkit/aggkit`. [README](aggkit/README.md) |
 | ger_validator_signer | [`ger_validator_signer/`](ger_validator_signer/) | A GER validator of the AggOracleCommittee v2, its own binary and docker image. Go module `github.com/agglayer/aggkit/ger_validator_signer`. [README](ger_validator_signer/README.md) |
+| sdk | [`sdk/`](sdk/) | `@agglayer/sdk`, the TypeScript SDK for the AggLayer API and the aggkit services, published to npm. A package of the pnpm workspace at the root. Its own licence, [`sdk/LICENSE-SOURCE-AVAILABLE`](sdk/LICENSE-SOURCE-AVAILABLE). [README](sdk/README.md) |
 
 At the root of the repository:
 
+- `package.json`, `pnpm-workspace.yaml` and `pnpm-lock.yaml`: the pnpm workspace of the JavaScript and TypeScript components
+  (the sdk). Node version in `.nvmrc`.
 - [`docs/`](docs/) and `book.toml`: the documentation, built with mdBook. It has one section per component.
 - [`.github/`](.github/): the workflows, Dependabot and the issue and pull request templates. The linter configuration of
   every Go component is the [`.golangci.yml`](.golangci.yml) at the root.
@@ -42,11 +45,19 @@ make -C aggkit build-docker        # or: cd aggkit && make build-docker
 
 The Go modules are in the component folders: run `go test ./...` and the like inside them.
 
+The sdk is built with pnpm from the root (Node 24, see `.nvmrc`):
+
+```bash
+pnpm install --frozen-lockfile
+pnpm -r build && pnpm -r test
+pnpm --filter @agglayer/sdk run lint        # or: cd sdk && pnpm run lint
+```
+
 ### Continuous integration
 
 [`ci-gate.yml`](.github/workflows/ci-gate.yml) is the entry point of the CI. It detects the components that a pull
 request changes, runs the workflows of those (lint, unit tests, mock check and vulnerability check as a matrix over the
-Go components, the end-to-end tests of aggkit, the image test of ger_validator_signer, workflow lint) and reports a
+Go components, the end-to-end tests of aggkit, the image test of ger_validator_signer, the checks of the sdk, workflow lint) and reports a
 single `ci-gate` check. That is the check to require before merging.
 
 ## Releases and images
@@ -82,13 +93,20 @@ Feel free to [open an issue](https://github.com/agglayer/aggkit/issues/new) if y
 
 ## License
 
+The components have their own licences:
+
+| Folder | Licence |
+|---|---|
+| `aggkit/`, `ger_validator_signer/` and the rest of the repository | `MIT OR Apache-2.0`, see below |
+| `sdk/` | Polygon Labs Source Available licence, [`sdk/LICENSE-SOURCE-AVAILABLE`](sdk/LICENSE-SOURCE-AVAILABLE) |
+
 Copyright (c) 2024 PT Services DMCC
 
-Licensed under either of
+The Go components are licensed under either of
 
 * Apache License, Version 2.0, ([LICENSE-APACHE](LICENSE-APACHE) or http://www.apache.org/licenses/LICENSE-2.0)
 * MIT license ([LICENSE-MIT](LICENSE-MIT) or http://opensource.org/licenses/MIT)
 
 at your option. 
 
-The SPDX license identifier for this project is `MIT OR Apache-2.0`.
+The SPDX license identifier of those components is `MIT OR Apache-2.0`; the one of the sdk is `LicenseRef-PolygonLabs-Source-Available`.

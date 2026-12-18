@@ -1,0 +1,81 @@
+{
+  "name": "@agglayer/sdk",
+  "version": "1.0.0-beta.34",
+  "description": "AggLayer SDK for ARC API and blockchain interactions",
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "agglayer",
+    "sdk",
+    "blockchain",
+    "bridge",
+    "lxly"
+  ],
+  "license": "LicenseRef-PolygonLabs-Source-Available",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/agglayer/aggkit.git",
+    "directory": "sdk"
+  },
+  "bugs": {
+    "url": "https://github.com/agglayer/aggkit/issues"
+  },
+  "homepage": "https://github.com/agglayer/aggkit/tree/develop/sdk#readme",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "packageManager": "pnpm@10.30.3",
+  "type": "commonjs",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "main": "./dist/index.js",
+  "module": "./dist/index.mjs",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.mjs",
+      "require": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsup",
+    "dev": "tsup --watch",
+    "typecheck": "tsc --noEmit && npm run typecheck:scripts",
+    "typecheck:scripts": "tsc --noEmit -p tsconfig.scripts.json",
+    "clean": "rm -rf dist",
+    "prepublishOnly": "npm run clean && npm run build",
+    "prebuild": "npm run clean",
+    "lint": "eslint src scripts --ext .ts",
+    "lint:fix": "eslint src scripts --ext .ts --fix",
+    "format": "prettier --write \"src/**/*.{ts,json,md}\"",
+    "format:check": "prettier --check \"src/**/*.{ts,json,md}\"",
+    "test": "vitest",
+    "test:run": "vitest run",
+    "test:coverage": "vitest run --coverage",
+    "test:watch": "vitest --watch",
+    "changelog": "conventional-changelog -p angular -i CHANGELOG.md -s -r 0",
+    "changelog:all": "conventional-changelog -p angular -i CHANGELOG.md -s",
+    "version": "npm run changelog && git add CHANGELOG.md"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.31.0",
+    "@types/node": "^20.0.0",
+    "@typescript-eslint/eslint-plugin": "^8.38.0",
+    "@typescript-eslint/parser": "^8.38.0",
+    "@vitest/coverage-v8": "^4.1.11",
+    "conventional-changelog-cli": "^5.0.0",
+    "eslint": "^8.57.1",
+    "eslint-config-prettier": "^10.1.8",
+    "prettier": "~3.6.2",
+    "tsup": "^8.5.0",
+    "tsx": "^4.20.3",
+    "typescript": "^5.8.3",
+    "vitest": "^4.1.11"
+  },
+  "dependencies": {
+    "viem": "^2.33.3"
+  }
+}

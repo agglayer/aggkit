@@ -1,0 +1,27 @@
+packages:
+  - sdk
+
+# Supply chain settings of every package of the workspace.
+# A version has to be on the registry for 7 days (the unit is minutes) before it can be installed.
+minimumReleaseAge: 10080
+# A version whose trust evidence (provenance, trusted publisher) is weaker than that of an earlier
+# version of the same package is refused.
+trustPolicy: no-downgrade
+trustPolicyExclude:
+  # Transitive dep of @types/node@20 (dev-only). 6.21.0 was published without
+  # provenance after earlier versions had it, which trips no-downgrade.
+  - 'undici-types@6.21.0'
+  # tsup requires chokidar ^4.0.3 and 4.0.3 is the only matching version; it was
+  # published without provenance. Dev-only file watcher.
+  - 'chokidar@4.0.3'
+# Dependencies that are not from the registry (git, tarball URLs) are refused.
+blockExoticSubdeps: true
+
+# Versions with known vulnerabilities that the lockfile of the sdk had.
+overrides:
+  # ws 8.21.0, which viem depends on (isows), has GHSA-37g9-w4hg-h9qr (high), fixed in 8.23.0. This is the version that the
+  # tests and the build of this repository use; the published package still lets viem choose its own.
+  ws: '>=8.23.0 <9'
+  # vite 7.3.7, which vitest depends on, has GHSA-p4f5-76q4-ffq7 (critical), fixed in 7.3.8. Drop this when the lockfile no longer
+  # resolves vite 7.3.7 without it.
+  vite: '>=7.3.8 <8'
