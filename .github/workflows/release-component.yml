@@ -337,11 +337,16 @@ jobs:
         run: |
           set -euo pipefail
           case "$VERSION_HTTP_PATH" in /*) ;; *) echo "ERROR: version-http-path must start with /"; exit 1 ;; esac
-          cid=$(docker run -d -p 127.0.0.1:8080:80 "${STAGING_IMAGE}@${DIGEST}")
-          trap 'docker logs "$cid" >&2 || true; docker rm -f "$cid" >/dev/null || true' EXIT
+          # A random host port: the legs of the build matrix may share a Docker host.
+          cid=""
+          trap '[ -z "$cid" ] || { docker logs "$cid" >&2 || true; docker rm -f "$cid" >/dev/null || true; }' EXIT
+          cid=$(docker run -d -p 127.0.0.1::80 "${STAGING_IMAGE}@${DIGEST}")
+          mapping=$(docker port "$cid" 80/tcp | head -n1)
+          port="${mapping##*:}"
+          [[ "$port" =~ ^[0-9]+$ ]] || { echo "ERROR: cannot find the host port of the container: ${mapping}"; exit 1; }
           doc=""
           for _ in $(seq 1 30); do
-            if doc=$(curl -fsS "http://127.0.0.1:8080${VERSION_HTTP_PATH}" 2>/dev/null); then break; fi
+            if doc=$(curl -fsS "http://127.0.0.1:${port}${VERSION_HTTP_PATH}" 2>/dev/null); then break; fi
             doc=""
             sleep 1
           done
