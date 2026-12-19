@@ -428,7 +428,7 @@ ghcr_image_value() { # component
   case "$1" in
     legacy|aggkit) echo "ghcr.io/${repo}"; return ;;
     ger_validator_signer) name=ger-validator-signer ;;
-    dev_ui) name=dev-ui ;;
+    dev_ui) name=agglayer-dev-ui ;;
   esac
   if [ "$repo" = "$PUBLIC_REPOSITORY" ]; then
     echo "ghcr.io/${repo%%/*}/${name}"
