@@ -7,7 +7,9 @@
 #
 # Env:   RELEASE_IMAGE  the release target, without tag or digest (required)
 #        DIGEST_PROD    digest of the production manifest list, sha256:<hex> (required)
-#        DIGEST_DEV     digest of the development manifest list (required)
+#        DIGEST_DEV     digest of the development manifest list (required); the same
+#                       digest as DIGEST_PROD when the two variants are one image, which is
+#                       then verified once
 #        REPOSITORY     owner/name (default GITHUB_REPOSITORY)
 #        SIGNER_WORKFLOW  repository relative path of the release workflow (required)
 #        SOURCE_REF     the release tag ref (default GITHUB_REF)
@@ -26,6 +28,9 @@ digests=("${DIGEST_PROD:?DIGEST_PROD is not set}" "${DIGEST_DEV:?DIGEST_DEV is n
 for d in "${digests[@]}"; do
   [[ "$d" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::'$d' is not a digest"; exit 1; }
 done
+if [ "${digests[0]}" = "${digests[1]}" ]; then
+  digests=("${digests[0]}")
+fi
 
 attested=0
 for d in "${digests[@]}"; do
@@ -45,7 +50,7 @@ for d in "${digests[@]}"; do
     attested=$((attested + 1))
   done
 done
-if [ "$attested" -ne 4 ]; then
-  echo "::error::expected 4 attested platform images, verified ${attested}"
+if [ "$attested" -ne $((2 * ${#digests[@]})) ]; then
+  echo "::error::expected $((2 * ${#digests[@]})) attested platform images, verified ${attested}"
   exit 1
 fi

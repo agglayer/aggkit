@@ -68,9 +68,27 @@ on:
         type: string
         required: true
       context:
-        description: Build context, a folder of the repository that has the Dockerfile
+        description: Build context, a folder of the repository that has the Dockerfile (or . for the whole repository)
         type: string
         required: true
+      dockerfile:
+        description: Dockerfile, relative to the root of the repository; by default the Dockerfile in the build context
+        type: string
+        default: ""
+      single-variant:
+        description: >-
+          The image has no shell variant, so the production and development images would be the same: only one image
+          is built, attested and staged, and it is published with the version tag, X.Y and latest, with no -no_shell and
+          no -dev tag.
+        type: boolean
+        default: false
+      version-http-path:
+        description: >-
+          Path that the image serves on port 80 with a JSON document whose version field is the release version
+          (for example /version.json). By default the image is a command line program and the check runs
+          `<image> version`.
+        type: string
+        default: ""
 
 permissions: {}
 
@@ -210,13 +228,8 @@ jobs:
         platform:
           - linux/amd64
           - linux/arm64
-        variant:
-          - { suffix: "", include_shell: "false", description: "production" }
-          - {
-              suffix: "-dev",
-              include_shell: "true",
-              description: "development",
-            }
+        # With single-variant there is no development leg.
+        variant: ${{ fromJSON(inputs.single-variant && '[{"suffix":"","include_shell":"false","description":"production"}]' || '[{"suffix":"","include_shell":"false","description":"production"},{"suffix":"-dev","include_shell":"true","description":"development"}]') }}
     env:
       STAGING_IMAGE: ${{ needs.preflight.outputs.staging-image }}
       RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
@@ -286,7 +299,7 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
         with:
           context: ${{ inputs.context }}
-          file: ${{ inputs.context }}/Dockerfile
+          file: ${{ inputs.dockerfile || format('{0}/Dockerfile', inputs.context) }}
           push: false
           platforms: ${{ matrix.platform }}
           labels: ${{ (matrix.variant.suffix == '') && steps.meta_prod.outputs.labels || steps.meta_dev.outputs.labels }}
@@ -301,6 +314,7 @@ jobs:
           outputs: type=image,name=${{ env.STAGING_IMAGE }},push-by-digest=true,push=true
 
       - name: Verify version in image
+        if: inputs.version-http-path == ''
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
           EXPECTED_VERSION: ${{ steps.info.outputs.VERSION }}
@@ -309,6 +323,40 @@ jobs:
           ver=$(echo "$out" | awk '/^Version:/{print $2}')
           [ -n "$ver" ] || { echo "ERROR: Docker image has no version embedded"; exit 1; }
           [ "$ver" = "$EXPECTED_VERSION" ] || { echo "ERROR: the image reports version ${ver}, the release is ${EXPECTED_VERSION}"; exit 1; }
+          echo "Version check passed: $ver"
+          echo "VERSION_IN_IMAGE=$ver" >> "$GITHUB_ENV"
+
+      # An image that is a web server has no version command: it is started and asked
+      # for the version document, which must name this release and, when it has one,
+      # this commit.
+      - name: Verify version in image (served)
+        if: inputs.version-http-path != ''
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          EXPECTED_VERSION: ${{ steps.info.outputs.VERSION }}
+          EXPECTED_REV: ${{ steps.info.outputs.GIT_REV }}
+          VERSION_HTTP_PATH: ${{ inputs.version-http-path }}
+        run: |
+          set -euo pipefail
+          case "$VERSION_HTTP_PATH" in /*) ;; *) echo "ERROR: version-http-path must start with /"; exit 1 ;; esac
+          # A random host port: the legs of the build matrix may share a Docker host.
+          cid=""
+          trap '[ -z "$cid" ] || { docker logs "$cid" >&2 || true; docker rm -f "$cid" >/dev/null || true; }' EXIT
+          cid=$(docker run -d -p 127.0.0.1::80 "${STAGING_IMAGE}@${DIGEST}")
+          mapping=$(docker port "$cid" 80/tcp | head -n1)
+          port="${mapping##*:}"
+          [[ "$port" =~ ^[0-9]+$ ]] || { echo "ERROR: cannot find the host port of the container: ${mapping}"; exit 1; }
+          doc=""
+          for _ in $(seq 1 30); do
+            if doc=$(curl -fsS "http://127.0.0.1:${port}${VERSION_HTTP_PATH}" 2>/dev/null); then break; fi
+            doc=""
+            sleep 1
+          done
+          [ -n "$doc" ] || { echo "ERROR: the image did not serve ${VERSION_HTTP_PATH}"; exit 1; }
+          ver=$(jq -er '.version' <<<"$doc") || { echo "ERROR: ${VERSION_HTTP_PATH} has no version: ${doc}"; exit 1; }
+          [ "${ver#v}" = "${EXPECTED_VERSION#v}" ] || { echo "ERROR: the image reports version ${ver}, the release is ${EXPECTED_VERSION}"; exit 1; }
+          rev=$(jq -r '.commit // empty' <<<"$doc")
+          [ -z "$rev" ] || [ "$rev" = "$EXPECTED_REV" ] || { echo "ERROR: the image reports commit ${rev}, the release is ${EXPECTED_REV}"; exit 1; }
           echo "Version check passed: $ver"
           echo "VERSION_IN_IMAGE=$ver" >> "$GITHUB_ENV"
 
@@ -460,6 +508,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DIGESTS_DIR: /tmp/digests
           SIGNER_WORKFLOW: .github/workflows/release-component.yml
+          # two platforms, and two variants unless only the production image is built
+          EXPECTED: ${{ inputs.single-variant && '2' || '4' }}
         run: scripts/release/verify_staged_images.sh
 
       - name: Check the version is not already published
@@ -481,6 +531,7 @@ jobs:
           VERSION: ${{ needs.preflight.outputs.version }}
           MOVING_TAGS: "true"
           LATEST_TAG: ${{ inputs.latest-tag }}
+          SINGLE_VARIANT: ${{ inputs.single-variant }}
         run: |
           set -euo pipefail
           IMAGE="$RELEASE_IMAGE" REGISTRY_USERNAME="$GITHUB_ACTOR" REGISTRY_PASSWORD="$GH_TOKEN" \
@@ -494,6 +545,7 @@ jobs:
           TAGS_PROD: ${{ steps.tags.outputs.tags_prod }}
           TAGS_DEV: ${{ steps.tags.outputs.tags_dev }}
           DIGESTS_DIR: /tmp/digests
+          SINGLE_VARIANT: ${{ inputs.single-variant }}
         run: scripts/release/promote_staged_images.sh
 
       - name: Install cosign
@@ -508,7 +560,8 @@ jobs:
           DIGEST_DEV: ${{ steps.manifest.outputs.digest_dev }}
         run: |
           cosign sign --yes "${RELEASE_IMAGE}@${DIGEST_PROD}"
-          cosign sign --yes "${RELEASE_IMAGE}@${DIGEST_DEV}"
+          # one manifest list (single-variant) has one signature
+          [ "$DIGEST_DEV" = "$DIGEST_PROD" ] || cosign sign --yes "${RELEASE_IMAGE}@${DIGEST_DEV}"
 
       # What a consumer does: the signature of both manifest lists and the build
       # provenance of every platform image must verify from the published copy.
@@ -530,12 +583,12 @@ jobs:
           DIGEST_DEV: ${{ steps.manifest.outputs.digest_dev }}
         run: |
           docker buildx imagetools inspect "$(head -n1 <<< "$TAGS_PROD")"
-          docker buildx imagetools inspect "$(head -n1 <<< "$TAGS_DEV")"
+          [ -z "${TAGS_DEV//[[:space:]]/}" ] || docker buildx imagetools inspect "$(head -n1 <<< "$TAGS_DEV")"
           {
             echo "### Published"
             echo ""
             echo "- \`${RELEASE_IMAGE}@${DIGEST_PROD}\` (production, tags: $(tr '\n' ' ' <<< "$TAGS_PROD"))"
-            echo "- \`${RELEASE_IMAGE}@${DIGEST_DEV}\` (development, tags: $(tr '\n' ' ' <<< "$TAGS_DEV"))"
+            [ -z "${TAGS_DEV//[[:space:]]/}" ] || echo "- \`${RELEASE_IMAGE}@${DIGEST_DEV}\` (development, tags: $(tr '\n' ' ' <<< "$TAGS_DEV"))"
           } >> "$GITHUB_STEP_SUMMARY"
 
   # Gate 2, Artifact Registry (only when RELEASE_REGISTRIES names it): deployment
@@ -652,6 +705,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DIGESTS_DIR: /tmp/digests
           SIGNER_WORKFLOW: .github/workflows/release-component.yml
+          # two platforms, and two variants unless only the production image is built
+          EXPECTED: ${{ inputs.single-variant && '2' || '4' }}
         run: scripts/release/verify_staged_images.sh
 
       # Workload Identity Federation: GitHub's OIDC token is exchanged for a
@@ -693,6 +748,7 @@ jobs:
           VERSION: ${{ needs.preflight.outputs.version }}
           MOVING_TAGS: "false"
           LATEST_TAG: "false"
+          SINGLE_VARIANT: ${{ inputs.single-variant }}
         run: scripts/release/release_tags.sh
 
       # Sources are the staged per-platform digests of this run; each manifest
@@ -704,6 +760,7 @@ jobs:
           TAGS_PROD: ${{ steps.tags.outputs.tags_prod }}
           TAGS_DEV: ${{ steps.tags.outputs.tags_dev }}
           DIGESTS_DIR: /tmp/digests
+          SINGLE_VARIANT: ${{ inputs.single-variant }}
         run: scripts/release/promote_staged_images.sh
 
       - name: Install cosign
@@ -718,7 +775,8 @@ jobs:
           DIGEST_DEV: ${{ steps.manifest.outputs.digest_dev }}
         run: |
           cosign sign --yes "${RELEASE_IMAGE}@${DIGEST_PROD}"
-          cosign sign --yes "${RELEASE_IMAGE}@${DIGEST_DEV}"
+          # one manifest list (single-variant) has one signature
+          [ "$DIGEST_DEV" = "$DIGEST_PROD" ] || cosign sign --yes "${RELEASE_IMAGE}@${DIGEST_DEV}"
 
       # What a consumer does: the signature of both manifest lists and the build
       # provenance of every platform image must verify from the published copy.
@@ -740,10 +798,10 @@ jobs:
           DIGEST_DEV: ${{ steps.manifest.outputs.digest_dev }}
         run: |
           docker buildx imagetools inspect "$(head -n1 <<< "$TAGS_PROD")"
-          docker buildx imagetools inspect "$(head -n1 <<< "$TAGS_DEV")"
+          [ -z "${TAGS_DEV//[[:space:]]/}" ] || docker buildx imagetools inspect "$(head -n1 <<< "$TAGS_DEV")"
           {
             echo "### Published"
             echo ""
             echo "- \`${RELEASE_IMAGE}@${DIGEST_PROD}\` (production, tags: $(tr '\n' ' ' <<< "$TAGS_PROD"))"
-            echo "- \`${RELEASE_IMAGE}@${DIGEST_DEV}\` (development, tags: $(tr '\n' ' ' <<< "$TAGS_DEV"))"
+            [ -z "${TAGS_DEV//[[:space:]]/}" ] || echo "- \`${RELEASE_IMAGE}@${DIGEST_DEV}\` (development, tags: $(tr '\n' ' ' <<< "$TAGS_DEV"))"
           } >> "$GITHUB_STEP_SUMMARY"

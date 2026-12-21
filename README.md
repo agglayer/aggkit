@@ -73,12 +73,13 @@ package:
 |---|---|---|
 | aggkit | `aggkit/vX.Y.Z` | `ghcr.io/agglayer/aggkit` |
 | ger_validator_signer | `ger_validator_signer/vX.Y.Z` | `ghcr.io/agglayer/ger-validator-signer` |
+| dev_ui | `dev_ui/vX.Y.Z` | `ghcr.io/agglayer/agglayer-dev-ui` |
 
 A release is published only from a published GitHub Release and after the approval of a second person. Every image is
-tagged `X.Y.Z`, `X.Y.Z-no_shell` and `X.Y.Z-dev`, signed, and has an SBOM and build provenance. A version that is already
+tagged `X.Y.Z`, `X.Y.Z-no_shell` and `X.Y.Z-dev` (the `dev_ui` image has no shell variant, so it has only `X.Y.Z`, `X.Y` and `latest`, with no `-no_shell` and no `-dev` tag), signed, and has an SBOM and build provenance. A version that is already
 published is never overwritten. A stable release also moves `X.Y` when it is the highest `X.Y.*`. `latest` (only in
-`ghcr.io/agglayer/aggkit`) points to the highest stable aggkit version, and only aggkit releases are marked as the latest
-GitHub Release.
+`ghcr.io/agglayer/aggkit` and `ghcr.io/agglayer/agglayer-dev-ui`) points to the highest stable version of the package, and
+only aggkit releases are marked as the latest GitHub Release.
 
 The 0.12 line keeps its plain `v0.12.x` tags, released from the `release/0.12` branch to `ghcr.io/agglayer/aggkit`
 until that line is retired. A `v0.12.x` hotfix moves `0.12` but does not take `latest` from a newer aggkit release.
