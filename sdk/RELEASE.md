@@ -1,269 +1,41 @@
-# 🚀 Release Guide
-
-> **Where releases come from.** The source of `@agglayer/sdk` is now the `sdk/` folder of
-> [agglayer/aggkit](https://github.com/agglayer/aggkit), and its changes are merged there. The package is still published
-> to npm from [agglayer/sdk](https://github.com/agglayer/sdk) with the workflows described below, until publishing moves to
-> agglayer/aggkit. That move will replace this guide.
-
-This document provides comprehensive instructions for releasing the AggLayer SDK package to npm and creating GitHub releases.
-
-## 📋 Release Channels
-
-| Channel  | Description                      | Stability           | Usage                             | Auto-Detected Branch | Trigger  |
-| -------- | -------------------------------- | ------------------- | --------------------------------- | -------------------- | -------- |
-| `latest` | Stable releases (v1.0.0, v2.0.0) | ✅ Production Ready | `npm install @agglayer/sdk`       | `main`               | Tag push |
-| `beta`   | Beta releases (v1.0.0-beta.1)    | ⚠️ Testing          | `npm install @agglayer/sdk@beta`  | `develop`            | Tag push |
-| `alpha`  | Alpha releases (v1.0.0-alpha.1)  | 🚧 Experimental     | `npm install @agglayer/sdk@alpha` | `develop`            | Tag push |
-| `dev`    | Development releases             | 🔧 Development      | `npm install @agglayer/sdk@dev`   | `develop`            | Tag push |
-
-## 🏷️ GitHub Tags
-
-**Primary Method**: Tag-based releases are the recommended approach for all releases.
-
-### Tag Format
-
-- **Stable**: `v1.0.0`, `v2.1.0` (semantic versioning)
-- **Beta**: `v1.0.0-beta.1`, `v1.0.0-beta.2`
-- **Alpha**: `v1.0.0-alpha.1`, `v1.0.0-alpha.2`
-- **Dev**: `v1.0.0-dev.1`, `v1.0.0-dev.2`
-
-### Benefits of Tag-Based Releases
-
-- ✅ **Automatic channel detection** from tag format
-- ✅ **Automatic branch detection** (main for stable, develop for prereleases)
-- ✅ **Version synchronization** with package.json
-- ✅ **Repository updates** with version changes
-- ✅ **Quality checks** before release
-- ✅ **GitHub release creation** with release notes
-
-## 🔄 Release Workflows
-
-### 1. Tag Release (`tag-release.yml`) - **Primary Method**
-
-**Trigger**:
-
-- **Automatic**: Push a Git tag (e.g., `git push origin v1.0.0-beta.1`)
-- **Manual**: GitHub Actions → "Tag Release" → Run workflow
-
-**Smart Features**:
-
-- **Auto Channel Detection**: Detects npm dist-tag from Git tag format
-  - `v1.0.0-beta.1` → `beta` channel
-  - `v1.0.0-alpha.1` → `alpha` channel
-  - `v1.0.0-dev.1` → `dev` channel
-  - `v1.0.0` → `latest` channel
-
-- **Auto Branch Detection**: Detects target branch from release type
-  - Beta/Alpha/Dev tags → `develop` branch
-  - Stable tags → `main` branch
-
-**Process**:
-
-1. ✅ Tag validation and format checking
-2. 🔍 Working directory validation
-3. 📦 Dependency installation
-4. 🔍 Quality checks (typecheck, lint, format)
-5. 🏗️ Build packages
-6. 🧪 Run tests
-7. 🔍 Tag existence verification
-8. 🌿 Checkout appropriate branch (main/develop)
-9. 📝 Update package.json version to match tag
-10. 📤 Commit and push version changes
-11. 📦 Publish to NPM with correct channel
-12. 🏷️ Create GitHub release with simple release notes
-13. ✅ Release verification
-
-### 2. Manual Release (`release.yml`) - **Alternative Method**
-
-**Trigger**: GitHub Actions → "Release Packages" → Run workflow
-
-**Options**:
-
-- **Channel**: alpha, dev, beta, latest
-- **Branch**: main, develop (default: main)
-- **Force**: Override version existence check (default: false)
-- **Release Notes**: Custom release notes for GitHub release
-
-**Smart Features**:
-
-- **Auto Branch Detection**: Detects target branch from channel
-  - Beta/Alpha/Dev channels → `develop` branch
-  - Latest channel → `main` branch
-
-**Process**:
-
-1. ✅ Input validation
-2. 🔍 Working directory check
-3. 📦 Dependency installation
-4. 🔍 Quality checks (typecheck, lint, format)
-5. 🏗️ Build packages
-6. 🧪 Run tests
-7. 🔍 Version existence check (unless forced)
-8. 🌿 Checkout appropriate branch (main/develop)
-9. 📦 Publish to NPM with specified channel
-10. 📤 Push changes to repository
-11. 🏷️ Create GitHub release with custom release notes
-12. ✅ Release verification
-
-## 🚀 Release Process
-
-### Tag-Based Release Steps
-
-#### 1. **Create and Push Tag**
-
-```bash
-# For beta release
-git tag v1.0.0-beta.1
-git push origin v1.0.0-beta.1
-
-# For stable release
-git tag v1.0.0
-git push origin v1.0.0
-```
-
-#### 2. **Automatic Workflow Execution**
-
-- Workflow automatically detects channel from tag format
-- Workflow automatically detects target branch from release type
-- Quality checks, build, and tests run automatically
-- Package is published to correct npm channel
-- GitHub release is created with simple release notes
-
-#### 3. **Verification**
-
-- Check npm registry: `npm view @agglayer/sdk@beta`
-- Check GitHub releases page
-- Verify package installation: `npm install @agglayer/sdk@beta`
-
-### Manual Release Steps
-
-#### 1. **Trigger Manual Release**
-
-1. Go to GitHub Actions → "Release Packages"
-2. Click "Run workflow"
-3. Fill in the required fields:
-   - **Channel**: Select appropriate channel (beta, alpha, dev, latest)
-   - **Branch**: Select target branch (auto-detected based on channel)
-   - **Force**: Check if you want to override version existence check
-   - **Release Notes**: Enter custom release notes
-
-#### 2. **Workflow Execution**
-
-- Workflow runs quality checks and builds
-- Package is published to specified npm channel
-- GitHub release is created with your custom release notes
-
-#### 3. **Verification**
-
-- Check npm registry for the published package
-- Verify GitHub release was created
-- Test package installation
-
-## 📦 Package Management
-
-### Version Bumping
-
-- **Tag Release**: Version is automatically updated to match the Git tag
-- **Manual Release**: Uses current version in package.json
-
-### Repository Synchronization
-
-- **Tag Release**: Commits version changes to appropriate branch (main/develop)
-- **Manual Release**: Pushes any changes to the target branch
-
-### Release Notes
-
-- **Tag Release**: Uses simple template: `"🚀 Release from tag $TAG_NAME"`
-- **Manual Release**: Uses user-provided release notes from workflow input
-
-## 🔧 Development Workflow
-
-### For Beta/Alpha/Dev Releases
-
-1. Work on `develop` branch
-2. Create appropriate tag: `v1.0.0-beta.1`
-3. Push tag: `git push origin v1.0.0-beta.1`
-4. Workflow automatically publishes to `develop` branch and `beta` channel
-
-### For Stable Releases
-
-1. Merge `develop` to `main` branch
-2. Create stable tag: `v1.0.0`
-3. Push tag: `git push origin v1.0.0`
-4. Workflow automatically publishes to `main` branch and `latest` channel
-
-## 🚨 Troubleshooting
-
-### Common Issues
-
-#### 1. **Version Already Exists**
-
-```
-Error: You cannot publish over the previously published versions: 1.0.0-beta.1
-```
-
-**Solution**: Use a new version number or check the `Force` option in manual release
-
-#### 2. **Tag Doesn't Exist**
-
-```
-Error: Tag v1.0.0-beta.1 does not exist
-```
-
-**Solution**: Create and push the tag first:
-
-```bash
-git tag v1.0.0-beta.1
-git push origin v1.0.0-beta.1
-```
-
-#### 3. **Quality Checks Fail**
-
-**Solution**: Fix the issues locally first:
-
-```bash
-pnpm run typecheck
-pnpm run lint
-pnpm run test:run
-pnpm run build
-```
-
-#### 4. **Permission Denied**
-
-**Solution**: Ensure you have:
-
-- Write access to the repository
-- NPM_TOKEN secret configured
-- SEMANTIC_RELEASE_BOT_APP_ID and SEMANTIC_RELEASE_BOT_APP_PRIVATE_KEY secrets configured
-
-### Verification Commands
-
-```bash
-# Check published package
-npm view @agglayer/sdk@beta
-
-# Install and test
-npm install @agglayer/sdk@beta
-
-# Check GitHub releases
-gh release list
-```
-
-## 📚 Additional Resources
-
-- [Semantic Versioning](https://semver.org/)
-- [npm Publishing Guide](https://docs.npmjs.com/cli/v8/commands/npm-publish)
-- [GitHub Actions Documentation](https://docs.github.com/en/actions)
-- [Conventional Commits](https://www.conventionalcommits.org/)
-
-## 🔄 Workflow Status
-
-| Workflow          | Status    | Purpose                    |
-| ----------------- | --------- | -------------------------- |
-| `tag-release.yml` | ✅ Active | Primary release method     |
-| `release.yml`     | ✅ Active | Alternative manual release |
-| `test.yml`        | ✅ Active | Quality checks and testing |
-
----
-
-**Note**: Changelog generation is currently disabled in all workflows. To re-enable, uncomment the changelog-related sections in the workflow files.
+# Release guide
+
+`@agglayer/sdk` is released from the `agglayer/aggkit` repository, from tags of the form `sdk/vX.Y.Z`, through a gated
+pipeline: the release has to be approved by a second person before the package is published. The full description is in
+[docs/release_sdk.md](../docs/release_sdk.md); this page is the short version for whoever cuts a release.
+
+## Channels
+
+| Version | Dist-tag | Install |
+| --- | --- | --- |
+| `X.Y.Z` | `latest` | `npm install @agglayer/sdk` |
+| `X.Y.Z-beta.N` | `beta` | `npm install @agglayer/sdk@beta` |
+| `X.Y.Z-alpha.N` | `alpha` | `npm install @agglayer/sdk@alpha` |
+
+The dist-tag comes from the version in `package.json`. Any other pre-release is refused. A channel only moves forward: the release of an older line (`1.2.5` after `2.0.0`) is published under `release-1.2`, see [docs/release_sdk.md](../docs/release_sdk.md).
+
+## Cutting a release
+
+1. Set `version` in `sdk/package.json` and merge it into `develop` with a pull request (or into a `release/sdk/*` branch for a
+   fix of an older line). CI runs the type check, the lint, the format check, the tests and the build on the pull request;
+   the release run runs them again.
+2. A member of the `release-manager` team creates the tag `sdk/vX.Y.Z` (`sdk/vX.Y.Z-beta.N`, ...) on that commit and
+   publishes a GitHub Release for it, titled `sdk vX.Y.Z`, marked as a pre-release for an alpha or a beta.
+3. The `Release sdk` workflow starts: it checks the tag and the package, builds, packs and attests the tarball, and then waits
+   for a reviewer of the environment `release-sdk` (not the person who published the release) to approve it.
+4. After the approval the tarball is published and checked against the registry. Releases are immutable: a published version
+   is never published again, release a new one instead.
+
+Nothing starts from a tag push or a manual run, and there is no way to publish from a laptop: the package can only be
+published by the pipeline. Do not run `npm publish`.
+
+## Troubleshooting
+
+- *The version of `package.json` is not the version of the tag*: preflight stops and nothing is published. A published
+  release and its tag can not be changed (releases are immutable), so fix the version and release the next one.
+- *Lint, tests or build fail in the release run*: the release stops before the approval. Fix on `develop` and release a new
+  version.
+- *The audit of the signatures fails*: a dependency has a bad registry signature. Do not release; find out which one with
+  `npm audit signatures` in a project that installs the packed tarball.
+
+Changelog generation (`pnpm run changelog`) is not part of the release.

@@ -6,6 +6,7 @@
 - [Release lifecycle](./release_lifecycle.md)
   - [Verifying release images](./release_verification.md)
   - [Release settings runbook](./release_admin_runbook.md)
+  - [Releasing @agglayer/sdk](./release_sdk.md)
 
 # aggkit
 
