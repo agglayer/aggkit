@@ -14,6 +14,13 @@ A release of the sdk has a tag `sdk/vX.Y.Z`, `sdk/vX.Y.Z-alpha.N` or `sdk/vX.Y.Z
 
 The dist-tag is computed from the version in `package.json`, never from the tag name or from the event that started the run; any other pre-release (`rc`, `dev`, ...) is refused. The `dev` channel of the old repository does not exist any more.
 
+A channel only moves forward. `preflight` asks the registry which version the channel (`latest`, `beta` or `alpha`) points to, and the release takes the channel only when its version has a higher semver precedence. A version that is not higher is the release of an older line, for example `1.2.5` after `2.0.0`, and it is published under a dist-tag of its own line instead: `release-1.2` (`release-1.2-beta` and `release-1.2-alpha` for pre-releases), installed with `npm install @agglayer/sdk@release-1.2`. It is published and not refused because this pipeline is the only way to publish the package, so refusing would leave an old line without a way to ship a fix; and it never moves `latest`, `beta` or `alpha` backwards. The `publish` job asks again after the approval and stops if another release moved the channel in the meantime. If the registry cannot be asked, or a channel points to something that is not a semver version, the release stops.
+
+### The state of the package on npm today
+
+- `latest` is `1.0.0-beta.22`, so `npm install @agglayer/sdk` installs that beta and not a stable release, and the `beta` dist-tag is `1.0.0-beta.34`. The first stable `X.Y.Z` released by this pipeline takes `latest` (a stable version is higher than any pre-release); until then, install with `@beta`.
+- The dist-tags `snapshot` and `dev`, and their versions, come from the old repository. This pipeline never updates them. They are to be cleaned up by the npm owners after the first release from this repository (`npm dist-tag rm @agglayer/sdk snapshot`, the same for `dev`; a published version cannot be removed by a dist-tag change).
+
 ## Cutting a release
 
 1. Open a pull request that sets `version` in `sdk/package.json` and merge it into `develop` (or a `release/sdk/*` branch).
@@ -25,7 +32,7 @@ Releases are immutable once published: check the tag and the notes first. A publ
 
 ## What the pipeline does
 
-- **`preflight`** checks the tag (`sdk/` prefix, strict semver, the commit of the release, on `develop` or `release/sdk/*`), the title and the pre-release flag of the release, the release target (below), that `sdk/package.json` is the package `@agglayer/sdk` at the version of the tag and is not private, and that the version is not published yet.
+- **`preflight`** checks the tag (`sdk/` prefix, strict semver, the commit of the release, on `develop` or `release/sdk/*`), the title and the pre-release flag of the release, the release target (below), that `sdk/package.json` is the package `@agglayer/sdk` at the version of the tag and is not private, the dist-tag (it does not move a channel backwards), and that the version is not published yet.
 - **`build`** installs the dependencies from the frozen lockfile (no install script runs, and a version younger than 14 days is not accepted), runs the type check, the lint, the format check and the tests, builds, packs the tarball and audits the registry signatures of its dependencies. It has no cache. It records a build provenance attestation for the tarball and stores the tarball as a run artifact. It writes to no registry.
 - **`publish`** (npmjs.org) or **`publish-github-packages`** (GitHub Packages) runs in the environment `release-sdk`, so only after the approval. It checks the target and the package again, verifies that the tarball has the attestation of this repository, this workflow, this tag and this commit, checks that the version is still free, publishes that tarball and compares what the registry holds with it. It builds nothing.
 

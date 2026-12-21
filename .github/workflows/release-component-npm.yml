@@ -70,7 +70,8 @@ jobs:
     timeout-minutes: 10
     outputs:
       version: ${{ steps.ancestry.outputs.version }}
-      dist-tag: ${{ steps.package.outputs.dist_tag }}
+      channel: ${{ steps.package.outputs.dist_tag }}
+      dist-tag: ${{ steps.disttag.outputs.dist_tag }}
       mode: ${{ steps.target.outputs.mode }}
       registry: ${{ steps.target.outputs.registry }}
     steps:
@@ -118,6 +119,18 @@ jobs:
           RELEASE_REPOSITORY: ${{ github.repository }}
           DIRECTORY: ${{ inputs.directory }}
         run: scripts/release/check_npm_package.sh "${DIRECTORY}/package.json"
+
+      # A version that is not higher than the one its channel points to is the release of an older line: it is published
+      # under release-X.Y, so that a fix of an old line never moves latest, beta or alpha backwards.
+      - name: Decide the dist-tag
+        id: disttag
+        env:
+          PACKAGE_NAME: ${{ inputs.package-name }}
+          VERSION: ${{ steps.ancestry.outputs.version }}
+          DIST_CHANNEL: ${{ steps.package.outputs.dist_tag }}
+          REGISTRY: ${{ steps.target.outputs.registry }}
+          NODE_AUTH_TOKEN: ${{ steps.target.outputs.mode == 'github-packages' && github.token || '' }}
+        run: scripts/release/check_npm_dist_tag.sh
 
       # The workflow token is only sent to GitHub Packages, never to the public registry.
       - name: Check the version is not already published
@@ -306,6 +319,16 @@ jobs:
           scripts/release/check_npm_target.sh
           [ "$(grep -c '^mode=npmjs$' "$GITHUB_OUTPUT")" -eq 1 ] || { echo "::error::the release target is no longer the public registry"; exit 1; }
 
+      # Another release may have moved the channel since the run started: the dist-tag must still be the one that was
+      # approved.
+      - name: Check the dist-tag again
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+          DIST_CHANNEL: ${{ needs.preflight.outputs.channel }}
+          EXPECTED_DIST_TAG: ${{ needs.preflight.outputs.dist-tag }}
+          REGISTRY: ${{ steps.target.outputs.registry }}
+        run: scripts/release/check_npm_dist_tag.sh
+
       - name: Find the package
         id: package
         run: |
@@ -424,6 +447,15 @@ jobs:
         run: |
           scripts/release/check_npm_target.sh
           [ "$(grep -c '^mode=github-packages$' "$GITHUB_OUTPUT")" -eq 1 ] || { echo "::error::the release target is no longer GitHub Packages"; exit 1; }
+
+      - name: Check the dist-tag again
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+          DIST_CHANNEL: ${{ needs.preflight.outputs.channel }}
+          EXPECTED_DIST_TAG: ${{ needs.preflight.outputs.dist-tag }}
+          REGISTRY: ${{ steps.target.outputs.registry }}
+          NODE_AUTH_TOKEN: ${{ github.token }}
+        run: scripts/release/check_npm_dist_tag.sh
 
       - name: Find the package
         id: package

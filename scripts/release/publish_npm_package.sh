@@ -31,7 +31,7 @@ dist_tag="${DIST_TAG:?DIST_TAG is not set}"
 attempts="${VERIFY_ATTEMPTS:-6}"
 
 [ -f "$tarball" ] || { echo "::error::$tarball does not exist"; exit 1; }
-case "$dist_tag" in alpha | beta | latest) ;; *) echo "::error::DIST_TAG '$dist_tag' is not alpha, beta or latest"; exit 1 ;; esac
+[[ "$dist_tag" =~ ^(alpha|beta|latest|release-[0-9]+\.[0-9]+(-alpha|-beta)?)$ ]] || { echo "::error::DIST_TAG '$dist_tag' is not alpha, beta, latest or release-X.Y[-alpha|-beta]"; exit 1; }
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT

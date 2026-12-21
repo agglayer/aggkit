@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests the scripts of the npm release pipeline: check_npm_target.sh, check_npm_package.sh,
-# check_npm_unpublished.sh, verify_npm_package.sh and publish_npm_package.sh. The tools
+# check_npm_unpublished.sh, check_npm_dist_tag.sh, verify_npm_package.sh and publish_npm_package.sh. The tools
 # they call (npm, gh) are stubs that record their arguments; nothing touches a network.
 # The tests pass the exit status of a condition to expect(): $? is what is wanted there.
 # shellcheck disable=SC2319
@@ -189,6 +189,64 @@ expect "network error: exit 1" "$([ "$RC" -eq 1 ]; echo $?)"
 unpublished STUB_VIEW_RC=1 STUB_VIEW_OUT='npm error code E404' NODE_AUTH_TOKEN=secret-token
 expect "the token is never printed" "$(! has 'secret-token'; echo $?)"
 
+# --- check_npm_dist_tag.sh ---------------------------------------------------------
+disttag() { # VERSION CHANNEL [VAR=value ...]: Sets OUT and RC; the registry answers with STUB_VIEW_OUT
+  local v="$1" c="$2"
+  shift 2
+  : >"$STUB_LOG"
+  rm -f "$TMP/output"
+  OUT="$(env -i PATH="$BIN:$PATH" STUB_LOG="$STUB_LOG" GITHUB_OUTPUT="$TMP/output" PACKAGE_NAME=@agglayer/sdk \
+    VERSION="$v" DIST_CHANNEL="$c" REGISTRY=https://registry.npmjs.org "$@" "$HERE/check_npm_dist_tag.sh" 2>&1)"
+  RC=$?
+}
+last() { tail -n1 <<<"$OUT"; }
+TAGS='{"latest":"1.0.0-beta.22","beta":"1.0.0-beta.34","snapshot":"1.0.0-snapshot-ca6df75e","dev":"1.0.0-dev.20261029140601.c6cec56"}'
+disttag 1.0.0-beta.35 beta STUB_VIEW_OUT="$TAGS"
+expect "next beta: exit 0" "$([ "$RC" -eq 0 ]; echo $?)"
+expect "next beta: takes beta" "$([ "$(last)" = beta ]; echo $?)"
+expect "next beta: output written" "$(grep -qx 'dist_tag=beta' "$TMP/output"; echo $?)"
+expect "next beta: asked the registry for the dist-tags" "$(logged 'npm view @agglayer/sdk dist-tags --json --registry https://registry.npmjs.org'; echo $?)"
+disttag 1.0.0-beta.10 beta STUB_VIEW_OUT='{"beta":"1.0.0-beta.9"}'
+expect "beta.10 is higher than beta.9: takes beta" "$([ "$RC" -eq 0 ] && [ "$(last)" = beta ]; echo $?)"
+disttag 2.0.0 latest STUB_VIEW_OUT="$TAGS"
+expect "first stable after a pre-release latest: takes latest" "$([ "$RC" -eq 0 ] && [ "$(last)" = latest ]; echo $?)"
+disttag 1.0.0 latest STUB_VIEW_OUT='{"latest":"1.0.0-rc.1"}'
+expect "a stable version is higher than its pre-release: takes latest" "$([ "$RC" -eq 0 ] && [ "$(last)" = latest ]; echo $?)"
+disttag 1.2.5 latest STUB_VIEW_OUT='{"latest":"2.0.0"}'
+expect "hotfix of an older line: published under release-1.2" "$([ "$RC" -eq 0 ] && [ "$(last)" = release-1.2 ]; echo $?)"
+expect "hotfix of an older line: output written" "$(grep -qx 'dist_tag=release-1.2' "$TMP/output"; echo $?)"
+expect "hotfix of an older line: says latest does not move" "$(has 'does not move backwards'; echo $?)"
+disttag 1.10.1 latest STUB_VIEW_OUT='{"latest":"1.9.0"}'
+expect "1.10.1 is higher than 1.9.0 (numeric compare): takes latest" "$([ "$RC" -eq 0 ] && [ "$(last)" = latest ]; echo $?)"
+disttag 1.2.0-beta.3 beta STUB_VIEW_OUT='{"beta":"2.0.0-beta.1"}'
+expect "pre-release of an older line: release-1.2-beta" "$([ "$RC" -eq 0 ] && [ "$(last)" = release-1.2-beta ]; echo $?)"
+disttag 1.0.0-beta.35 beta STUB_VIEW_OUT='{"beta":"1.0.0-beta.35"}'
+expect "the same version as the channel is not higher: release-1.0-beta" "$([ "$RC" -eq 0 ] && [ "$(last)" = release-1.0-beta ]; echo $?)"
+disttag 1.0.0-beta.1 beta STUB_VIEW_OUT='{"beta":"1.0.0-alpha.9"}'
+expect "beta is higher than alpha: takes beta" "$([ "$RC" -eq 0 ] && [ "$(last)" = beta ]; echo $?)"
+disttag 1.0.0-alpha.1 alpha STUB_VIEW_OUT="$TAGS"
+expect "a channel without a version takes the version: alpha" "$([ "$RC" -eq 0 ] && [ "$(last)" = alpha ]; echo $?)"
+disttag 1.0.0-beta.35 beta STUB_VIEW_RC=1 STUB_VIEW_OUT='npm error code E404'
+expect "package not in the registry yet: takes the channel" "$([ "$RC" -eq 0 ] && [ "$(last)" = beta ]; echo $?)"
+disttag 1.0.0-beta.35 beta STUB_VIEW_RC=1 STUB_VIEW_OUT='npm error code ECONNRESET'
+expect "registry error: exit 1" "$([ "$RC" -eq 1 ] && has 'cannot read the dist-tags'; echo $?)"
+disttag 1.0.0-beta.35 beta STUB_VIEW_RC=1 STUB_VIEW_OUT='npm error code E403'
+expect "unreadable registry: exit 1, never a guess" "$([ "$RC" -eq 1 ]; echo $?)"
+disttag 1.0.0-beta.35 beta STUB_VIEW_OUT='not json'
+expect "an answer that is not dist-tags: exit 1" "$([ "$RC" -eq 1 ]; echo $?)"
+disttag 1.0.0 latest STUB_VIEW_OUT='{"latest":"next-build"}'
+expect "a channel that points to a non semver version: exit 1" "$([ "$RC" -eq 1 ] && has 'not a semver version'; echo $?)"
+disttag 1.2.5 latest STUB_VIEW_OUT='{"latest":"2.0.0"}' EXPECTED_DIST_TAG=latest
+expect "the dist-tag changed since the run started: exit 1" "$([ "$RC" -eq 1 ] && has 'changed since the run started'; echo $?)"
+disttag 1.2.5 latest STUB_VIEW_OUT='{"latest":"2.0.0"}' EXPECTED_DIST_TAG=release-1.2
+expect "the dist-tag is the one of the run: exit 0" "$([ "$RC" -eq 0 ]; echo $?)"
+disttag 1.0.0 next STUB_VIEW_OUT="$TAGS"
+expect "an unknown channel: exit 1" "$([ "$RC" -eq 1 ]; echo $?)"
+disttag not-a-version latest STUB_VIEW_OUT="$TAGS"
+expect "a version that is not semver: exit 1" "$([ "$RC" -eq 1 ]; echo $?)"
+disttag 1.0.0-beta.35 beta STUB_VIEW_OUT="$TAGS" NODE_AUTH_TOKEN=secret-token REGISTRY=https://npm.pkg.github.com
+expect "the token is never printed" "$(! has 'secret-token'; echo $?)"
+
 # --- verify_npm_package.sh ---------------------------------------------------------
 echo tgz >"$TMP/file.tgz"
 verify() { # [VAR=value ...]: Sets OUT and RC
@@ -240,6 +298,12 @@ publish STUB_VIEW_OUT= VERIFY_ATTEMPTS=2
 expect "nothing in the registry after the publish: exit 1" "$([ "$RC" -eq 1 ]; echo $?)"
 publish STUB_PUBLISH_RC=1
 expect "a failed publish fails" "$([ "$RC" -eq 1 ]; echo $?)"
+publish DIST_TAG=release-1.2
+expect "a release-X.Y dist-tag is accepted" "$([ "$RC" -eq 0 ] && logged ' --tag release-1\.2( |$)'; echo $?)"
+publish DIST_TAG=release-1.2-beta
+expect "a release-X.Y-beta dist-tag is accepted" "$([ "$RC" -eq 0 ]; echo $?)"
+publish DIST_TAG=release-x
+expect "a malformed release dist-tag: exit 1" "$([ "$RC" -eq 1 ] && ! logged 'npm publish'; echo $?)"
 publish DIST_TAG=next
 expect "an unknown dist-tag: exit 1" "$([ "$RC" -eq 1 ] && ! logged 'npm publish'; echo $?)"
 publish MODE=other

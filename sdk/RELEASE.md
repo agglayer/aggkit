@@ -12,7 +12,7 @@ pipeline: the release has to be approved by a second person before the package i
 | `X.Y.Z-beta.N` | `beta` | `npm install @agglayer/sdk@beta` |
 | `X.Y.Z-alpha.N` | `alpha` | `npm install @agglayer/sdk@alpha` |
 
-The dist-tag comes from the version in `package.json`. Any other pre-release is refused.
+The dist-tag comes from the version in `package.json`. Any other pre-release is refused. A channel only moves forward: the release of an older line (`1.2.5` after `2.0.0`) is published under `release-1.2`, see [docs/release_sdk.md](../docs/release_sdk.md).
 
 ## Cutting a release
 
