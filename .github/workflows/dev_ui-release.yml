@@ -39,5 +39,7 @@ jobs:
       # The image uses the sdk of this repository, so it is built from the root of the repository.
       context: .
       dockerfile: dev_ui/Dockerfile
+      # There is no shell variant: only one image is built, and the -dev tags point to it.
+      single-variant: true
       # The image is a web server: it has no version command, it serves its version.
       version-http-path: /version.json

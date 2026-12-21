@@ -31,8 +31,9 @@ A release of the component `dev_ui` with the tag `dev_ui/vX.Y.Z` (or `dev_ui/vX.
 | `X.Y.Z-no_shell` | The same image as `X.Y.Z`. |
 | `X.Y.Z-dev` | The same image as `X.Y.Z`. |
 
-The release pipeline publishes the three tags for every image component; for the dev_ui they are the same image,
-because it is a web server whose entrypoint is a shell script. Use `X.Y.Z`. A stable release also moves `X.Y` (and its
+The release pipeline publishes the three tags for every image component; the dev_ui has no shell variant (it is a web
+server whose entrypoint is a shell script), so the pipeline builds one image and the three tags point to the same
+manifest list, with the same digest and signature. Use `X.Y.Z`. A stable release also moves `X.Y` (and its
 two variants) when it is the highest stable `X.Y.*` in the package, and `latest` when it is the highest stable version
 of the package; a pre-release moves no tag. Pin an exact version in a deployment. The version baked into `/version.json`
 is `X.Y.Z`. Every image is signed with cosign (keyless) and every platform image has a build provenance attestation and
@@ -242,7 +243,7 @@ pull request or a branch.
 1. A release manager creates the tag `dev_ui/vX.Y.Z` (or `dev_ui/vX.Y.Z-<pre>`) on a commit of `develop` or of a
    `release/dev_ui/*` branch, and publishes a GitHub Release for it titled `dev_ui vX.Y.Z`.
 2. `.github/workflows/dev_ui-release.yml` calls `release-component.yml`: preflight (tag, commit, ancestry, title, release
-   target, version not published yet), then build (the two platform images are built from the root of the repository with
+   target, version not published yet), then build (the two platform images, with no shell variant, are built from the root of the repository with
    `dev_ui/Dockerfile`, attested and staged by digest; the staged image is started and the `/version.json` that it serves
    must name the release and the commit), then the `publish-ghcr` job, which waits for the approval of a member of
    `release-approvers` other than the person who published the release in the environment `release-dev_ui`, verifies the

@@ -75,6 +75,13 @@ on:
         description: Dockerfile, relative to the root of the repository; by default the Dockerfile in the build context
         type: string
         default: ""
+      single-variant:
+        description: >-
+          The image has no shell variant, so the production and development images would be the same: only the
+          production image is built, attested and staged, and the -dev tags point to the same manifest list as the
+          version tags.
+        type: boolean
+        default: false
       version-http-path:
         description: >-
           Path that the image serves on port 80 with a JSON document whose version field is the release version
@@ -207,6 +214,8 @@ jobs:
   # job summary for the reviewer.
   build:
     needs: preflight
+    # With single-variant the development legs of the matrix do not run.
+    if: ${{ !(inputs.single-variant && matrix.variant.suffix != '') }}
     permissions:
       contents: read
       packages: write
@@ -506,6 +515,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DIGESTS_DIR: /tmp/digests
           SIGNER_WORKFLOW: .github/workflows/release-component.yml
+          # two platforms, and two variants unless only the production image is built
+          EXPECTED: ${{ inputs.single-variant && '2' || '4' }}
         run: scripts/release/verify_staged_images.sh
 
       - name: Check the version is not already published
@@ -540,6 +551,7 @@ jobs:
           TAGS_PROD: ${{ steps.tags.outputs.tags_prod }}
           TAGS_DEV: ${{ steps.tags.outputs.tags_dev }}
           DIGESTS_DIR: /tmp/digests
+          SINGLE_VARIANT: ${{ inputs.single-variant }}
         run: scripts/release/promote_staged_images.sh
 
       - name: Install cosign
@@ -554,7 +566,8 @@ jobs:
           DIGEST_DEV: ${{ steps.manifest.outputs.digest_dev }}
         run: |
           cosign sign --yes "${RELEASE_IMAGE}@${DIGEST_PROD}"
-          cosign sign --yes "${RELEASE_IMAGE}@${DIGEST_DEV}"
+          # one manifest list (single-variant) has one signature
+          [ "$DIGEST_DEV" = "$DIGEST_PROD" ] || cosign sign --yes "${RELEASE_IMAGE}@${DIGEST_DEV}"
 
       # What a consumer does: the signature of both manifest lists and the build
       # provenance of every platform image must verify from the published copy.
@@ -698,6 +711,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DIGESTS_DIR: /tmp/digests
           SIGNER_WORKFLOW: .github/workflows/release-component.yml
+          # two platforms, and two variants unless only the production image is built
+          EXPECTED: ${{ inputs.single-variant && '2' || '4' }}
         run: scripts/release/verify_staged_images.sh
 
       # Workload Identity Federation: GitHub's OIDC token is exchanged for a
@@ -750,6 +765,7 @@ jobs:
           TAGS_PROD: ${{ steps.tags.outputs.tags_prod }}
           TAGS_DEV: ${{ steps.tags.outputs.tags_dev }}
           DIGESTS_DIR: /tmp/digests
+          SINGLE_VARIANT: ${{ inputs.single-variant }}
         run: scripts/release/promote_staged_images.sh
 
       - name: Install cosign
@@ -764,7 +780,8 @@ jobs:
           DIGEST_DEV: ${{ steps.manifest.outputs.digest_dev }}
         run: |
           cosign sign --yes "${RELEASE_IMAGE}@${DIGEST_PROD}"
-          cosign sign --yes "${RELEASE_IMAGE}@${DIGEST_DEV}"
+          # one manifest list (single-variant) has one signature
+          [ "$DIGEST_DEV" = "$DIGEST_PROD" ] || cosign sign --yes "${RELEASE_IMAGE}@${DIGEST_DEV}"
 
       # What a consumer does: the signature of both manifest lists and the build
       # provenance of every platform image must verify from the published copy.
