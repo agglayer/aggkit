@@ -1,0 +1,521 @@
+name: Release npm component
+
+# The gated release pipeline of the components that are released as an npm package. A
+# component has a thin workflow of its own (<component>-release.yml) that starts on a
+# published GitHub Release for a tag <component>/vX.Y.Z[-pre] and calls this one. It is
+# the sibling of release-component.yml, which releases container images, with the same
+# gates:
+#
+#   preflight -> build -> publish (environment: release-<component>, needs approval)
+#
+# A package is published only when a release manager publishes a GitHub Release for a
+# component tag, after the tag passes the preflight checks and a reviewer approves the
+# environment of the component. Creating the tag is limited by the tag ruleset; a tag
+# push or a manual dispatch never starts a release.
+#
+# `build` installs the dependencies from the frozen lockfile, runs the checks, builds the
+# package, packs it into a tarball and records its build provenance in an attestation. The
+# tarball is a workflow artifact and its digests are in the job summary, so the reviewer
+# approves the file that was actually built. It writes nothing to a registry. Only the
+# publish job, which runs after the approval, publishes, and it publishes that tarball:
+# it first verifies the attestation, so a different file would not verify. The release
+# target is the public registry for agglayer/aggkit and a registry named by the repository
+# variable RELEASE_NPM_REGISTRY for any other repository (see
+# scripts/release/check_npm_target.sh), and the job depends on it:
+#
+#   publish                  npmjs.org, trusted publishing: npm exchanges the GitHub OIDC
+#                            token of the job for a short lived publish token, and the
+#                            package gets its provenance. There is no npm token in the
+#                            repository or in the job; the package is configured on npmjs.com
+#                            to accept only this repository, this workflow and this
+#                            environment. This is the only kind agglayer/aggkit uses.
+#   publish-github-packages  GitHub Packages (npm.pkg.github.com) of the owner of the
+#                            repository, written with the workflow token. For copies of the
+#                            repository (a staging or a private repository). It is a separate
+#                            job so that `publish` keeps a token without any package write
+#                            scope.
+#
+# Nothing reaches a registry before the approval, and nothing is cached in this workflow.
+
+on:
+  workflow_call:
+    inputs:
+      component:
+        description: Component name; the tag is <component>/vX.Y.Z and the environment release-<component>
+        type: string
+        required: true
+      package-name:
+        description: The npm package that the component publishes, for example @agglayer/sdk
+        type: string
+        required: true
+      directory:
+        description: The folder of the component, which has its package.json
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  # Gate 1: the release must be for a tag <component>/vX.Y.Z[-<pre>] that resolves to the
+  # commit this run was started for and that is on develop or on a release/<component>/*
+  # branch, the release must be titled and marked as expected, the release target must be
+  # valid, the package.json of the tagged commit must be the package of the component at
+  # the version of the tag, and the version must not be published yet (published versions
+  # are immutable).
+  preflight:
+    permissions:
+      contents: read
+      packages: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.ancestry.outputs.version }}
+      channel: ${{ steps.package.outputs.dist_tag }}
+      dist-tag: ${{ steps.disttag.outputs.dist_tag }}
+      mode: ${{ steps.target.outputs.mode }}
+      registry: ${{ steps.target.outputs.registry }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check the release tag, its commit and its ancestry
+        id: ancestry
+        env:
+          COMPONENT: ${{ inputs.component }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_SHA: ${{ github.sha }}
+          # The checkout above has all branches; the credentials were not kept, so the script cannot fetch.
+          SKIP_FETCH: "1"
+        run: scripts/release/check_tag_ancestry.sh "$GITHUB_REF"
+
+      - name: Check the title and the pre-release flag of the release
+        env:
+          COMPONENT: ${{ inputs.component }}
+          VERSION: ${{ steps.ancestry.outputs.version }}
+          RELEASE_NAME: ${{ github.event.release.name }}
+          RELEASE_PRERELEASE: ${{ github.event.release.prerelease }}
+          RELEASE_DRAFT: ${{ github.event.release.draft }}
+        run: scripts/release/check_release_metadata.sh
+
+      # Fails closed: the target comes only from the repository and its variables.
+      - name: Check the release target
+        id: target
+        env:
+          RELEASE_REPOSITORY: ${{ github.repository }}
+          PACKAGE_NAME: ${{ inputs.package-name }}
+          RELEASE_NPM_REGISTRY: ${{ vars.RELEASE_NPM_REGISTRY }}
+        run: scripts/release/check_npm_target.sh
+
+      # The dist-tag comes from the version in package.json only.
+      - name: Check the package and name its dist-tag
+        id: package
+        env:
+          PACKAGE_NAME: ${{ inputs.package-name }}
+          VERSION: ${{ steps.ancestry.outputs.version }}
+          MODE: ${{ steps.target.outputs.mode }}
+          RELEASE_REPOSITORY: ${{ github.repository }}
+          DIRECTORY: ${{ inputs.directory }}
+        run: scripts/release/check_npm_package.sh "${DIRECTORY}/package.json"
+
+      # A version that is not higher than the one its channel points to is the release of an older line: it is published
+      # under release-X.Y, so that a fix of an old line never moves latest, beta or alpha backwards.
+      - name: Decide the dist-tag
+        id: disttag
+        env:
+          PACKAGE_NAME: ${{ inputs.package-name }}
+          VERSION: ${{ steps.ancestry.outputs.version }}
+          DIST_CHANNEL: ${{ steps.package.outputs.dist_tag }}
+          REGISTRY: ${{ steps.target.outputs.registry }}
+          NODE_AUTH_TOKEN: ${{ steps.target.outputs.mode == 'github-packages' && github.token || '' }}
+        run: scripts/release/check_npm_dist_tag.sh
+
+      # The workflow token is only sent to GitHub Packages, never to the public registry.
+      - name: Check the version is not already published
+        env:
+          PACKAGE_NAME: ${{ inputs.package-name }}
+          VERSION: ${{ steps.ancestry.outputs.version }}
+          REGISTRY: ${{ steps.target.outputs.registry }}
+          NODE_AUTH_TOKEN: ${{ steps.target.outputs.mode == 'github-packages' && github.token || '' }}
+        run: scripts/release/check_npm_unpublished.sh
+
+  # Builds the package and records its provenance; nothing is written to a registry here.
+  # The tarball, its sha256 and its integrity are in the job summary for the reviewer.
+  build:
+    needs: preflight
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PACKAGE_NAME: ${{ inputs.package-name }}
+      DIRECTORY: ${{ inputs.directory }}
+      MODE: ${{ needs.preflight.outputs.mode }}
+      VERSION: ${{ needs.preflight.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      # Corepack, which comes with Node, installs the pnpm of the packageManager field of the root package.json and
+      # checks its signature.
+      - name: Set up pnpm
+        env:
+          COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
+        run: |
+          corepack enable pnpm
+          pnpm --version
+
+      # No dependency script runs: the .npmrc of the repository has ignore-scripts.
+      - name: Install the dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Type check
+        run: pnpm --filter "$PACKAGE_NAME" run typecheck
+
+      - name: Lint
+        run: pnpm --filter "$PACKAGE_NAME" run lint
+
+      - name: Check the format
+        run: pnpm --filter "$PACKAGE_NAME" run format:check
+
+      - name: Test
+        run: pnpm --filter "$PACKAGE_NAME" run test:run
+
+      - name: Build
+        run: pnpm --filter "$PACKAGE_NAME" run build
+
+      # GitHub Packages links a package to the repository named in its package.json, and
+      # a registry of a copy of the repository does not take the public project. It is
+      # the only difference between the package of a copy and the public one. publishConfig
+      # has no use there: the target is chosen by the workflow, never by the package.
+      - name: Point the package at this repository
+        if: env.MODE == 'github-packages'
+        run: |
+          set -euo pipefail
+          cd "$DIRECTORY"
+          npm pkg set "repository.url=git+https://github.com/${GITHUB_REPOSITORY}.git"
+          npm pkg delete publishConfig
+
+      - name: Pack
+        id: pack
+        run: |
+          set -euo pipefail
+          pnpm --filter "$PACKAGE_NAME" pack --pack-destination "$RUNNER_TEMP/package"
+          shopt -s nullglob
+          files=("$RUNNER_TEMP"/package/*.tgz)
+          [ "${#files[@]}" -eq 1 ] || { echo "::error::expected one tarball, found ${#files[@]}"; exit 1; }
+          echo "tarball=${files[0]}" >> "$GITHUB_OUTPUT"
+
+      - name: Check the packed package
+        env:
+          TARBALL: ${{ steps.pack.outputs.tarball }}
+          RELEASE_REPOSITORY: ${{ github.repository }}
+        run: scripts/release/check_npm_package.sh "$TARBALL"
+
+      - name: Audit the signatures of the dependencies
+        env:
+          TARBALL: ${{ steps.pack.outputs.tarball }}
+        run: scripts/release/audit_npm_signatures.sh "$TARBALL"
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        with:
+          subject-path: ${{ steps.pack.outputs.tarball }}
+
+      - name: Upload the package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: package-${{ inputs.component }}
+          path: ${{ steps.pack.outputs.tarball }}
+          if-no-files-found: error
+          # The tarball must outlive the approval wait (up to 30 days) and a re-run of the publish job.
+          retention-days: 30
+
+      - name: Summary
+        env:
+          TARBALL: ${{ steps.pack.outputs.tarball }}
+        run: |
+          set -euo pipefail
+          {
+            echo "### Packed ${PACKAGE_NAME}@${VERSION}"
+            echo ""
+            echo "- File: \`$(basename "$TARBALL")\` ($(stat -c %s "$TARBALL") bytes)"
+            echo "- sha256: \`$(sha256sum "$TARBALL" | cut -d' ' -f1)\`"
+            echo "- Integrity: \`sha512-$(openssl dgst -sha512 -binary "$TARBALL" | base64 -w0)\`"
+            echo "- Has a build provenance attestation of this run"
+            echo "- Contents:"
+            tar -tzf "$TARBALL" | sed "s/.*/  - \`&\`/"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # Gate 2, npmjs.org: deployment review, and the only job that can publish to the public
+  # registry. The environment of the component requires approval by a reviewer other than
+  # the person who published the release. After the approval the job checks that the target
+  # is still the one the run started with, that the tarball it downloaded is the package of
+  # the component at this version, and that the tarball has the build provenance attestation
+  # of this repository, this workflow, this tag and this commit, and only then publishes it.
+  # The job builds and tests nothing, and its token has no write scope except id-token
+  # (needed for trusted publishing); attestations are read-only. Trusted publishing needs
+  # the package on npmjs.com to be configured for this repository, this workflow file and
+  # this environment.
+  publish:
+    needs:
+      - preflight
+      - build
+    if: needs.preflight.outputs.mode == 'npmjs'
+    permissions:
+      contents: read
+      id-token: write
+      attestations: read
+    environment: release-${{ inputs.component }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PACKAGE_NAME: ${{ inputs.package-name }}
+      DIRECTORY: ${{ inputs.directory }}
+      MODE: npmjs
+      VERSION: ${{ needs.preflight.outputs.version }}
+      DIST_TAG: ${{ needs.preflight.outputs.dist-tag }}
+    steps:
+      - name: Download the package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: package-${{ inputs.component }}
+          path: ${{ runner.temp }}/package
+
+      # Only the release scripts and the Node version are needed, from the commit that was approved.
+      - name: Checkout the release scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          sparse-checkout: scripts/release
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      # The variable is read again here, after the approval: the target must still be valid and
+      # the one that the package was checked for.
+      - name: Check the release target
+        id: target
+        env:
+          RELEASE_REPOSITORY: ${{ github.repository }}
+          RELEASE_NPM_REGISTRY: ${{ vars.RELEASE_NPM_REGISTRY }}
+          EXPECTED_REGISTRY: ${{ needs.preflight.outputs.registry }}
+        run: |
+          scripts/release/check_npm_target.sh
+          [ "$(grep -c '^mode=npmjs$' "$GITHUB_OUTPUT")" -eq 1 ] || { echo "::error::the release target is no longer the public registry"; exit 1; }
+
+      # Another release may have moved the channel since the run started: the dist-tag must still be the one that was
+      # approved.
+      - name: Check the dist-tag again
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+          DIST_CHANNEL: ${{ needs.preflight.outputs.channel }}
+          EXPECTED_DIST_TAG: ${{ needs.preflight.outputs.dist-tag }}
+          REGISTRY: ${{ steps.target.outputs.registry }}
+        run: scripts/release/check_npm_dist_tag.sh
+
+      - name: Find the package
+        id: package
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=("$RUNNER_TEMP"/package/*.tgz)
+          [ "${#files[@]}" -eq 1 ] || { echo "::error::expected one tarball, found ${#files[@]}"; exit 1; }
+          echo "tarball=${files[0]}" >> "$GITHUB_OUTPUT"
+
+      - name: Check the package
+        env:
+          TARBALL: ${{ steps.package.outputs.tarball }}
+          RELEASE_REPOSITORY: ${{ github.repository }}
+        run: scripts/release/check_npm_package.sh "$TARBALL"
+
+      - name: Approved release
+        env:
+          TAG: ${{ github.ref_name }}
+          COMMIT: ${{ github.sha }}
+          REGISTRY: ${{ steps.target.outputs.registry }}
+          TARBALL: ${{ steps.package.outputs.tarball }}
+        run: |
+          {
+            echo "### Approved release"
+            echo ""
+            echo "- Tag: \`${TAG}\`"
+            echo "- Commit: \`${COMMIT}\`"
+            echo "- Package: \`${PACKAGE_NAME}@${VERSION}\` under the dist-tag \`${DIST_TAG}\`"
+            echo "- Release target: \`${REGISTRY}\`"
+            echo "- sha256: \`$(sha256sum "$TARBALL" | cut -d' ' -f1)\`"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # The tarball must have been built and attested by the build job of this very run:
+      # this workflow file, the release tag and the commit of the release. Nothing is
+      # published otherwise.
+      - name: Verify the attestation of the package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARBALL: ${{ steps.package.outputs.tarball }}
+          SIGNER_WORKFLOW: .github/workflows/release-component-npm.yml
+        run: scripts/release/verify_npm_package.sh "$TARBALL"
+
+      - name: Check the version is not already published
+        env:
+          REGISTRY: ${{ steps.target.outputs.registry }}
+          STRICT: "1"
+        run: scripts/release/check_npm_unpublished.sh
+
+      - name: Publish
+        env:
+          TARBALL: ${{ steps.package.outputs.tarball }}
+          REGISTRY: ${{ steps.target.outputs.registry }}
+        run: scripts/release/publish_npm_package.sh "$TARBALL"
+
+      - name: Published
+        env:
+          REGISTRY: ${{ steps.target.outputs.registry }}
+        run: |
+          {
+            echo "### Published"
+            echo ""
+            echo "- \`${PACKAGE_NAME}@${VERSION}\` to ${REGISTRY}, dist-tag \`${DIST_TAG}\`"
+            echo "- Check it: \`npm audit signatures\` in a project that installs it, and \`npm view ${PACKAGE_NAME}@${VERSION} dist.attestations\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # Gate 2, GitHub Packages: the same job for a copy of the repository. The release
+  # target is the npm registry of GitHub Packages for the owner of the repository, written
+  # with the workflow token, so this job has `packages: write` (the job above has not). It
+  # still builds nothing, runs only after the approval of the environment and verifies the
+  # attestation first. GitHub Packages has no provenance of its own; the attestation of the
+  # tarball is what is verified.
+  publish-github-packages:
+    needs:
+      - preflight
+      - build
+    if: needs.preflight.outputs.mode == 'github-packages'
+    permissions:
+      contents: read
+      attestations: read
+      packages: write
+    environment: release-${{ inputs.component }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PACKAGE_NAME: ${{ inputs.package-name }}
+      DIRECTORY: ${{ inputs.directory }}
+      MODE: github-packages
+      VERSION: ${{ needs.preflight.outputs.version }}
+      DIST_TAG: ${{ needs.preflight.outputs.dist-tag }}
+    steps:
+      - name: Download the package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: package-${{ inputs.component }}
+          path: ${{ runner.temp }}/package
+
+      - name: Checkout the release scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          sparse-checkout: scripts/release
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Check the release target
+        id: target
+        env:
+          RELEASE_REPOSITORY: ${{ github.repository }}
+          PACKAGE_NAME: ${{ inputs.package-name }}
+          RELEASE_NPM_REGISTRY: ${{ vars.RELEASE_NPM_REGISTRY }}
+          EXPECTED_REGISTRY: ${{ needs.preflight.outputs.registry }}
+        run: |
+          scripts/release/check_npm_target.sh
+          [ "$(grep -c '^mode=github-packages$' "$GITHUB_OUTPUT")" -eq 1 ] || { echo "::error::the release target is no longer GitHub Packages"; exit 1; }
+
+      - name: Check the dist-tag again
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+          DIST_CHANNEL: ${{ needs.preflight.outputs.channel }}
+          EXPECTED_DIST_TAG: ${{ needs.preflight.outputs.dist-tag }}
+          REGISTRY: ${{ steps.target.outputs.registry }}
+          NODE_AUTH_TOKEN: ${{ github.token }}
+        run: scripts/release/check_npm_dist_tag.sh
+
+      - name: Find the package
+        id: package
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=("$RUNNER_TEMP"/package/*.tgz)
+          [ "${#files[@]}" -eq 1 ] || { echo "::error::expected one tarball, found ${#files[@]}"; exit 1; }
+          echo "tarball=${files[0]}" >> "$GITHUB_OUTPUT"
+
+      - name: Check the package
+        env:
+          TARBALL: ${{ steps.package.outputs.tarball }}
+          RELEASE_REPOSITORY: ${{ github.repository }}
+        run: scripts/release/check_npm_package.sh "$TARBALL"
+
+      - name: Approved release
+        env:
+          TAG: ${{ github.ref_name }}
+          COMMIT: ${{ github.sha }}
+          REGISTRY: ${{ steps.target.outputs.registry }}
+          TARBALL: ${{ steps.package.outputs.tarball }}
+        run: |
+          {
+            echo "### Approved release"
+            echo ""
+            echo "- Tag: \`${TAG}\`"
+            echo "- Commit: \`${COMMIT}\`"
+            echo "- Package: \`${PACKAGE_NAME}@${VERSION}\` under the dist-tag \`${DIST_TAG}\`"
+            echo "- Release target: \`${REGISTRY}\` (GitHub Packages, workflow token)"
+            echo "- sha256: \`$(sha256sum "$TARBALL" | cut -d' ' -f1)\`"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify the attestation of the package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARBALL: ${{ steps.package.outputs.tarball }}
+          SIGNER_WORKFLOW: .github/workflows/release-component-npm.yml
+        run: scripts/release/verify_npm_package.sh "$TARBALL"
+
+      - name: Check the version is not already published
+        env:
+          REGISTRY: ${{ steps.target.outputs.registry }}
+          NODE_AUTH_TOKEN: ${{ github.token }}
+          STRICT: "1"
+        run: scripts/release/check_npm_unpublished.sh
+
+      - name: Publish
+        env:
+          TARBALL: ${{ steps.package.outputs.tarball }}
+          REGISTRY: ${{ steps.target.outputs.registry }}
+          NODE_AUTH_TOKEN: ${{ github.token }}
+        run: scripts/release/publish_npm_package.sh "$TARBALL"
+
+      - name: Published
+        env:
+          REGISTRY: ${{ steps.target.outputs.registry }}
+        run: |
+          {
+            echo "### Published"
+            echo ""
+            echo "- \`${PACKAGE_NAME}@${VERSION}\` to ${REGISTRY}, dist-tag \`${DIST_TAG}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
