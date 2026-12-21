@@ -236,3 +236,18 @@ MaxRetries = 6
 Delays = ["1s", "2s", "5s", "10s", "30s", "60s"]
 ```
 
+### `[Common.L2RPC]` defaults
+
+The defaults of `[Common.L2RPC]` are set on the table itself, so a config only needs the keys it changes: the rest keep
+their defaults. The defaults are `URL = "{{L2URL}}"`, `Mode = "basic"`, `HashFromJSON = true`,
+`BatchBlockHeaderRetrieval = true`, `RetryMode = "backoff"`, `MaxRetries = 5`, `InitialBackoff = "2s"`,
+`MaxBackoff = "10s"` and `BackoffMultiplier = 2.0`. For example, this keeps all of them but the URL:
+
+```toml
+[Common.L2RPC]
+URL = "http://l2-node:8545"
+```
+
+The top-level `[L2RPC]` variable that older versions used to fill `Common.L2RPC` was removed: a config that still has
+it fails to load (or, with `--allow-deprecated-fields`, it is ignored). Move its keys to `[Common.L2RPC]`.
+

@@ -305,6 +305,99 @@ MaxRequestsPerIPAndSecond = 10
 	require.Nil(t, getDeprecatedField("l1networkconfig.rpc.url", deprecatedFieldsOnConfig))
 }
 
+func TestLoadConfigPartialCommonL2RPC(t *testing.T) {
+	// A [Common.L2RPC] table that only sets some keys keeps the defaults of the others
+	filesData := []FileData{{Name: "l2rpc.toml", Content: `
+[Common.L2RPC]
+URL = "http://l2-node:8545"
+MaxRetries = 9
+`}}
+	cfg, err := LoadFile(filesData, "", true, false)
+	require.NoError(t, err)
+	require.NotNil(t, cfg)
+
+	l2RPC := cfg.Common.L2RPC
+	require.Equal(t, "http://l2-node:8545", l2RPC.URL)
+	require.Equal(t, 9, l2RPC.MaxRetries)
+	require.Equal(t, ethermanconfig.RPCModeBasic, l2RPC.Mode)
+	require.Equal(t, aggkitcommon.RetryConfigModeBackoff, l2RPC.RetryPolicyGenericConfig.Mode)
+	require.Equal(t, 2*time.Second, l2RPC.InitialBackoff.Duration)
+	require.Equal(t, 10*time.Second, l2RPC.MaxBackoff.Duration)
+	require.InDelta(t, 2.0, l2RPC.BackoffMultiplier, 0)
+	require.True(t, l2RPC.HashFromJSON)
+	require.True(t, l2RPC.BatchBlockHeaderRetrieval)
+}
+
+func TestLoadConfigWithRemovedL2RPCVar(t *testing.T) {
+	// The top-level [L2RPC] variable is not used anymore: a config that still sets it fails the load with the hint,
+	// unless deprecated fields are explicitly allowed, and then it has no effect
+	filesData := []FileData{{Name: "l2rpc.toml", Content: `
+[L2RPC]
+MaxRetries = 9
+`}}
+	cfg, err := LoadFile(filesData, "", true, false)
+	require.Error(t, err)
+	require.Nil(t, cfg)
+	require.ErrorContains(t, err, l2RPCVarRemovedHint)
+
+	cfg, err = LoadFile(filesData, "", true, true)
+	require.NoError(t, err)
+	require.NotNil(t, cfg)
+	require.Equal(t, 5, cfg.Common.L2RPC.MaxRetries)
+
+	require.Nil(t, getDeprecatedField("common.l2rpc.url", deprecatedFieldsOnConfig))
+}
+
+func TestLoadConfigWithRemovedL1ConfigBlocksChunkSize(t *testing.T) {
+	// L1Config.BlocksChunkSize is not a var anymore: a config that still sets it fails the load with the hint, unless
+	// deprecated fields are explicitly allowed, and then it has no effect. L1NetworkConfig.BlocksChunkSize is the field
+	filesData := []FileData{{Name: "l1config.toml", Content: `
+[L1Config]
+BlocksChunkSize = 500
+`}}
+	cfg, err := LoadFile(filesData, "", true, false)
+	require.Error(t, err)
+	require.Nil(t, cfg)
+	require.ErrorContains(t, err, l1ConfigBlocksChunkSizeRemovedHint)
+
+	cfg, err = LoadFile(filesData, "", true, true)
+	require.NoError(t, err)
+	require.NotNil(t, cfg)
+	require.Equal(t, uint64(1000), cfg.L1NetworkConfig.BlocksChunkSize)
+
+	filesData = []FileData{{Name: "l1networkconfig.toml", Content: `
+[L1NetworkConfig]
+BlocksChunkSize = 500
+`}}
+	cfg, err = LoadFile(filesData, "", true, false)
+	require.NoError(t, err)
+	require.Equal(t, uint64(500), cfg.L1NetworkConfig.BlocksChunkSize)
+}
+
+func TestLoadConfigWithRemovedL1ConfigRollupManagerCreationBlock(t *testing.T) {
+	// L1Config.RollupManagerCreationBlock is not a var anymore: a config that still sets it fails the load with the
+	// hint, unless deprecated fields are explicitly allowed, and then it has no effect
+	filesData := []FileData{{Name: "l1config.toml", Content: `
+[L1Config]
+RollupManagerCreationBlock = 1234
+`}}
+	cfg, err := LoadFile(filesData, "", true, false)
+	require.Error(t, err)
+	require.Nil(t, cfg)
+	require.ErrorContains(t, err, l1ConfigRollupManagerCreationBlockRemovedHint)
+
+	cfg, err = LoadFile(filesData, "", true, true)
+	require.NoError(t, err)
+	require.NotNil(t, cfg)
+	require.Equal(t, uint64(0), cfg.L1NetworkConfig.RollupManagerCreationBlock)
+
+	// rollupManagerCreationBlockNumber, the name of genesis.json, sets it
+	filesData = []FileData{{Name: "genesis.toml", Content: "rollupManagerCreationBlockNumber = 4794475\n"}}
+	cfg, err = LoadFile(filesData, "", true, false)
+	require.NoError(t, err)
+	require.Equal(t, uint64(4794475), cfg.L1NetworkConfig.RollupManagerCreationBlock)
+}
+
 func TestLoadConfigWithRemovedEnableAggOracleCommittee(t *testing.T) {
 	// The flag selected the old AggOracleCommittee (v1), which is not supported anymore. Many configurations still have
 	// it (false is what they generate), so it must not stop aggkit: it is only a warning. A v1 that is still in use is
