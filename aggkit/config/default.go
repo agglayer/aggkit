@@ -11,6 +11,10 @@ OpNodeURL = ""
 AggLayerURL = "https://agglayer-dev.polygon.technology"
 AggchainProofURL = "http://localhost:5576"
 
+# Folder of every database and file that aggkit writes. The default only suits a local run: /tmp is lost when a
+# container is recreated or a host reboots, and every syncer then starts again from scratch
+PathRWData = "/tmp/aggkit"
+
 SequencerPrivateKeyPath = "/etc/aggkit/sequencer.keystore"
 SequencerPrivateKeyPassword = "test"
 
@@ -36,7 +40,6 @@ genesisBlockNumber = 0
 // This doesnt below to config, but are the vars used
 // to avoid repetition in config-files
 const DefaultVars = `
-PathRWData = "/tmp/aggkit"
 RequireStorageContentCompatibility = true
 GenerateAggchainProofTimeout = "1h"
 # Default database query timeout

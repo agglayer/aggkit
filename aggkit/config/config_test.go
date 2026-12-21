@@ -4,6 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -535,4 +536,29 @@ func TestConfigChecksum(t *testing.T) {
 	sumB, err := cfgB.Checksum()
 	require.NoError(t, err)
 	require.NotEqual(t, sumA1, sumB)
+}
+
+func TestLoadFilePathRWDataIsMandatoryVar(t *testing.T) {
+	// Every mandatory var but PathRWData, which the default config still uses for its storage paths
+	mandatoryWithoutPathRWData := strings.Replace(DefaultMandatoryVars, `PathRWData = "/tmp/aggkit"`, "", 1)
+	require.NotEqual(t, DefaultMandatoryVars, mandatoryWithoutPathRWData)
+
+	t.Run("default vars give it the local default", func(t *testing.T) {
+		cfg, err := LoadFile(nil, "", true, false)
+		require.NoError(t, err)
+		require.Equal(t, "/tmp/aggkit/L1InfoTreeSync.sqlite", cfg.L1InfoTreeSync.DBPath)
+	})
+
+	t.Run("without default vars it must be set", func(t *testing.T) {
+		_, err := LoadFile([]FileData{{Name: "config", Content: mandatoryWithoutPathRWData}}, "", false, false)
+		require.ErrorIs(t, err, ErrMissingVars)
+		require.ErrorContains(t, err, "PathRWData")
+	})
+
+	t.Run("without default vars a set value is used", func(t *testing.T) {
+		content := "PathRWData = \"/data/aggkit\"\n" + mandatoryWithoutPathRWData
+		cfg, err := LoadFile([]FileData{{Name: "config", Content: content}}, "", false, false)
+		require.NoError(t, err)
+		require.Equal(t, "/data/aggkit/L1InfoTreeSync.sqlite", cfg.L1InfoTreeSync.DBPath)
+	})
 }
