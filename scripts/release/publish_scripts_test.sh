@@ -167,6 +167,58 @@ rm "$DIG/$(printf '%064d' 14).linux-arm64-dev"
 promote
 expect "promote: a missing platform image fails" "$([ "$RC" -eq 1 ] && has 'expected 2 staged platform images for the dev variant, found 1'; echo $?)"
 
+# --- single variant (an image without a shell variant) --------------------------
+SDIG="$TMP/single-digests"
+mkdir -p "$SDIG"
+printf '' >"$SDIG/$(printf '%064d' 11).linux-amd64"
+printf '' >"$SDIG/$(printf '%064d' 12).linux-arm64"
+promote_single() { # [VAR=value ...]
+  : >"$DOCKER_LOG"; rm -f "$TMP/output"
+  OUT="$(env PATH="$TMP/bin:$PATH" GITHUB_OUTPUT="$TMP/output" STAGING_IMAGE=ghcr.io/acme/widget/aggkit-dev RELEASE_IMAGE="$IMG" \
+    TAGS_PROD="${IMG}:1.2.3" TAGS_DEV="" DIGESTS_DIR="$SDIG" SINGLE_VARIANT=true "$@" "$HERE/promote_staged_images.sh" 2>&1)"
+  RC=$?
+}
+promote_single
+expect "single: exit 0 and the same digest for both outputs" "$([ "$RC" -eq 0 ] && grep -qx "digest_prod=sha256:$(printf '%064d' 9)" "$TMP/output" && grep -qx "digest_dev=sha256:$(printf '%064d' 9)" "$TMP/output"; echo $?)"
+expect "single: one manifest list with only the version tag" "$([ "$(grep -c 'imagetools create' "$DOCKER_LOG")" -eq 1 ] && grep -q "imagetools create -t ${IMG}:1.2.3 ghcr.io/acme/widget/aggkit-dev@sha256:$(printf '%064d' 11) ghcr.io/acme/widget/aggkit-dev@sha256:$(printf '%064d' 12)\$" "$DOCKER_LOG" && ! grep -q -e '-no_shell' -e '-dev ' "$DOCKER_LOG"; echo $?)"
+promote_single TAGS_PROD="${IMG}:1.2.3
+${IMG}:1.2
+${IMG}:latest"
+expect "single: the moving tags are in the same list" "$(grep -q "imagetools create -t ${IMG}:1.2.3 -t ${IMG}:1.2 -t ${IMG}:latest " "$DOCKER_LOG"; echo $?)"
+promote_single TAGS_DEV="${IMG}:1.2.3-dev"
+expect "single: a development tag is refused before anything is created" "$([ "$RC" -eq 1 ] && has 'only the production variant is released' && ! grep -q 'imagetools create' "$DOCKER_LOG"; echo $?)"
+promote_single TAGS_PROD="ghcr.io/agglayer/aggkit:1.2.3"
+expect "single: a tag outside the release target fails before anything is created" "$([ "$RC" -eq 1 ] && has 'is not in the release target' && ! grep -q 'imagetools create' "$DOCKER_LOG"; echo $?)"
+printf '' >"$SDIG/$(printf '%064d' 13).linux-amd64-dev"
+promote_single
+expect "single: a staged development image fails" "$([ "$RC" -eq 1 ] && has 'a development image is staged' && ! grep -q 'imagetools create' "$DOCKER_LOG"; echo $?)"
+rm -f "$SDIG/$(printf '%064d' 13).linux-amd64-dev"
+promote_single SINGLE_VARIANT=maybe
+expect "single: the flag is true or false" "$([ "$RC" -eq 1 ] && has 'true or false'; echo $?)"
+promote SINGLE_VARIANT=false TAGS_DEV=""
+expect "promote: development tags are required without the single variant" "$([ "$RC" -eq 1 ] && has 'TAGS_DEV is not set'; echo $?)"
+rm "$SDIG/$(printf '%064d' 12).linux-arm64"
+promote_single
+expect "single: a missing platform image fails" "$([ "$RC" -eq 1 ] && has 'expected 2 staged platform images'; echo $?)"
+# the staged images of a single variant are verified with EXPECTED=2
+mkdir -p "$TMP/single-verify"
+printf '' >"$TMP/single-verify/$(printf '%064d' 11).linux-amd64"
+printf '' >"$TMP/single-verify/$(printf '%064d' 12).linux-arm64"
+: >"$GH_LOG"
+OUT="$(env PATH="$TMP/bin:$PATH" STAGING_IMAGE=ghcr.io/acme/widget/aggkit-dev DIGESTS_DIR="$TMP/single-verify" REPOSITORY=acme/widget \
+  SIGNER_WORKFLOW=.github/workflows/release-component.yml SOURCE_REF=refs/tags/aggkit/v1.2.3 SOURCE_DIGEST=abc123 EXPECTED=2 \
+  "$HERE/verify_staged_images.sh" 2>&1)"; RC=$?
+expect "single: two staged images are verified when two are expected" "$([ "$RC" -eq 0 ] && [ "$(grep -c '^gh attestation verify' "$GH_LOG")" -eq 2 ]; echo $?)"
+OUT="$(env PATH="$TMP/bin:$PATH" STAGING_IMAGE=ghcr.io/acme/widget/aggkit-dev DIGESTS_DIR="$TMP/single-verify" REPOSITORY=acme/widget \
+  SIGNER_WORKFLOW=.github/workflows/release-component.yml SOURCE_REF=refs/tags/aggkit/v1.2.3 SOURCE_DIGEST=abc123 \
+  "$HERE/verify_staged_images.sh" 2>&1)"; RC=$?
+expect "single: two staged images fail when the default four are expected" "$([ "$RC" -eq 1 ] && has 'expected 4 staged platform images, verified 2'; echo $?)"
+# the published list is verified once when both variants have the same digest
+published DIGEST_DEV="sha256:$(printf '%064d' 9)"
+expect "single published: one signature and two platform images verified" "$([ "$RC" -eq 0 ] && [ "$(grep -c '^cosign verify' "$COSIGN_LOG")" -eq 1 ] && [ "$(grep -c '^gh attestation verify' "$GH_LOG")" -eq 2 ]; echo $?)"
+published DIGEST_DEV="sha256:$(printf '%064d' 9)" COSIGN_FAIL=1
+expect "single published: a signature that does not verify fails" "$([ "$RC" -eq 1 ]; echo $?)"
+
 # --- release registries ---------------------------------------------------------
 registries() { # value (unset when no argument)
   rm -f "$TMP/output"
@@ -237,6 +289,19 @@ tags 0.14
 expect "tags: not a version" "$([ "$RC" -eq 1 ]; echo $?)"
 tags 0.14.0 MOVING_TAGS=yes
 expect "tags: a flag that is not true or false" "$([ "$RC" -eq 1 ]; echo $?)"
+
+# an image without a shell variant: no -no_shell and no -dev tag
+printf '%s\n' 0.1.3 0.1 latest >"$TMP/published"
+tags 0.1.4 SINGLE_VARIANT=true
+expect "tags single: version, X.Y and latest only" "$([ "$RC" -eq 0 ] && [ "$PROD" = "${GHCR}:0.1.4
+${GHCR}:0.1
+${GHCR}:latest" ] && [ -z "$DEV" ]; echo $?)"
+tags 0.1.4-rc.1 SINGLE_VARIANT=true
+expect "tags single: a pre-release has only its version tag" "$([ "$RC" -eq 0 ] && [ "$PROD" = "${GHCR}:0.1.4-rc.1" ] && [ -z "$DEV" ]; echo $?)"
+tags 0.1.2 SINGLE_VARIANT=true
+expect "tags single: a lower patch keeps the moving tags of the higher one" "$([ "$RC" -eq 0 ] && [ "$PROD" = "${GHCR}:0.1.2" ] && has 'does not move 0.1: 0.1.3 is higher'; echo $?)"
+tags 0.1.4 SINGLE_VARIANT=maybe
+expect "tags single: the flag is true or false" "$([ "$RC" -eq 1 ]; echo $?)"
 
 # --- list image tags ------------------------------------------------------------
 cat >"$TMP/bin/curl" <<'STUB'
