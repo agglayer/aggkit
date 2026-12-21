@@ -20,7 +20,11 @@ Install first, once, from the root: `pnpm install --frozen-lockfile` (Node 24, s
 ## Rules of this package
 
 - There is one lockfile, `../pnpm-lock.yaml`. Dependencies are added from the root: `pnpm --filter @agglayer/sdk add <name>`.
-  A version younger than 7 days is not installed (`minimumReleaseAge`), and the supply chain settings are in `../pnpm-workspace.yaml`.
+  A version younger than 14 days is not installed (`minimumReleaseAge`), and the supply chain settings are in `../pnpm-workspace.yaml`.
+  Urgent security fix: a fix published today cannot be installed for 14 days. In the same pull request as the fix, add the exact
+  version to `minimumReleaseAgeExclude` in `../pnpm-workspace.yaml` (`- '<package>@<version>'`, several versions as
+  `'<package>@1.2.3 || 1.2.4'`; pnpm 10 supports this, a bare package name would exempt every version), and remove the entry once that
+  version is 14 days old. A new version can also need an entry of `trustPolicyExclude`, with the same rule.
 - `src/aggkit/__fixtures__` has captured responses of aggkit, byte for byte: do not format or edit them by hand.
 - CI (`.github/workflows/sdk-test.yml`, called by `ci-gate.yml`) runs the type check, lint, format check, tests, build and the
   audit of the signatures of the dependencies.

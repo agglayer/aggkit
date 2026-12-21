@@ -3,8 +3,11 @@ packages:
   - dev_ui
 
 # Supply chain settings of every package of the workspace.
-# A version has to be on the registry for 7 days (the unit is minutes) before it can be installed.
-minimumReleaseAge: 10080
+# A version has to be on the registry for 14 days (the unit is minutes) before it can be installed.
+minimumReleaseAge: 20160
+# Urgent security fix: a fix published today cannot be installed for 14 days. Exempt the exact version, in the same pull
+# request as the fix, with `minimumReleaseAgeExclude: ['<package>@<version>']` (several versions: '<package>@1.2.3 || 1.2.4'),
+# and remove the entry once that version is 14 days old. Never exempt a whole package by name.
 # A version whose trust evidence (provenance, trusted publisher) is weaker than that of an earlier
 # version of the same package is refused.
 trustPolicy: no-downgrade
