@@ -214,8 +214,6 @@ jobs:
   # job summary for the reviewer.
   build:
     needs: preflight
-    # With single-variant the development legs of the matrix do not run.
-    if: ${{ !(inputs.single-variant && matrix.variant.suffix != '') }}
     permissions:
       contents: read
       packages: write
@@ -230,13 +228,8 @@ jobs:
         platform:
           - linux/amd64
           - linux/arm64
-        variant:
-          - { suffix: "", include_shell: "false", description: "production" }
-          - {
-              suffix: "-dev",
-              include_shell: "true",
-              description: "development",
-            }
+        # With single-variant there is no development leg.
+        variant: ${{ fromJSON(inputs.single-variant && '[{"suffix":"","include_shell":"false","description":"production"}]' || '[{"suffix":"","include_shell":"false","description":"production"},{"suffix":"-dev","include_shell":"true","description":"development"}]') }}
     env:
       STAGING_IMAGE: ${{ needs.preflight.outputs.staging-image }}
       RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
