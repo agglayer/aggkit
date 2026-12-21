@@ -27,8 +27,11 @@ Then run the scripts below in this folder (or with
 lockfile, `../pnpm-lock.yaml`; add dependencies with
 `pnpm --filter agglayer-dev-ui add <name>`. The supply chain settings
 (release age of 14 days, overrides, trust policy) are in
-`../pnpm-workspace.yaml`. The image is built from the root of the
-repository: `docker build -f dev_ui/Dockerfile .`.
+`../pnpm-workspace.yaml`. A security fix that is younger than 14 days is
+installed by adding its exact version to `minimumReleaseAgeExclude` there
+(`- '<package>@<version>'`) in the same pull request as the fix, and removing
+the entry once that version is 14 days old; see `../sdk/AGENTS.md`. The image
+is built from the root of the repository: `docker build -f dev_ui/Dockerfile .`.
 
 ## Source layout
 

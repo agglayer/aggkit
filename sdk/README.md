@@ -935,7 +935,7 @@ cd sdk && pnpm run dev
 
 The scripts below are run in the `sdk/` folder with `pnpm run <script>`, or from the root of the repository with
 `pnpm --filter @agglayer/sdk run <script>`. The workspace installs no dependency script and does not accept a version
-that is younger than 7 days; add dependencies with `pnpm --filter @agglayer/sdk add <name>` and commit the root `pnpm-lock.yaml`.
+that is younger than 14 days; add dependencies with `pnpm --filter @agglayer/sdk add <name>` and commit the root `pnpm-lock.yaml`.
 
 ### Available Development Scripts
 
