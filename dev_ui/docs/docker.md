@@ -17,8 +17,10 @@ published from the release tags `dev_ui/vX.Y.Z` by the gated release pipeline of
 ghcr.io/agglayer/agglayer-dev-ui:<tag>
 ```
 
-The package is public: anyone can pull it without logging in. Versions published before the move to this repository
-(dispatch builds of the agglayer-dev-ui repository) stay in the package; they have no signature or attestation.
+The package is public: anyone can pull it without logging in. What the agglayer-dev-ui repository published before the
+move to this repository stays in the package: the versions `0.1.0` to `0.1.3` (with `0.1` and `latest`) and some
+`dispatch-*` builds. They have no signature or attestation, and the release pipeline refuses a version that is already in
+the package, so the first release from this repository has to be `0.1.4` or higher.
 
 ### Tag scheme
 
@@ -28,17 +30,15 @@ A release of the component `dev_ui` with the tag `dev_ui/vX.Y.Z` (or `dev_ui/vX.
 | Tag | Content |
 |---|---|
 | `X.Y.Z` (or `X.Y.Z-<pre>`) | The image, `linux/amd64` and `linux/arm64`. |
-| `X.Y.Z-no_shell` | The same image as `X.Y.Z`. |
-| `X.Y.Z-dev` | The same image as `X.Y.Z`. |
+| `X.Y` | The highest stable `X.Y.*` (stable releases only). |
+| `latest` | The highest stable version of the package (stable releases only). |
 
-The release pipeline publishes the three tags for every image component; the dev_ui has no shell variant (it is a web
-server whose entrypoint is a shell script), so the pipeline builds one image and the three tags point to the same
-manifest list, with the same digest and signature. Use `X.Y.Z`. A stable release also moves `X.Y` (and its
-two variants) when it is the highest stable `X.Y.*` in the package, and `latest` when it is the highest stable version
-of the package; a pre-release moves no tag. Pin an exact version in a deployment. The version baked into `/version.json`
-is `X.Y.Z`. Every image is signed with cosign (keyless) and every platform image has a build provenance attestation and
-an SBOM: how to verify them is in [Verifying release images](../../docs/release_verification.md), with the component
-`dev_ui`.
+The dev_ui has no shell variant (it is nginx and an entrypoint script, with a shell), so, unlike the other
+components of the repository, it has no `X.Y.Z-no_shell` and no `X.Y.Z-dev` tag: the release pipeline builds one image
+and publishes it with these tags only. A pre-release moves no tag. Pin an exact version in a deployment. The version
+baked into `/version.json` is `X.Y.Z`. Every image is signed with cosign (keyless) and every platform image has a build
+provenance attestation and an SBOM: how to verify them is in
+[Verifying release images](../../docs/release_verification.md), with the component `dev_ui`.
 
 ## Ports
 

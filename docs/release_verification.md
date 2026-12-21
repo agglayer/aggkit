@@ -32,7 +32,7 @@ A stable release also moves these tags:
 
 | Tag | Points to |
 | --- | --- |
-| `X.Y`, `X.Y-no_shell`, `X.Y-dev` | the highest stable `X.Y.*` (production, alias, development) |
+| `X.Y`, `X.Y-no_shell`, `X.Y-dev` | the highest stable `X.Y.*` (production, alias, development; `dev_ui` has only `X.Y`) |
 | `latest` | `aggkit` and `dev_ui`: the highest stable version of the package; `ger-validator-signer` has no `latest` |
 
 Moving tags change with every release and can be overwritten by anyone who can write the package. Use them to find a version, then pin it (see below) and verify it.

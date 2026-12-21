@@ -77,9 +77,9 @@ on:
         default: ""
       single-variant:
         description: >-
-          The image has no shell variant, so the production and development images would be the same: only the
-          production image is built, attested and staged, and the -dev tags point to the same manifest list as the
-          version tags.
+          The image has no shell variant, so the production and development images would be the same: only one image
+          is built, attested and staged, and it is published with the version tag, X.Y and latest, with no -no_shell and
+          no -dev tag.
         type: boolean
         default: false
       version-http-path:
@@ -531,6 +531,7 @@ jobs:
           VERSION: ${{ needs.preflight.outputs.version }}
           MOVING_TAGS: "true"
           LATEST_TAG: ${{ inputs.latest-tag }}
+          SINGLE_VARIANT: ${{ inputs.single-variant }}
         run: |
           set -euo pipefail
           IMAGE="$RELEASE_IMAGE" REGISTRY_USERNAME="$GITHUB_ACTOR" REGISTRY_PASSWORD="$GH_TOKEN" \
@@ -582,12 +583,12 @@ jobs:
           DIGEST_DEV: ${{ steps.manifest.outputs.digest_dev }}
         run: |
           docker buildx imagetools inspect "$(head -n1 <<< "$TAGS_PROD")"
-          docker buildx imagetools inspect "$(head -n1 <<< "$TAGS_DEV")"
+          [ -z "${TAGS_DEV//[[:space:]]/}" ] || docker buildx imagetools inspect "$(head -n1 <<< "$TAGS_DEV")"
           {
             echo "### Published"
             echo ""
             echo "- \`${RELEASE_IMAGE}@${DIGEST_PROD}\` (production, tags: $(tr '\n' ' ' <<< "$TAGS_PROD"))"
-            echo "- \`${RELEASE_IMAGE}@${DIGEST_DEV}\` (development, tags: $(tr '\n' ' ' <<< "$TAGS_DEV"))"
+            [ -z "${TAGS_DEV//[[:space:]]/}" ] || echo "- \`${RELEASE_IMAGE}@${DIGEST_DEV}\` (development, tags: $(tr '\n' ' ' <<< "$TAGS_DEV"))"
           } >> "$GITHUB_STEP_SUMMARY"
 
   # Gate 2, Artifact Registry (only when RELEASE_REGISTRIES names it): deployment
@@ -747,6 +748,7 @@ jobs:
           VERSION: ${{ needs.preflight.outputs.version }}
           MOVING_TAGS: "false"
           LATEST_TAG: "false"
+          SINGLE_VARIANT: ${{ inputs.single-variant }}
         run: scripts/release/release_tags.sh
 
       # Sources are the staged per-platform digests of this run; each manifest
@@ -796,10 +798,10 @@ jobs:
           DIGEST_DEV: ${{ steps.manifest.outputs.digest_dev }}
         run: |
           docker buildx imagetools inspect "$(head -n1 <<< "$TAGS_PROD")"
-          docker buildx imagetools inspect "$(head -n1 <<< "$TAGS_DEV")"
+          [ -z "${TAGS_DEV//[[:space:]]/}" ] || docker buildx imagetools inspect "$(head -n1 <<< "$TAGS_DEV")"
           {
             echo "### Published"
             echo ""
             echo "- \`${RELEASE_IMAGE}@${DIGEST_PROD}\` (production, tags: $(tr '\n' ' ' <<< "$TAGS_PROD"))"
-            echo "- \`${RELEASE_IMAGE}@${DIGEST_DEV}\` (development, tags: $(tr '\n' ' ' <<< "$TAGS_DEV"))"
+            [ -z "${TAGS_DEV//[[:space:]]/}" ] || echo "- \`${RELEASE_IMAGE}@${DIGEST_DEV}\` (development, tags: $(tr '\n' ' ' <<< "$TAGS_DEV"))"
           } >> "$GITHUB_STEP_SUMMARY"
