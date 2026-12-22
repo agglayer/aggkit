@@ -7,6 +7,11 @@ uses the sdk of the same repository (`sdk/`, as `"@agglayer/sdk": "workspace:*"`
 tested with the dev_ui. Its container image is described in [`docs/docker.md`](docs/docker.md). The commands below
 run in this folder, after the install at the root.
 
+> **Do you need the dev UI?** For [supported transfers](https://docs.trails.build/resources/supported-chains), [Trails](https://docs.trails.build/get-started) is the
+> recommended path: one signature, and Trails claims on the destination network. The dev UI is for permissionless,
+> interactive use of the AggKit proxy: it offers a manual claim when no auto-claim service covers the route (see `autoclaim` in `config.json`). For custom messaging use the
+> [SDK](../sdk/README.md). See the [decision guide](../README.md#moving-assets-between-networks-trails-or-direct-access).
+
 ## Quickstart
 
 1) Install dependencies, from the root of the repository, and build the sdk that the dev_ui uses:

@@ -14,6 +14,10 @@
 
 <br />
 
+> **Moving assets between networks?** [Trails](https://docs.trails.build/get-started) is the recommended path for
+> [supported transfers](https://docs.trails.build/resources/supported-chains): one signature, and Trails claims on the destination network. To use the proxy directly, with your
+> own claims or custom messaging, see the [decision guide](../README.md#moving-assets-between-networks-trails-or-direct-access).
+
 This is the aggkit component of the [AggKit repository](../README.md). The commands of this page, and of the
 documentation of aggkit, run in this folder (`aggkit/`): from the root of the repository use `make -C aggkit <target>`.
 
