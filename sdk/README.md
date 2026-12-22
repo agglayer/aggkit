@@ -7,6 +7,12 @@
 
 A comprehensive TypeScript SDK for interacting with the AggLayer ecosystem, providing seamless integration with ARC API services and blockchain operations. Engineered with enterprise-grade architecture, **flexible zero-config setup**, strict type safety, and exceptional developer experience.
 
+> **Do you need the SDK?** For supported transfers, [Trails](https://docs.trails.build/get-started) is the recommended
+> path: one signature, and Trails claims on the destination network. Use this SDK for permissionless access through the
+> AggKit proxy, when you manage claims yourself, or for custom messaging (`buildBridgeMessage`). See the
+> [decision guide](../README.md#moving-assets-between-networks-trails-or-direct-access). To try the flow interactively
+> first, use the [dev UI](../dev_ui/README.md).
+
 ## 🚀 Quick Start
 
 ### Installation

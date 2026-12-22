@@ -14,6 +14,32 @@
 
 <br />
 
+## Moving assets between networks: Trails or direct access
+
+Pick the path that matches what you are building.
+
+| | Trails (recommended for supported transfers) | Direct access to the AggKit proxy |
+|---|---|---|
+| Use it for | Moving a supported token between supported Agglayer networks | Permissionless access, your own claim logic, or custom messaging between networks |
+| User experience | One signature | Two transactions: the bridge on the source network and the claim on the destination network |
+| Who claims | Trails claims on the destination network, using claim inputs from the AggKit proxy | The caller claims, with the claim inputs from the proxy |
+| Start here | [Trails documentation](https://docs.trails.build/get-started) | [SDK](sdk/README.md) or [dev UI](dev_ui/README.md), both talking to the [bridge service](docs/bridge_service.md) behind the proxy |
+
+AggKit no longer claims bridges for you. A transfer that does not go through Trails stays unclaimed until the caller
+claims it.
+
+**Availability.** The Trails integration is a pilot on the Bali networks, Agglayer network IDs 82 and 85, in both
+directions. It is not available on other networks or routes yet: check the Trails documentation for the networks it
+supports before you rely on it.
+
+Direct access is fully permissionless and works on any network behind an AggKit proxy:
+
+- [`sdk/`](sdk/README.md) is the TypeScript SDK (`@agglayer/sdk`). It builds the bridge, claim and approval
+  transactions, reads claim inputs and tracks bridge activity. For custom messaging it builds the bridge contract's
+  `bridgeMessage` call (`buildBridgeMessage`) and the matching claim (`buildClaimMessageFromHash`).
+- [`dev_ui/`](dev_ui/README.md) is a self-hosted web interface to bridge assets and claim them interactively. It
+  bridges assets: messages are sent through the SDK or the contract.
+
 ## Components
 
 This repository holds one folder per component. Each one is built, tested and documented on its own.
