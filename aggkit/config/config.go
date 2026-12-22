@@ -85,6 +85,15 @@ const (
 	enableAggOracleCommitteeRemovedHint = "AggOracle.EnableAggOracleCommittee was removed together with the support of " +
 		"the old AggOracleCommittee (v1), remove it from the configuration. Use AggOracle.Mode (direct, committee " +
 		"or auto) and migrate the chain to an AggOracleCommittee v2 if it still uses a v1"
+	// The top-level [L2RPC] variable was removed: its defaults are set directly on [Common.L2RPC]
+	l2RPCVarRemovedHint = "the top-level [L2RPC] variable was removed and is ignored: " +
+		"set the L2 RPC client on [Common.L2RPC] instead"
+	// L1Config.BlocksChunkSize was a mandatory var; now it has a default on L1NetworkConfig
+	l1ConfigBlocksChunkSizeRemovedHint = "L1Config.BlocksChunkSize is no longer used and is ignored: " +
+		"set L1NetworkConfig.BlocksChunkSize instead"
+	// L1Config.RollupManagerCreationBlock was a step between rollupManagerCreationBlockNumber and L1NetworkConfig
+	l1ConfigRollupManagerCreationBlockRemovedHint = "L1Config.RollupManagerCreationBlock is no longer used and is " +
+		"ignored: set rollupManagerCreationBlockNumber (or L1NetworkConfig.RollupManagerCreationBlock) instead"
 )
 
 type DeprecatedFieldsError struct {
@@ -261,6 +270,19 @@ var (
 		{
 			FieldNamePattern: "AutoClaim",
 			Reason:           autoClaimRemovedHint,
+		},
+		{
+			// Only the top-level section: Common.L2RPC does not match it
+			FieldNamePattern: "L2RPC",
+			Reason:           l2RPCVarRemovedHint,
+		},
+		{
+			FieldNamePattern: "L1Config.BlocksChunkSize",
+			Reason:           l1ConfigBlocksChunkSizeRemovedHint,
+		},
+		{
+			FieldNamePattern: "L1Config.RollupManagerCreationBlock",
+			Reason:           l1ConfigRollupManagerCreationBlockRemovedHint,
 		},
 		{
 			// Only a warning: it was false (the default) in many configurations, and the tooling that generates them

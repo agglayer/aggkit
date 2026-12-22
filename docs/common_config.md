@@ -236,3 +236,35 @@ MaxRetries = 6
 Delays = ["1s", "2s", "5s", "10s", "30s", "60s"]
 ```
 
+### `[Common.L2RPC]` defaults
+
+The defaults of `[Common.L2RPC]` are set on the table itself, so a config only needs the keys it changes: the rest keep
+their defaults. The defaults are `URL = "{{L2URL}}"`, `Mode = "basic"`, `HashFromJSON = true`,
+`BatchBlockHeaderRetrieval = true`, `RetryMode = "backoff"`, `MaxRetries = 5`, `InitialBackoff = "2s"`,
+`MaxBackoff = "10s"` and `BackoffMultiplier = 2.0`. For example, this keeps all of them but the URL:
+
+```toml
+[Common.L2RPC]
+URL = "http://l2-node:8545"
+```
+
+The top-level `[L2RPC]` variable that older versions used to fill `Common.L2RPC` was removed: a config that still has
+it fails to load (or, with `--allow-deprecated-fields`, it is ignored). Move its keys to `[Common.L2RPC]`.
+
+
+### `PathRWData`
+
+`PathRWData` is the folder where aggkit writes all its data: the databases of the syncers, of the reorg detectors, of
+the multidownloaders, of the aggsender and of the ethtxmanager, and the certificates folder. The default config uses it
+as `{{PathRWData}}/<file>`.
+
+It is one of the mandatory vars: its default, `/tmp/aggkit`, only suits a local run, because `/tmp` is lost when a
+container is recreated or a host reboots, and every syncer then starts again from scratch. Set it in every deployment,
+on a persistent volume:
+
+```toml
+PathRWData = "/data/aggkit"
+```
+
+With `--disable-default-config-vars` (`-d`) it has no default, and a config that does not set it fails to load with
+`missing vars: [PathRWData]`.

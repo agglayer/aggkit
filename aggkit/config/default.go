@@ -11,6 +11,10 @@ OpNodeURL = ""
 AggLayerURL = "https://agglayer-dev.polygon.technology"
 AggchainProofURL = "http://localhost:5576"
 
+# Folder of every database and file that aggkit writes. The default only suits a local run: /tmp is lost when a
+# container is recreated or a host reboots, and every syncer then starts again from scratch
+PathRWData = "/tmp/aggkit"
+
 SequencerPrivateKeyPath = "/etc/aggkit/sequencer.keystore"
 SequencerPrivateKeyPassword = "test"
 
@@ -25,8 +29,6 @@ genesisBlockNumber = 0
 	polygonRollupManagerAddress = "0x0000000000000000000000000000000000000000"
 	polTokenAddress = "0x0000000000000000000000000000000000000000"
 	polygonZkEVMAddress = "0x0000000000000000000000000000000000000000"
-	BlocksChunkSize = 1000
-	RollupManagerCreationBlock = {{rollupManagerCreationBlockNumber}}
 	BridgeAddr = "0x0000000000000000000000000000000000000000"
 
 [L2Config]
@@ -38,22 +40,10 @@ genesisBlockNumber = 0
 // This doesnt below to config, but are the vars used
 // to avoid repetition in config-files
 const DefaultVars = `
-PathRWData = "/tmp/aggkit"
 RequireStorageContentCompatibility = true
 GenerateAggchainProofTimeout = "1h"
 # Default database query timeout
 defaultDBQueryTimeout = "5m"
-[L2RPC]
-	Mode = "basic"
-	URL = "{{L2URL}}"
-	RetryMode = "backoff"
-	MaxRetries = 5
-	InitialBackoff = "2s"
-	MaxBackoff = "10s"
-	BackoffMultiplier = 2.0
-	HashFromJSON = true
-	BatchBlockHeaderRetrieval = true
-	SupportNonEthereumWithMaxGapsInBlocks = 0
 `
 
 // DefaultValues is the default configuration
@@ -65,8 +55,17 @@ Environment = "development" # "production" or "development"
 Level = "info"
 Outputs = ["stderr"]
 
-[Common]
-L2RPC = {{L2RPC}}
+[Common.L2RPC]
+	Mode = "basic"
+	URL = "{{L2URL}}"
+	RetryMode = "backoff"
+	MaxRetries = 5
+	InitialBackoff = "2s"
+	MaxBackoff = "10s"
+	BackoffMultiplier = 2.0
+	HashFromJSON = true
+	BatchBlockHeaderRetrieval = true
+	SupportNonEthereumWithMaxGapsInBlocks = 0
 
 [L1NetworkConfig]
 L1ChainID = {{L1Config.chainId}}
@@ -74,8 +73,8 @@ POLTokenAddr = "{{L1Config.polTokenAddress}}"
 RollupAddr = "{{L1Config.polygonZkEVMAddress}}"
 RollupManagerAddr = "{{L1Config.polygonRollupManagerAddress}}"
 GlobalExitRootManagerAddr = "{{L1Config.polygonZkEVMGlobalExitRootAddress}}"
-RollupManagerCreationBlock = {{L1Config.RollupManagerCreationBlock}}
-BlocksChunkSize = {{L1Config.BlocksChunkSize}}
+RollupManagerCreationBlock = {{rollupManagerCreationBlockNumber}}
+BlocksChunkSize = 1000
 	[L1NetworkConfig.RPC]
 		Mode = "basic"
 		URL = "{{L1Config.URL}}"
