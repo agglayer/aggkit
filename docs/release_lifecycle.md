@@ -49,7 +49,7 @@ Versions follow [Semantic Versioning](https://semver.org/) without leading zeros
 
 Release branches of a component are named `release/<component>/<minor>`, for example `release/aggkit/0.13`. A tag of a component must be on `develop` or on a `release/<component>/*` branch.
 
-The `sdk` component is an npm package, not an image: its release has the same gates (tag, published GitHub Release, approval of the environment `release-sdk`) through the workflow `release-component-npm.yml`, and is described in [Releasing @agglayer/sdk](./release_sdk.md). The rest of this page is about the images.
+The `sdk` component is an npm package, not an image: its release has the same gates (tag, published GitHub Release, approval of the environment `release-sdk`) through the workflow `release-component-npm.yml`, plus the approval of the staged version on npm by a maintainer of the package, and is described in [Releasing @agglayer/sdk](./release_sdk.md). The rest of this page is about the images.
 
 ## Publishing and verifying images
 

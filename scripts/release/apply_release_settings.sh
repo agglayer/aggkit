@@ -601,11 +601,13 @@ EOF
       cat <<EOF
 To the npm owners of @agglayer/sdk ($c):
   In the package settings on npmjs.com, add a trusted publisher (GitHub Actions) for repository $REPO, workflow
-  filename sdk-release.yml and environment name $env, with the allowed action npm publish, and set publishing
-  access to "Require two-factor authentication and disallow tokens". A trusted publisher that has no successful
-  publish within 2 days of its creation expires, so it is added right before the first publish. The earlier
-  trusted publisher stays until the first publish from this repository has succeeded. After that, delete it,
-  revoke the publish tokens that exist and review the maintainers of the package.
+  filename sdk-release.yml and environment name $env (the allowed action is npm stage publish, which npm always
+  allows, so the default is right), and set publishing access to "Require two-factor authentication and disallow
+  tokens". A trusted publisher that has no successful publish within 2 days of its creation expires, so it is added
+  right before the first publish. The release stages the package with npm stage publish, and a maintainer of the
+  package approves the staged version on npm with two-factor authentication. The earlier trusted publisher stays
+  until the first publish from this repository has succeeded. After that, delete it, revoke the publish tokens
+  that exist and review the maintainers of the package.
 
 EOF
     fi

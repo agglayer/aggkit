@@ -17,20 +17,29 @@ name: Release npm component
 # package, packs it into a tarball and records its build provenance in an attestation. The
 # tarball is a workflow artifact and its digests are in the job summary, so the reviewer
 # approves the file that was actually built. It writes nothing to a registry. Only the
-# publish job, which runs after the approval, publishes, and it publishes that tarball:
-# it first verifies the attestation, so a different file would not verify. The release
-# target is the public registry for agglayer/aggkit and a registry named by the repository
-# variable RELEASE_NPM_REGISTRY for any other repository (see
+# publish job, which runs after the approval of the environment, writes to a registry, and
+# it writes that tarball: it first verifies the attestation, so a different file would not
+# verify. The release target is the public registry for agglayer/aggkit and a registry named
+# by the repository variable RELEASE_NPM_REGISTRY for any other repository (see
 # scripts/release/check_npm_target.sh), and the job depends on it:
 #
-#   publish                  npmjs.org, trusted publishing: npm exchanges the GitHub OIDC
-#                            token of the job for a short lived publish token, and the
-#                            package gets its provenance. There is no npm token in the
-#                            repository or in the job; the package is configured on npmjs.com
-#                            to accept only this repository, this workflow and this
-#                            environment. This is the only kind agglayer/aggkit uses.
+#   publish                  npmjs.org, trusted publishing and npm staged publishing: npm
+#                            exchanges the GitHub OIDC token of the job for a short lived
+#                            token and `npm stage publish` uploads the tarball, with its
+#                            provenance, to the staging queue of the package. It is not on the
+#                            registry yet: a maintainer of the package approves it on npm
+#                            with two-factor authentication (`npm stage approve <stage-id>`
+#                            or the Staged Packages tab of npmjs.com), and only then it is
+#                            published. The job summary says what to approve, and
+#                            scripts/release/verify_npm_published.sh checks the result after
+#                            the approval. There is no npm token in the repository or in the
+#                            job; the package is configured on npmjs.com to accept only this
+#                            repository, this workflow and this environment (npm always
+#                            allows `npm stage publish` for a trusted publisher). This is the
+#                            only kind agglayer/aggkit uses.
 #   publish-github-packages  GitHub Packages (npm.pkg.github.com) of the owner of the
-#                            repository, written with the workflow token. For copies of the
+#                            repository, written with the workflow token and published
+#                            directly (GitHub Packages has no staging). For copies of the
 #                            repository (a staging or a private repository). It is a separate
 #                            job so that `publish` keeps a token without any package write
 #                            scope.
@@ -259,16 +268,18 @@ jobs:
             tar -tzf "$TARBALL" | sed "s/.*/  - \`&\`/"
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # Gate 2, npmjs.org: deployment review, and the only job that can publish to the public
-  # registry. The environment of the component requires approval by a reviewer other than
-  # the person who published the release. After the approval the job checks that the target
-  # is still the one the run started with, that the tarball it downloaded is the package of
-  # the component at this version, and that the tarball has the build provenance attestation
-  # of this repository, this workflow, this tag and this commit, and only then publishes it.
-  # The job builds and tests nothing, and its token has no write scope except id-token
-  # (needed for trusted publishing); attestations are read-only. Trusted publishing needs
-  # the package on npmjs.com to be configured for this repository, this workflow file and
-  # this environment.
+  # Gate 2, npmjs.org: deployment review, and the only job that can stage a package for the
+  # public registry. The environment of the component requires approval by a reviewer other
+  # than the person who published the release. After the approval the job checks that the
+  # target is still the one the run started with, that the tarball it downloaded is the
+  # package of the component at this version, and that the tarball has the build provenance
+  # attestation of this repository, this workflow, this tag and this commit, and only then
+  # stages it with `npm stage publish`. Staging is not publishing: the version is on the
+  # registry only after a maintainer of the package approves it on npm with two-factor
+  # authentication, which is the second approval of a release. The job builds and tests
+  # nothing, and its token has no write scope except id-token (needed for trusted
+  # publishing); attestations are read-only. Trusted publishing needs the package on npmjs.com
+  # to be configured for this repository, this workflow file and this environment.
   publish:
     needs:
       - preflight
@@ -377,21 +388,47 @@ jobs:
           STRICT: "1"
         run: scripts/release/check_npm_unpublished.sh
 
-      - name: Publish
+      - name: Stage the package on npm
         env:
           TARBALL: ${{ steps.package.outputs.tarball }}
           REGISTRY: ${{ steps.target.outputs.registry }}
+          STAGE_LOG: ${{ runner.temp }}/stage.log
         run: scripts/release/publish_npm_package.sh "$TARBALL"
 
-      - name: Published
+      - name: Staged, waiting for the approval on npm
         env:
-          REGISTRY: ${{ steps.target.outputs.registry }}
+          TARBALL: ${{ steps.package.outputs.tarball }}
+          STAGE_LOG: ${{ runner.temp }}/stage.log
         run: |
+          set -euo pipefail
+          integrity="sha512-$(openssl dgst -sha512 -binary "$TARBALL" | base64 -w0)"
+          sha256="$(sha256sum "$TARBALL" | cut -d' ' -f1)"
           {
-            echo "### Published"
+            echo "### Staged on npm, waiting for the approval of a maintainer"
             echo ""
-            echo "- \`${PACKAGE_NAME}@${VERSION}\` to ${REGISTRY}, dist-tag \`${DIST_TAG}\`"
-            echo "- Check it: \`npm audit signatures\` in a project that installs it, and \`npm view ${PACKAGE_NAME}@${VERSION} dist.attestations\`"
+            echo "\`${PACKAGE_NAME}@${VERSION}\` is staged under the dist-tag \`${DIST_TAG}\` and is **not on the registry yet**."
+            echo "A maintainer of the package approves it on npm with two-factor authentication (this is not the approval of the GitHub environment, which is done):"
+            echo ""
+            echo "- Web: the Staged Packages tab of npmjs.com (package page https://www.npmjs.com/package/${PACKAGE_NAME}, or the account settings), find \`${PACKAGE_NAME}@${VERSION}\`, check it and click Approve."
+            echo "- CLI (npm 11.15 or later): \`npm stage list ${PACKAGE_NAME}\`, \`npm stage view <stage-id>\`, \`npm stage approve <stage-id>\`. To reject it: \`npm stage reject <stage-id>\`, and release a new version."
+            echo ""
+            echo "Check before approving (it must be the tarball of this run): the staged tarball (\`npm stage download <stage-id>\`) has"
+            echo "- sha256: \`${sha256}\`"
+            echo "- integrity: \`${integrity}\`"
+            echo ""
+            echo "Output of \`npm stage publish\` (it names the stage):"
+            echo ""
+            echo '```'
+            cat "$STAGE_LOG"
+            echo '```'
+            echo ""
+            echo "After the approval, check the result from a checkout of the repository (it only reads the registry):"
+            echo ""
+            echo '```'
+            echo "PACKAGE_NAME=${PACKAGE_NAME} VERSION=${VERSION} DIST_TAG=${DIST_TAG} \\"
+            echo "  EXPECTED_INTEGRITY=${integrity} \\"
+            echo "  scripts/release/verify_npm_published.sh"
+            echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
   # Gate 2, GitHub Packages: the same job for a copy of the repository. The release
