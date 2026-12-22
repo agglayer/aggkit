@@ -8,17 +8,32 @@
 # Env:   STAGING_IMAGE  the staging package, without tag or digest (required)
 #        RELEASE_IMAGE  the release target, without tag or digest (required)
 #        TAGS_PROD      tags of the production variant, one per line (required)
-#        TAGS_DEV       tags of the development variant, one per line (required)
+#        TAGS_DEV       tags of the development variant, one per line (required, and
+#                       empty with SINGLE_VARIANT=true)
 #        DIGESTS_DIR    folder with the digest files named <digest>.<os>-<arch>[-dev]
 #                       (required)
-#        GITHUB_OUTPUT  receives digest_prod and digest_dev (manifest list digests)
+#        SINGLE_VARIANT true when only the production variant was built (default false):
+#                       one manifest list with the production tags, and no development
+#                       tag (the image has no variants to tell apart)
+#        GITHUB_OUTPUT  receives digest_prod and digest_dev (manifest list digests; the
+#                       same digest when SINGLE_VARIANT is true)
 set -euo pipefail
 
 staging="${STAGING_IMAGE:?STAGING_IMAGE is not set}"
 release="${RELEASE_IMAGE:?RELEASE_IMAGE is not set}"
 tags_prod="${TAGS_PROD:?TAGS_PROD is not set}"
-tags_dev="${TAGS_DEV:?TAGS_DEV is not set}"
+tags_dev="${TAGS_DEV-}"
 dir="${DIGESTS_DIR:?DIGESTS_DIR is not set}"
+single="${SINGLE_VARIANT:-false}"
+case "$single" in true | false) ;; *) echo "::error::SINGLE_VARIANT is true or false, not '$single'"; exit 1 ;; esac
+if [ "$single" = false ] && [ -z "${tags_dev//[[:space:]]/}" ]; then
+  echo "::error::TAGS_DEV is not set"
+  exit 1
+fi
+if [ "$single" = true ] && [ -n "${tags_dev//[[:space:]]/}" ]; then
+  echo "::error::development tags are given but only the production variant is released"
+  exit 1
+fi
 
 if [ "$staging" = "$release" ]; then
   echo "::error::the staging package and the release target are the same: ${release}"
@@ -70,5 +85,19 @@ promote() { # variant suffix tags
   fi
 }
 
-promote prod "" "$tags_prod"
-promote dev "-dev" "$tags_dev"
+if [ "$single" = true ]; then
+  # One manifest list with the production tags, from the production images only: a
+  # staged development image is an error.
+  for path in "$dir"/*; do
+    case "$(basename "$path")" in
+      *-dev) echo "::error::a development image is staged but only the production variant is released: $(basename "$path")"; exit 1 ;;
+    esac
+  done
+  promote prod "" "$tags_prod"
+  if [ -n "${GITHUB_OUTPUT:-}" ]; then
+    echo "digest_dev=$(sed -n 's/^digest_prod=//p' "$GITHUB_OUTPUT" | tail -n1)" >>"$GITHUB_OUTPUT"
+  fi
+else
+  promote prod "" "$tags_prod"
+  promote dev "-dev" "$tags_dev"
+fi

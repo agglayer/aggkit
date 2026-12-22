@@ -428,7 +428,7 @@ ghcr_image_value() { # component
   case "$1" in
     legacy|aggkit) echo "ghcr.io/${repo}"; return ;;
     ger_validator_signer) name=ger-validator-signer ;;
-    dev_ui) name=dev-ui ;;
+    dev_ui) name=agglayer-dev-ui ;;
   esac
   if [ "$repo" = "$PUBLIC_REPOSITORY" ]; then
     echo "ghcr.io/${repo%%/*}/${name}"
@@ -600,10 +600,12 @@ EOF
       any=1
       cat <<EOF
 To the npm owners of @agglayer/sdk ($c):
-  List the current maintainers and the publish tokens that exist, so the extra ones can be revoked. Then, in the
-  package settings on npmjs.com, set publishing access to "Require two-factor authentication and disallow
-  tokens", and configure a trusted publisher bound to repository $REPO, the sdk release workflow and the
-  environment $env. Both are done at the cutover, once the release workflow exists.
+  In the package settings on npmjs.com, add a trusted publisher (GitHub Actions) for repository $REPO, workflow
+  filename sdk-release.yml and environment name $env, with the allowed action npm publish, and set publishing
+  access to "Require two-factor authentication and disallow tokens". A trusted publisher that has no successful
+  publish within 2 days of its creation expires, so it is added right before the first publish. The earlier
+  trusted publisher stays until the first publish from this repository has succeeded. After that, delete it,
+  revoke the publish tokens that exist and review the maintainers of the package.
 
 EOF
     fi

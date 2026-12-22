@@ -16,6 +16,9 @@
 #        VERSION              the version without prefix, for example 1.2.3 or 1.2.3-rc.1 (required)
 #        MOVING_TAGS          true to move X.Y, X.Y-no_shell and X.Y-dev (default false)
 #        LATEST_TAG           true to move latest (default false)
+#        SINGLE_VARIANT       true for an image with no shell variant (default false): only
+#                             <version>, X.Y and latest are published, with no -no_shell and no
+#                             -dev tag, and tags_dev is empty
 #        PUBLISHED_TAGS_FILE  the tags already in the target, one per line (required
 #                             when MOVING_TAGS or LATEST_TAG is true and the version is stable)
 # Output: tags_prod and tags_dev (one full image reference per line) to GITHUB_OUTPUT,
@@ -26,6 +29,7 @@ image="${RELEASE_IMAGE:?RELEASE_IMAGE is not set}"
 version="${VERSION:?VERSION is not set}"
 moving="${MOVING_TAGS:-false}"
 latest="${LATEST_TAG:-false}"
+single="${SINGLE_VARIANT:-false}"
 
 num='(0|[1-9][0-9]*)'
 stable_re="^${num}\.${num}\.${num}$"
@@ -33,12 +37,17 @@ if ! [[ "$version" =~ ^${num}\.${num}\.${num}(-[0-9A-Za-z.-]+)?$ ]]; then
   echo "::error::'$version' is not a release version"
   exit 1
 fi
-for flag in "$moving" "$latest"; do
-  case "$flag" in true | false) ;; *) echo "::error::MOVING_TAGS and LATEST_TAG are true or false, not '$flag'"; exit 1 ;; esac
+for flag in "$moving" "$latest" "$single"; do
+  case "$flag" in true | false) ;; *) echo "::error::MOVING_TAGS, LATEST_TAG and SINGLE_VARIANT are true or false, not '$flag'"; exit 1 ;; esac
 done
 
-prod=("${image}:${version}" "${image}:${version}-no_shell")
-dev=("${image}:${version}-dev")
+if [ "$single" = true ]; then
+  prod=("${image}:${version}")
+  dev=()
+else
+  prod=("${image}:${version}" "${image}:${version}-no_shell")
+  dev=("${image}:${version}-dev")
+fi
 
 highest() { # prints the highest of the stable versions on stdin
   sort -V | tail -n1
@@ -52,9 +61,14 @@ if [[ "$version" =~ $stable_re ]] && { [ "$moving" = true ] || [ "$latest" = tru
   if [ "$moving" = true ]; then
     top="$( { grep -E "^${minor//./\\.}\.${num}$" <<<"$stable" || true; echo "$version"; } | highest)"
     if [ "$top" = "$version" ]; then
-      prod+=("${image}:${minor}" "${image}:${minor}-no_shell")
-      dev+=("${image}:${minor}-dev")
-      echo "moves ${minor}, ${minor}-no_shell and ${minor}-dev: ${version} is the highest ${minor}.* in ${image}"
+      if [ "$single" = true ]; then
+        prod+=("${image}:${minor}")
+        echo "moves ${minor}: ${version} is the highest ${minor}.* in ${image}"
+      else
+        prod+=("${image}:${minor}" "${image}:${minor}-no_shell")
+        dev+=("${image}:${minor}-dev")
+        echo "moves ${minor}, ${minor}-no_shell and ${minor}-dev: ${version} is the highest ${minor}.* in ${image}"
+      fi
     else
       echo "does not move ${minor}: ${top} is higher than ${version} in ${image}"
     fi
@@ -81,9 +95,9 @@ if [ -n "${GITHUB_OUTPUT:-}" ]; then
     printf '%s\n' "${prod[@]}"
     echo "${delim}"
     echo "tags_dev<<${delim}"
-    printf '%s\n' "${dev[@]}"
+    [ "${#dev[@]}" -eq 0 ] || printf '%s\n' "${dev[@]}"
     echo "${delim}"
   } >>"$GITHUB_OUTPUT"
 fi
 printf 'production: %s\n' "${prod[*]}"
-printf 'development: %s\n' "${dev[*]}"
+printf 'development: %s\n' "${dev[*]:-}"
