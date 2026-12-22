@@ -23,8 +23,11 @@ The dist-tag comes from the version in `package.json`. Any other pre-release is 
    publishes a GitHub Release for it, titled `sdk vX.Y.Z`, marked as a pre-release for an alpha or a beta.
 3. The `Release sdk` workflow starts: it checks the tag and the package, builds, packs and attests the tarball, and then waits
    for a reviewer of the environment `release-sdk` (not the person who published the release) to approve it.
-4. After the approval the tarball is published and checked against the registry. Releases are immutable: a published version
-   is never published again, release a new one instead.
+4. After that approval the tarball is staged on npm (`npm stage publish`): it is **not on the registry yet**. A maintainer
+   of `@agglayer/sdk` approves the staged version on npm with two-factor authentication (the Staged Packages tab of npmjs.com,
+   or `npm stage approve <stage-id>`); the summary of the run says what to approve.
+5. After the approval, run `scripts/release/verify_npm_published.sh` (the command is at the end of the run summary). Releases
+   are immutable: a published version is never published again, release a new one instead.
 
 Nothing starts from a tag push or a manual run, and there is no way to publish from a laptop: the package can only be
 published by the pipeline. Do not run `npm publish`.

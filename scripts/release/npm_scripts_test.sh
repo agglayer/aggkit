@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests the scripts of the npm release pipeline: check_npm_target.sh, check_npm_package.sh,
-# check_npm_unpublished.sh, check_npm_dist_tag.sh, verify_npm_package.sh and publish_npm_package.sh. The tools
+# check_npm_unpublished.sh, check_npm_dist_tag.sh, verify_npm_package.sh, publish_npm_package.sh and verify_npm_published.sh. The tools
 # they call (npm, gh) are stubs that record their arguments; nothing touches a network.
 # The tests pass the exit status of a condition to expect(): $? is what is wanted there.
 # shellcheck disable=SC2319
@@ -22,12 +22,27 @@ cat >"$BIN/npm" <<'STUB'
 #!/usr/bin/env bash
 echo "npm $*" >>"$STUB_LOG"
 case "$1" in
-  --version) echo "${STUB_NPM_VERSION:-11.6.0}" ;;
+  --version) echo "${STUB_NPM_VERSION:-11.21.3}" ;;
   view)
-    [ -z "${STUB_VIEW_OUT:-}" ] || echo "$STUB_VIEW_OUT"
+    case "$*" in
+      *dist.integrity*) out="${STUB_INTEGRITY-${STUB_VIEW_OUT:-}}" ;;
+      *"dist-tags."*) out="${STUB_TAGGED-}" ;;
+      *dist.attestations*) out="${STUB_ATT-}" ;;
+      *) out="${STUB_VIEW_OUT:-}" ;;
+    esac
+    [ -z "$out" ] || echo "$out"
     exit "${STUB_VIEW_RC:-0}"
     ;;
   publish) exit "${STUB_PUBLISH_RC:-0}" ;;
+  stage)
+    [ "${STUB_STAGE_RC:-0}" -eq 0 ] && echo "+ @agglayer/sdk@1.0.0-beta.35 (staged)"
+    exit "${STUB_STAGE_RC:-0}"
+    ;;
+  pack)
+    : >agglayer-sdk-1.0.0-beta.35.tgz
+    exit "${STUB_PACK_RC:-0}"
+    ;;
+  audit) exit "${STUB_AUDIT_RC:-0}" ;;
 esac
 STUB
 cat >"$BIN/gh" <<'STUB'
@@ -274,40 +289,77 @@ publish() { # [VAR=value ...]: Sets OUT and RC; npmjs by default
 }
 publish
 expect "npmjs: exit 0" "$([ "$RC" -eq 0 ]; echo $?)"
-expect "npmjs: publishes the tarball with provenance under the dist-tag" "$(logged "npm publish $TMP/sdk.tgz --registry https://registry.npmjs.org --userconfig [^ ]+ --tag beta --access public --provenance"; echo $?)"
+expect "npmjs: stages the tarball with provenance under the dist-tag" "$(logged "npm stage publish $TMP/sdk.tgz --registry https://registry.npmjs.org --userconfig [^ ]+ --tag beta --access public --provenance"; echo $?)"
+expect "npmjs: never publishes directly" "$(! logged 'npm publish'; echo $?)"
+expect "npmjs: does not ask the registry, the version is not there until the approval" "$(! logged 'npm view'; echo $?)"
+expect "npmjs: says that the approval on npm is needed" "$(has 'not on the registry until a maintainer approves'; echo $?)"
+publish STAGE_LOG="$TMP/stage.log"
+expect "npmjs: the output of npm stage publish goes to STAGE_LOG" "$(grep -q 'staged' "$TMP/stage.log"; echo $?)"
 publish NODE_AUTH_TOKEN=secret-token
 expect "npmjs: a token in the environment is not used" "$(! grep -q 'secret-token' "$STUB_LOG"; echo $?)"
-publish STUB_NPM_VERSION=11.5.0
-expect "npmjs: npm older than 11.5.1: exit 1" "$([ "$RC" -eq 1 ] && ! logged 'npm publish'; echo $?)"
+publish STUB_NPM_VERSION=11.14.9
+expect "npmjs: npm older than 11.15.0: exit 1" "$([ "$RC" -eq 1 ] && ! logged 'npm stage'; echo $?)"
 publish STUB_NPM_VERSION=10.9.9
 expect "npmjs: npm 10: exit 1" "$([ "$RC" -eq 1 ]; echo $?)"
 publish STUB_NPM_VERSION=11.15.0
-expect "npmjs: npm 11.15: exit 0" "$([ "$RC" -eq 0 ]; echo $?)"
+expect "npmjs: npm 11.15.0: exit 0" "$([ "$RC" -eq 0 ]; echo $?)"
+publish STUB_STAGE_RC=1
+expect "npmjs: a failed stage fails" "$([ "$RC" -eq 1 ] && ! has 'staged ';  echo $?)"
 publish REGISTRY=https://npm.pkg.github.com
-expect "npmjs mode with another registry: exit 1" "$([ "$RC" -eq 1 ] && ! logged 'npm publish'; echo $?)"
+expect "npmjs mode with another registry: exit 1" "$([ "$RC" -eq 1 ] && ! logged 'npm stage'; echo $?)"
 publish MODE=github-packages REGISTRY=https://registry.npmjs.org NODE_AUTH_TOKEN=t
 expect "github packages mode with the public registry: exit 1" "$([ "$RC" -eq 1 ] && ! logged 'npm publish'; echo $?)"
 publish MODE=github-packages REGISTRY=https://npm.pkg.github.com
 expect "github packages without a token: exit 1" "$([ "$RC" -eq 1 ] && ! logged 'npm publish'; echo $?)"
 publish MODE=github-packages REGISTRY=https://npm.pkg.github.com NODE_AUTH_TOKEN=t
 expect "github packages: exit 0" "$([ "$RC" -eq 0 ]; echo $?)"
-expect "github packages: no provenance, no access flag, that registry" "$(logged "npm publish $TMP/sdk.tgz --registry https://npm.pkg.github.com --userconfig [^ ]+ --tag beta\$"; echo $?)"
-publish STUB_VIEW_OUT=sha512-other VERIFY_ATTEMPTS=2
-expect "another content in the registry: exit 1" "$([ "$RC" -eq 1 ] && has 'the tarball is'; echo $?)"
-publish STUB_VIEW_OUT= VERIFY_ATTEMPTS=2
-expect "nothing in the registry after the publish: exit 1" "$([ "$RC" -eq 1 ]; echo $?)"
-publish STUB_PUBLISH_RC=1
-expect "a failed publish fails" "$([ "$RC" -eq 1 ]; echo $?)"
+expect "github packages: plain publish, no provenance, no access flag, that registry" "$(logged "npm publish $TMP/sdk.tgz --registry https://npm.pkg.github.com --userconfig [^ ]+ --tag beta\$"; echo $?)"
+expect "github packages: no staging" "$(! logged 'npm stage'; echo $?)"
+publish MODE=github-packages REGISTRY=https://npm.pkg.github.com NODE_AUTH_TOKEN=t STUB_VIEW_OUT=sha512-other VERIFY_ATTEMPTS=2
+expect "github packages: another content in the registry: exit 1" "$([ "$RC" -eq 1 ] && has 'the tarball is'; echo $?)"
+publish MODE=github-packages REGISTRY=https://npm.pkg.github.com NODE_AUTH_TOKEN=t STUB_VIEW_OUT= VERIFY_ATTEMPTS=2
+expect "github packages: nothing in the registry after the publish: exit 1" "$([ "$RC" -eq 1 ]; echo $?)"
+publish MODE=github-packages REGISTRY=https://npm.pkg.github.com NODE_AUTH_TOKEN=t STUB_PUBLISH_RC=1
+expect "github packages: a failed publish fails" "$([ "$RC" -eq 1 ]; echo $?)"
 publish DIST_TAG=release-1.2
 expect "a release-X.Y dist-tag is accepted" "$([ "$RC" -eq 0 ] && logged ' --tag release-1\.2( |$)'; echo $?)"
 publish DIST_TAG=release-1.2-beta
 expect "a release-X.Y-beta dist-tag is accepted" "$([ "$RC" -eq 0 ]; echo $?)"
 publish DIST_TAG=release-x
-expect "a malformed release dist-tag: exit 1" "$([ "$RC" -eq 1 ] && ! logged 'npm publish'; echo $?)"
+expect "a malformed release dist-tag: exit 1" "$([ "$RC" -eq 1 ] && ! logged 'npm stage'; echo $?)"
 publish DIST_TAG=next
-expect "an unknown dist-tag: exit 1" "$([ "$RC" -eq 1 ] && ! logged 'npm publish'; echo $?)"
+expect "an unknown dist-tag: exit 1" "$([ "$RC" -eq 1 ] && ! logged 'npm stage'; echo $?)"
 publish MODE=other
 expect "an unknown mode: exit 1" "$([ "$RC" -eq 1 ]; echo $?)"
+
+# --- verify_npm_published.sh -------------------------------------------------------
+published() { # [VAR=value ...]: Sets OUT and RC; the registry has the version, the dist-tag and an attestation
+  : >"$STUB_LOG"
+  OUT="$(env -i PATH="$BIN:$PATH" STUB_LOG="$STUB_LOG" PACKAGE_NAME=@agglayer/sdk VERSION=1.0.0-beta.35 DIST_TAG=beta \
+    EXPECTED_INTEGRITY="$WANT" VERIFY_ATTEMPTS=1 VERIFY_SLEEP=0 STUB_INTEGRITY="$WANT" STUB_TAGGED=1.0.0-beta.35 \
+    STUB_ATT=https://registry.npmjs.org/-/npm/v1/attestations/@agglayer%2fsdk@1.0.0-beta.35 "$@" \
+    "$HERE/verify_npm_published.sh" 2>&1)"
+  RC=$?
+}
+published
+expect "published: exit 0" "$([ "$RC" -eq 0 ] && has 'all checks passed'; echo $?)"
+expect "published: asked for the integrity of that version" "$(logged 'npm view @agglayer/sdk@1.0.0-beta.35 dist.integrity'; echo $?)"
+expect "published: audits the signatures" "$(logged 'npm audit signatures'; echo $?)"
+expect "published: verifies the attestation of the packed tarball for the release tag" "$(logged 'gh attestation verify .*agglayer-sdk-1.0.0-beta.35.tgz --repo agglayer/aggkit --signer-workflow agglayer/aggkit/.github/workflows/release-component-npm.yml --source-ref refs/tags/sdk/v1.0.0-beta.35'; echo $?)"
+published STUB_INTEGRITY=
+expect "still staged (not on the registry): exit 1" "$([ "$RC" -eq 1 ] && has 'still staged'; echo $?)"
+published STUB_INTEGRITY=sha512-other
+expect "another integrity: exit 1" "$([ "$RC" -eq 1 ] && has 'the tarball that was built and attested'; echo $?)"
+published STUB_TAGGED=1.0.0-beta.34
+expect "the dist-tag points elsewhere: exit 1" "$([ "$RC" -eq 1 ] && has 'dist-tag beta points to'; echo $?)"
+published STUB_ATT=
+expect "no attestation on the registry: exit 1" "$([ "$RC" -eq 1 ] && has 'no attestation'; echo $?)"
+published STUB_AUDIT_RC=1
+expect "npm audit signatures fails: exit 1" "$([ "$RC" -eq 1 ]; echo $?)"
+published STUB_GH_RC=1
+expect "the GitHub attestation fails: exit 1" "$([ "$RC" -eq 1 ] && has 'gh attestation verify failed'; echo $?)"
+published STUB_PACK_RC=1
+expect "the tarball can not be downloaded: exit 1" "$([ "$RC" -eq 1 ]; echo $?)"
 
 # --- audit_npm_signatures.sh -------------------------------------------------------
 : >"$STUB_LOG"
