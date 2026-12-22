@@ -25,14 +25,9 @@ Pick the path that matches what you are building.
 | Who claims | Trails claims on the destination network, using claim inputs from the AggKit proxy | The caller claims, with the claim inputs from the proxy |
 | Start here | [Trails documentation](https://docs.trails.build/get-started) | [SDK](sdk/README.md) or [dev UI](dev_ui/README.md), both talking to the [bridge service](docs/bridge_service.md) behind the proxy |
 
-AggKit no longer claims bridges for you. A transfer that does not go through Trails stays unclaimed until the caller
-claims it.
+Check the [Trails documentation](https://docs.trails.build/get-started) for the networks it currently supports.
 
-**Availability.** The Trails integration is a pilot on the Bali networks, Agglayer network IDs 82 and 85, in both
-directions. It is not available on other networks or routes yet: check the Trails documentation for the networks it
-supports before you rely on it.
-
-Direct access is fully permissionless and works on any network behind an AggKit proxy:
+Direct access is fully permissionless and works through an AggKit proxy:
 
 - [`sdk/`](sdk/README.md) is the TypeScript SDK (`@agglayer/sdk`). It builds the bridge, claim and approval
   transactions, reads claim inputs and tracks bridge activity. For custom messaging it builds the bridge contract's
