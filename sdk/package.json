@@ -1,6 +1,6 @@
 {
   "name": "@agglayer/sdk",
-  "version": "1.0.0-beta.35",
+  "version": "1.0.0-beta.36",
   "description": "AggLayer SDK for ARC API and blockchain interactions",
   "publishConfig": {
     "access": "public"
