@@ -148,7 +148,7 @@ func invoke(ctx context.Context, conn *grpc.ClientConn, method string) error {
 func TestServer(t *testing.T) {
 	cfg := ServerConfig{
 		Host:             "127.0.0.1",
-		Port:             1111,
+		Port:             0, // any free port
 		EnableReflection: true,
 	}
 

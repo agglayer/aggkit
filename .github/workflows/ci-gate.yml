@@ -6,16 +6,18 @@ name: ci-gate
 # affected has no jobs to wait for, and a failed or cancelled job of an affected one fails the gate.
 #
 # Components and the workflows that belong to them:
-#   aggkit                go-lint, go-build, go-test-unit, go-mockery, govulncheck, aggkit-test-e2e,
-#                         aggkit-test-go-e2e, aggkit-test-e2e-exit-certificate, aggkit-build-image
-#   ger_validator_signer  go-lint, go-build, go-test-unit, go-mockery, govulncheck, ger_validator_signer-test
+#   aggkit                go-lint, go-build, go-test-unit, go-test-integration, go-mockery, govulncheck,
+#                         aggkit-test-e2e, aggkit-test-go-e2e, aggkit-test-e2e-exit-certificate, aggkit-build-image
+#   ger_validator_signer  go-lint, go-build, go-test-unit, go-test-integration, go-mockery, govulncheck,
+#                         ger_validator_signer-test
 #   sdk                   sdk-test
 #   dev_ui                dev_ui-ci, dev_ui-build-image, dev_ui-loadtest-image, dev_ui-e2e (it is built with the sdk of
 #                         this repository, so a change of the sdk runs them too)
 #   repository            lint-workflows (zizmor, and the tests of scripts/release), dependency-review
 #
 # A push to develop runs go-lint, go-build, go-test-unit, go-mockery and the image checks of both Go components, whatever
-# it changes: the caches it saves are the ones that the pull requests restore.
+# it changes: the caches it saves are the ones that the pull requests restore. It also runs go-test-integration, the full
+# suite of tests of both, which the pull requests don't run.
 #
 # The images of the Go components are checked on a pull request only when their Dockerfile, go.mod or go.sum change.
 # The e2e suites of aggkit build the images they use, so aggkit-build-image runs only when those suites don't.
@@ -54,6 +56,7 @@ jobs:
       ger_validator_signer_image: ${{ steps.components.outputs.ger_validator_signer_image }}
       workflows: ${{ steps.components.outputs.workflows }}
       go-components: ${{ steps.components.outputs.go-components }}
+      go_integration: ${{ steps.components.outputs.go_integration }}
       govulncheck-components: ${{ steps.components.outputs.govulncheck-components }}
     steps:
       - name: Checkout code
@@ -204,6 +207,7 @@ jobs:
             echo "ger_validator_signer_image=$ger_validator_signer_image"
             echo "workflows=$workflows"
             echo "go-components=$(json "${go[@]}")"
+            echo "go_integration=$all_go"
             echo "govulncheck-components=$(json "${vuln[@]}")"
           } | tee -a "$GITHUB_OUTPUT"
 
@@ -260,6 +264,21 @@ jobs:
     uses: ./.github/workflows/go-test-unit.yml
     with:
       components: ${{ needs.changes.outputs.go-components }}
+
+  # The full suite of both components. It runs after go-test-unit because both use the same cache, and the one that the
+  # pull requests need is the one of the unit tests
+  go-test-integration:
+    name: go-test-integration
+    needs:
+      - changes
+      - go-test-unit
+    if: needs.changes.outputs.go_integration == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/go-test-unit.yml
+    with:
+      components: ${{ needs.changes.outputs.go-components }}
+      suite: integration
 
   go-mockery:
     name: go-mockery
@@ -393,6 +412,7 @@ jobs:
       - go-lint
       - go-build
       - go-test-unit
+      - go-test-integration
       - go-mockery
       - govulncheck
       - aggkit-build-image
@@ -439,6 +459,7 @@ jobs:
               "go-lint": list("go-components"),
               "go-build": list("go-components"),
               "go-test-unit": list("go-components"),
+              "go-test-integration": flag("go_integration"),
               "go-mockery": list("go-components"),
               "govulncheck": list("govulncheck-components"),
               "aggkit-build-image": flag("aggkit_image"),

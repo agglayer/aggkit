@@ -1,7 +1,11 @@
 name: Go test unit
 
-# Runs the unit tests of the Go modules of the components.
-# Called by ci-gate for the components that changed; run it by hand to test any of them.
+# Runs the tests of the Go modules of the components. There are two suites:
+#   unit         make test-unit, for the components that changed
+#   integration  make test-integration: the unit tests and the ones with the integration build tag, with the race
+#                detector and the coverage, which is published as the artifact coverage-<component>
+# Called by ci-gate, which runs the integration suite on every push to develop and not on the pull requests; run it by
+# hand to test any component.
 
 on:
   workflow_call:
@@ -10,18 +14,29 @@ on:
         description: "JSON list of the components to test"
         type: string
         default: '["aggkit","ger_validator_signer"]'
+      suite:
+        description: "Tests to run: unit or integration"
+        type: string
+        default: unit
   workflow_dispatch:
     inputs:
       components:
         description: "JSON list of the components to test"
         type: string
         default: '["aggkit","ger_validator_signer"]'
+      suite:
+        description: "Tests to run"
+        type: choice
+        options:
+          - unit
+          - integration
+        default: unit
 
 permissions: {}
 
 jobs:
-  test-unit:
-    name: test-unit (${{ matrix.component }})
+  test:
+    name: test-${{ inputs.suite }} (${{ matrix.component }})
     permissions:
       contents: read
     runs-on: amd-runner-2204
@@ -31,6 +46,7 @@ jobs:
         component: ${{ fromJSON(inputs.components) }}
     env:
       COMPONENT: ${{ matrix.component }}
+      SUITE: ${{ inputs.suite }}
       GOARCH: amd64
     steps:
       - name: Checkout code
@@ -49,4 +65,12 @@ jobs:
             .github/workflows/go-test-unit.yml
 
       - name: Test
-        run: make -C "$COMPONENT" test-unit
+        run: make -C "$COMPONENT" "test-$SUITE"
+
+      - name: Upload the coverage
+        if: inputs.suite == 'integration'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: coverage-${{ matrix.component }}
+          path: ${{ matrix.component }}/coverage.out
+          if-no-files-found: error

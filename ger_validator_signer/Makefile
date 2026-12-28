@@ -78,9 +78,21 @@ build-docker-ci: check-docker ## Builds the docker image of ger_validator_signer
 build-docker-debug: check-docker ## Builds a debug image of ger_validator_signer (dlv headless on :40000, no optimizations)
 	docker build $(DOCKER_BUILD_ARGS) -t $(DEBUG_IMAGE) -f Dockerfile.debug .
 
+# What the test targets run. The CI overrides them to run some of the packages, or without -race or the coverage
+TEST_PACKAGES ?= ./...
+TEST_RACE_FLAGS ?= -race
+TEST_COVER_FLAGS ?= -covermode=atomic -coverprofile=coverage.out
+# An empty list fails: go test would run only the package of this folder
+GO_TEST = MallocNanoZone=0 go test -count=1 -short $(TEST_RACE_FLAGS) $(TEST_COVER_FLAGS) -timeout 15m
+GO_TEST_PACKAGES = $(or $(strip $(TEST_PACKAGES)),$(error TEST_PACKAGES is empty))
+
 .PHONY: test-unit
 test-unit: check-go ## Runs the unit tests
-	MallocNanoZone=0 go test -count=1 -short -race -p 1 -covermode=atomic -coverprofile=coverage.out -timeout 15m ./...
+	$(GO_TEST) $(GO_TEST_PACKAGES)
+
+.PHONY: test-integration
+test-integration: check-go ## Runs the unit tests and the ones with the integration build tag
+	$(GO_TEST) -tags integration $(GO_TEST_PACKAGES)
 
 .PHONY: lint
 lint: check-go check-golangci-lint check-mod ## Runs the linter
