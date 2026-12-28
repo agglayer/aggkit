@@ -1,26 +1,57 @@
 ---
-name: Feature request
-about: Suggest an idea for this project
-title: "[FEATURE] "
+name: Feature or task
+about: A new behaviour, a change or a piece of work that fits in one pull request
+title: ""
 labels: enhancement
-assignees: ''
-
+assignees: ""
 ---
 
-# Feature Request
+<!-- issue-format: v1 -->
+<!--
+Title: the outcome once this is closed, not the activity.
+Format and rules: https://github.com/agglayer/aggkit/blob/develop/.agents/issue-rubric.md
+Anything sensitive, or that you are unsure about, does not belong in a public issue. Remove secrets everywhere.
+-->
 
-## Is your feature request related to a problem? Please describe
+## Summary
 
-A clear and concise description of what the problem is. Ex. I'm always frustrated when [...]
+<!-- Two to four sentences that make sense on their own: what changes and why. -->
 
-## Describe the solution you'd like
+## Why
 
-A clear and concise description of what you want to happen.
+<!-- The problem, who it affects and the evidence: numbers, links, a way to see it. -->
 
-## Describe alternatives you've considered
+## Scope
 
-A clear and concise description of any alternative solutions or features you've considered.
+**In:**
 
-## Additional context
+**Out:**
 
-Add any other context or screenshots about the feature request here.
+## Acceptance criteria
+
+<!--
+Numbered AC1, AC2, ... with no gaps. Each one states one observation that holds or does not, and says how it is
+checked: [diff], [test], [command] or, as a last resort, [manual]. For example:
+1. AC1 [command]: The help of the command lists the new flag. Check: `aggkit run --help` prints `--example-flag`.
+If all of them hold, the issue is done. More than about seven calls for an epic.
+-->
+
+1. AC1 [test]:
+
+## Pointers for the implementer
+
+<!--
+Paths and names in the code, related issues and pull requests, constraints (compatibility, config, migrations,
+what must stay as it is) and, optionally, an approach. Mark as new what does not exist yet.
+-->
+
+Verified on YYYY-MM-DD at <commit>
+
+## Open questions
+
+<!-- What a person still has to decide, each with its options, or None. With open questions, add the `needs-decision` label if you can. -->
+
+## Dependencies
+
+Blocked by:
+Blocks:
