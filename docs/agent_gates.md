@@ -207,9 +207,7 @@ at round 1.
 
 ## Adding a gate
 
-A gate needs a prompt and an entry in the registry, and no change to the workflows or to the code of the scripts. Some
-tests in `RegistryTest` (`scripts/agent-gates/test_runner.py`) expect `example` to be the only gate, so update them in the
-same change.
+A gate needs a prompt and an entry in the registry, and no change to the workflows or to the code of the scripts.
 
 1. Write the prompt in `.github/agent-gates/prompts/<name>.md`. It says what the gate looks for. The policy and the
    verdict schema are added to it.

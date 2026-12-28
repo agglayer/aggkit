@@ -423,25 +423,32 @@ class ConfinementTest(RunnerTest):
 
 
 class RegistryTest(RunnerTest):
+    def example_entry(self):
+        data = json.loads((runner.CONFIG_DIRECTORY / "gates.yml").read_text())
+        return next(entry for entry in data["gates"] if entry["name"] == "example")
+
     def registry(self, *entries, **changes):
         directory = Path(tempfile.mkdtemp(dir=self.root))
-        example = json.loads((runner.CONFIG_DIRECTORY / "gates.yml").read_text())["gates"][0]
-        (directory / "gates.yml").write_text(json.dumps({"gates": [{**example, **changes}, *entries]}))
+        (directory / "gates.yml").write_text(json.dumps({"gates": [{**self.example_entry(), **changes}, *entries]}))
         return runner.load_gates(directory)
 
-    def test_only_the_example_is_registered(self):
-        self.assertEqual(
-            runner.matrix(runner.load_gates()),
-            [
-                {
-                    "gate": "example",
-                    "context": "gate/example",
-                    "prompt": "prompts/example.md",
-                    "modelVariable": "AGENT_GATE_MODEL_EXAMPLE",
-                    "slot": "example",
-                }
-            ],
+    def test_registry_is_valid_and_has_the_example(self):
+        jobs = runner.matrix(runner.load_gates())
+        self.assertIn(
+            {
+                "gate": "example",
+                "context": "gate/example",
+                "prompt": "prompts/example.md",
+                "modelVariable": "AGENT_GATE_MODEL_EXAMPLE",
+                "slot": "example",
+            },
+            jobs,
         )
+        for key in ("gate", "context", "slot"):
+            self.assertEqual(len({job[key] for job in jobs}), len(jobs), key)
+        for job in jobs:
+            self.assertIn(job["slot"], runner.SLOTS)
+            self.assertTrue((runner.CONFIG_DIRECTORY / job["prompt"]).is_file(), job["prompt"])
 
     def test_rule_of_a_gate(self):
         gate = self.registry(applies={"include": ["*.go", "docs/*"], "exclude": ["*_test.go"]})["example"]
@@ -451,7 +458,7 @@ class RegistryTest(RunnerTest):
         self.assertFalse(gate.applies([]))
 
     def test_invalid_entries_are_refused(self):
-        example = json.loads((runner.CONFIG_DIRECTORY / "gates.yml").read_text())["gates"][0]
+        example = self.example_entry()
         cases = [
             {"slot": "other"},
             {"slot": "code"},
@@ -476,18 +483,16 @@ class RegistryTest(RunnerTest):
             shutil.copytree(source, copy / name, ignore=shutil.ignore_patterns("__pycache__"))
         config = copy / ".github" / "agent-gates"
         (config / "prompts" / "second.md").write_text("# Second gate\n\nReview the Go code.\n")
-        data = json.loads((config / "gates.yml").read_text())
-        data["gates"].append(
-            {
-                "name": "second",
-                "context": "gate/second",
-                "prompt": "prompts/second.md",
-                "applies": {"include": ["*.go"], "exclude": []},
-                "modelVariable": "AGENT_GATE_MODEL_SECOND",
-                "slot": "spare_1",
-            }
-        )
-        (config / "gates.yml").write_text(json.dumps(data))
+        second = {
+            "name": "second",
+            "context": "gate/second",
+            "prompt": "prompts/second.md",
+            "applies": {"include": ["*.go"], "exclude": []},
+            "modelVariable": "AGENT_GATE_MODEL_SECOND",
+            "slot": "spare_1",
+        }
+        # Without the other registered gates, so that the name and the slot of the new one are free.
+        (config / "gates.yml").write_text(json.dumps({"gates": [self.example_entry(), second]}))
 
         gates = runner.load_gates(config)
         self.assertEqual(commands.parse_comment("/review", gates).gates, ("example", "second"))

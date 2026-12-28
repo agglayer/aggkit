@@ -470,7 +470,12 @@ class NewGateTest(Case):
         for gate in runner.load_gates().values():
             for value in (gate.context, gate.prompt, gate.model_variable):
                 self.assertNotIn(value, text)
-            self.assertIsNone(re.search(rf"\b{re.escape(gate.name)}\b", text))
+            # A name such as `code` is also a common word, so only what picks a gate counts.
+            name = re.escape(gate.name)
+            picks = rf"""(?:[=!]=\s*|\bgates\[)["']{name}["']|--gate[ =]["']?{name}(?![\w-])"""
+            self.assertIsNone(re.search(picks, text))
+        # The example has a name that nothing else needs.
+        self.assertIsNone(re.search(r"\bexample\b", text))
 
 
 class PrepareTest(Case):
