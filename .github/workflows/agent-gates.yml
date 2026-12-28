@@ -1,0 +1,105 @@
+name: Agent gates
+
+# Optional reviews of a pull request, asked for with a comment: /review, /override or /hotfix on its first line.
+#
+# GitHub starts this workflow for any comment. The first job, admit, asks GitHub for the permission of whoever wrote it,
+# and every other job needs its answer: for somebody who cannot write in the repository, or if the check fails, nothing
+# else runs. All the code is the one of the default branch. A pull request is only ever read as data.
+
+on:
+  issue_comment:  # zizmor: ignore[dangerous-triggers] only writers pass the admit job, and no pull request code runs
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Number of the pull request
+        required: true
+        type: string
+      gates:
+        description: Names of the gates, separated by spaces. All of them if it is empty
+        required: false
+        type: string
+      dry_run:
+        description: Review without publishing anything
+        required: false
+        type: boolean
+        default: true
+
+permissions: {}
+
+jobs:
+  admit:
+    name: admit
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.issue.pull_request && github.event.comment.user.type == 'User' &&
+      (startsWith(github.event.comment.body, '/review') || startsWith(github.event.comment.body, '/override') ||
+      startsWith(github.event.comment.body, '/hotfix')))
+    permissions:
+      contents: read
+      pull-requests: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      admitted: ${{ steps.admit.outputs.admitted }}
+      pr: ${{ steps.admit.outputs.pr }}
+      sha: ${{ steps.admit.outputs.sha }}
+      review: ${{ steps.admit.outputs.review }}
+    steps:
+      - name: Checkout the default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Check who gives the command
+        id: admit
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/agent-gates/dispatch.py admit
+
+  # Its name shows which review the run was admitted for, and dispatch.py looks for it in the other runs.
+  supersede:
+    name: ${{ needs.admit.outputs.review }}
+    needs: admit
+    if: needs.admit.outputs.admitted == 'true' && needs.admit.outputs.review != ''
+    permissions:
+      contents: read
+      actions: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout the default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Cancel older runs of the same review
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/agent-gates/dispatch.py supersede
+
+  run:
+    name: run
+    needs: [admit, supersede]
+    # A bypass and a dry run have nothing to supersede
+    if: >-
+      !cancelled() && needs.admit.result == 'success' && needs.admit.outputs.admitted == 'true' &&
+      (needs.supersede.result == 'success' || needs.supersede.result == 'skipped')
+    # The commands for a pull request run one after another, from the first status to the last one
+    concurrency:
+      group: agent-gates-${{ needs.admit.outputs.pr }}
+      queue: max
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+      pull-requests: write
+      statuses: write
+    uses: ./.github/workflows/agent-gates-run.yml
+    with:
+      sha: ${{ needs.admit.outputs.sha }}
+    secrets:
+      AGENT_GATES_APP_PRIVATE_KEY: ${{ secrets.AGENT_GATES_APP_PRIVATE_KEY }}

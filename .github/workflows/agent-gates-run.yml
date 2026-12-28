@@ -1,0 +1,175 @@
+name: Agent gates run
+
+# One admitted command of agent-gates.yml, which holds the lock of the pull request while this runs.
+#
+# The jobs that write to GitHub never see the model, and the job of the model can only read. Between them there are only
+# job outputs, which are checked again before anything is published.
+
+on:
+  workflow_call:
+    inputs:
+      sha:
+        description: Head of the pull request when the command was admitted
+        required: true
+        type: string
+    secrets:
+      AGENT_GATES_APP_PRIVATE_KEY:
+        description: Key of the App that publishes. Without the App, the token of the workflow does
+        required: false
+
+permissions: {}
+
+jobs:
+  begin:
+    name: begin
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+      pull-requests: write
+      statuses: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.begin.outputs.matrix }}
+      reviews: ${{ steps.begin.outputs.reviews }}
+    steps:
+      - name: Checkout the default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Check the configuration of the App
+        id: credentials
+        env:
+          APP_ID: ${{ vars.AGENT_GATES_APP_ID }}
+          HAS_APP_PRIVATE_KEY: ${{ secrets.AGENT_GATES_APP_PRIVATE_KEY != '' }}
+        run: python3 scripts/agent-gates/dispatch.py credentials
+
+      - name: Get the token of the App
+        id: app
+        if: steps.credentials.outputs.app == 'true'
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e  # v3.5.0
+        with:
+          client-id: ${{ vars.AGENT_GATES_APP_ID }}
+          private-key: ${{ secrets.AGENT_GATES_APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-issues: write
+          permission-pull-requests: write
+          permission-statuses: write
+
+      - name: Publish the bypass or start the reviews
+        id: begin
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          POST_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          BOT: ${{ steps.app.outputs.app-slug || 'github-actions' }}
+          HEAD_SHA: ${{ inputs.sha }}
+        run: python3 scripts/agent-gates/dispatch.py begin
+
+  review:
+    name: review (${{ matrix.gate }})
+    needs: begin
+    # A gate that could not start does not stop the others
+    if: ${{ !cancelled() && needs.begin.outputs.matrix != '' && needs.begin.outputs.matrix != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.begin.outputs.matrix) }}
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    # The jobs of a matrix share their outputs, so each gate has a slot of its own. These are the SLOTS of runner.py
+    outputs:
+      example: ${{ matrix.slot == 'example' && steps.gate.outputs.result || '' }}
+      code: ${{ matrix.slot == 'code' && steps.gate.outputs.result || '' }}
+      description: ${{ matrix.slot == 'description' && steps.gate.outputs.result || '' }}
+      docs: ${{ matrix.slot == 'docs' && steps.gate.outputs.result || '' }}
+      tests: ${{ matrix.slot == 'tests' && steps.gate.outputs.result || '' }}
+      spare_1: ${{ matrix.slot == 'spare_1' && steps.gate.outputs.result || '' }}
+      spare_2: ${{ matrix.slot == 'spare_2' && steps.gate.outputs.result || '' }}
+      spare_3: ${{ matrix.slot == 'spare_3' && steps.gate.outputs.result || '' }}
+      spare_4: ${{ matrix.slot == 'spare_4' && steps.gate.outputs.result || '' }}
+    steps:
+      - name: Checkout the default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Get the pull request as data
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GATE: ${{ matrix.gate }}
+          HEAD_SHA: ${{ inputs.sha }}
+          REVIEW: ${{ toJSON(fromJSON(needs.begin.outputs.reviews)[matrix.gate]) }}
+          INPUT_DIRECTORY: ${{ runner.temp }}/agent-gate-input
+        run: python3 scripts/agent-gates/dispatch.py prepare
+
+      # Without the key of a model, the review ends in an agent error
+      - name: Review
+        id: gate
+        uses: ./.github/actions/agent-gate
+        with:
+          gate: ${{ matrix.gate }}
+          prompt-file: ${{ matrix.prompt }}
+          model: ${{ vars[matrix.modelVariable] || vars.AGENT_GATE_MODEL }}
+          input-directory: ${{ runner.temp }}/agent-gate-input
+          api-key: ""
+
+  finish:
+    name: finish (${{ matrix.gate }})
+    needs: [begin, review]
+    # Also after a failure or a cancellation, so that no status stays pending
+    if: ${{ always() && needs.begin.outputs.matrix != '' && needs.begin.outputs.matrix != '[]' }}
+    strategy:
+      fail-fast: false
+      # publish.py does not allow two calls at once for a pull request
+      max-parallel: 1
+      matrix:
+        include: ${{ fromJSON(needs.begin.outputs.matrix) }}
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+      statuses: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout the default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Check the configuration of the App
+        id: credentials
+        env:
+          APP_ID: ${{ vars.AGENT_GATES_APP_ID }}
+          HAS_APP_PRIVATE_KEY: ${{ secrets.AGENT_GATES_APP_PRIVATE_KEY != '' }}
+        run: python3 scripts/agent-gates/dispatch.py credentials
+
+      - name: Get the token of the App
+        id: app
+        if: steps.credentials.outputs.app == 'true'
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e  # v3.5.0
+        with:
+          client-id: ${{ vars.AGENT_GATES_APP_ID }}
+          private-key: ${{ secrets.AGENT_GATES_APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-issues: write
+          permission-pull-requests: write
+          permission-statuses: write
+
+      - name: Publish the result
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          POST_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          BOT: ${{ steps.app.outputs.app-slug || 'github-actions' }}
+          GATE: ${{ matrix.gate }}
+          HEAD_SHA: ${{ inputs.sha }}
+          HISTORY: ${{ fromJSON(needs.begin.outputs.reviews)[matrix.gate].ticket.history }}
+          RESULT: ${{ needs.review.outputs[matrix.slot] }}
+        run: python3 scripts/agent-gates/dispatch.py finish

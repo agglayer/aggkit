@@ -122,6 +122,7 @@ jobs:
             workflows:
               - '.github/**'
               - 'scripts/release/**'
+              - 'scripts/agent-gates/**'
 
       - name: List the components to test
         id: components
