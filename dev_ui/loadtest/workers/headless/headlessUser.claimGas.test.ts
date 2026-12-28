@@ -112,8 +112,7 @@ const build = async (opts: { claimGasOffset?: number; sdkGas?: bigint; estimate?
   return { user, sendTransaction, estimateGas };
 };
 
-const sentGas = (h: Awaited<ReturnType<typeof build>>) =>
-  h.sendTransaction.mock.calls[0]?.[0]?.gas;
+const sentGas = (h: Awaited<ReturnType<typeof build>>) => h.sendTransaction.mock.calls[0]?.[0]?.gas;
 
 describe('HeadlessUser.claim — claimGasOffset', () => {
   it('adds the margin to the SDK claim gas', async () => {
@@ -139,7 +138,10 @@ describe('HeadlessUser.claim — claimGasOffset', () => {
 
   it('applies no margin when the offset is 0 or unset', async () => {
     for (const claimGasOffset of [0, undefined]) {
-      const h = await build({ sdkGas: BigInt(202_542), ...(claimGasOffset !== undefined ? { claimGasOffset } : {}) });
+      const h = await build({
+        sdkGas: BigInt(202_542),
+        ...(claimGasOffset !== undefined ? { claimGasOffset } : {})
+      });
       await h.user.claim(ETH_HOP, row);
       expect('gas' in (h.sendTransaction.mock.calls[0]?.[0] ?? {})).toBe(false);
     }

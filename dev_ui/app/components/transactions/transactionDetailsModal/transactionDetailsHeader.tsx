@@ -14,7 +14,7 @@ export const TransactionDetailsHeader = ({
   destChain,
   tokenLogo,
   tokenSymbol,
-  formattedAmount,
+  formattedAmount
 }: TransactionDetailsHeaderProps) => {
   return (
     <div className="w-full rounded-xl border border-border bg-surface-muted p-5 flex flex-col items-center text-center">

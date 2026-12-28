@@ -8,7 +8,7 @@ const SIZE_CLASSES: Record<SpinnerSize, string> = {
   sm: 'size-3 border-2',
   md: 'size-4 border-2',
   lg: 'size-6 border-[3px]',
-  xl: 'size-12 border-4',
+  xl: 'size-12 border-4'
 };
 
 interface SpinnerProps {
@@ -22,7 +22,7 @@ export const Spinner: React.FC<SpinnerProps> = ({ size = 'lg', className }) => {
       className={cn(
         'inline-block animate-spin rounded-full border-border border-t-blue',
         SIZE_CLASSES[size],
-        className,
+        className
       )}
     />
   );

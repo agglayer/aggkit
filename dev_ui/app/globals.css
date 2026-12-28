@@ -2,13 +2,13 @@
 
 :root {
   --blue: #0071f7;
-  --blue-light: #B2D4FD;
-  --blue-subtle: #F5F9FE;
+  --blue-light: #b2d4fd;
+  --blue-subtle: #f5f9fe;
   --orange: #ff8e08;
-  --orange-light: #FFF3E6;
-  --green-dark: #00542C;
-  --green: #5FAF84;
-  --green-light: #EAFFF5;
+  --orange-light: #fff3e6;
+  --green-dark: #00542c;
+  --green: #5faf84;
+  --green-light: #eafff5;
   --red: #ff3b32;
   --red-light: #dc362e29;
   --grey-light: #f1f3f7;

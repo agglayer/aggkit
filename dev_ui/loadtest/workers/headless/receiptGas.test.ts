@@ -5,11 +5,7 @@ import type { Address, Hex } from 'viem';
 import { encodeAbiParameters, encodeEventTopics, parseAbiItem, toEventSelector } from 'viem';
 import { describe, expect, it } from 'vitest';
 
-import {
-  detectWrapperDeployed,
-  extractReceiptGas,
-  NEW_WRAPPED_TOKEN_ABI
-} from './receiptGas';
+import { detectWrapperDeployed, extractReceiptGas, NEW_WRAPPED_TOKEN_ABI } from './receiptGas';
 
 const BRIDGE: Address = '0x1348947e282138d8f377b467F7D9c2EB0F335d1f';
 const OTHER: Address = '0x00000000000000000000000000000000000000aa';
@@ -72,7 +68,11 @@ describe('extractReceiptGas', () => {
   });
 
   it('omits OP fields a non-OP receipt does not carry, and returns undefined without gasUsed', () => {
-    const gas = extractReceiptGas({ blockNumber: BigInt(1), gasUsed: BigInt(5), effectiveGasPrice: BigInt(1) });
+    const gas = extractReceiptGas({
+      blockNumber: BigInt(1),
+      gasUsed: BigInt(5),
+      effectiveGasPrice: BigInt(1)
+    });
     expect(gas).not.toHaveProperty('l1Fee');
     expect(extractReceiptGas({ blockNumber: BigInt(1) })).toBeUndefined();
   });
@@ -91,7 +91,13 @@ describe('detectWrapperDeployed', () => {
       address: BRIDGE,
       topics: encodeEventTopics({ abi: [bridgeEvent], eventName: 'ClaimEvent' }) as Hex[],
       data: encodeAbiParameters(
-        [{ type: 'uint256' }, { type: 'uint32' }, { type: 'address' }, { type: 'address' }, { type: 'uint256' }],
+        [
+          { type: 'uint256' },
+          { type: 'uint32' },
+          { type: 'address' },
+          { type: 'address' },
+          { type: 'uint256' }
+        ],
         [BigInt(1), 82, TOKEN, OTHER, BigInt(5)]
       )
     };

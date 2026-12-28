@@ -3,7 +3,7 @@ export const formatDate = (timestampSeconds: number): string => {
   return date.toLocaleDateString('en-US', {
     month: 'long',
     day: 'numeric',
-    year: 'numeric',
+    year: 'numeric'
   });
 };
 
@@ -14,7 +14,7 @@ export const formatDateTime = (timestampSeconds: number): string => {
     day: 'numeric',
     year: 'numeric',
     hour: '2-digit',
-    minute: '2-digit',
+    minute: '2-digit'
   });
 };
 
@@ -23,7 +23,9 @@ export const getTimestampForDaysAgo = (days: number): number => {
   return now - days * 24 * 60 * 60 * 1000;
 };
 
-export const groupTransactionsByDate = <T extends { timestamp: number }>(transactions: T[]): Record<string, T[]> => {
+export const groupTransactionsByDate = <T extends { timestamp: number }>(
+  transactions: T[]
+): Record<string, T[]> => {
   return transactions.reduce(
     (groups, tx) => {
       const date = formatDate(tx.timestamp);
@@ -33,7 +35,7 @@ export const groupTransactionsByDate = <T extends { timestamp: number }>(transac
       groups[date].push(tx);
       return groups;
     },
-    {} as Record<string, T[]>,
+    {} as Record<string, T[]>
   );
 };
 
@@ -54,7 +56,10 @@ export const formatDuration = (minutes: number): string => {
 
 export type ETAStatus = 'pending' | 'grace' | 'delayed';
 
-export const getETAStatus = (timestampSeconds: number, etaMinutes: number): { status: ETAStatus; message: string } => {
+export const getETAStatus = (
+  timestampSeconds: number,
+  etaMinutes: number
+): { status: ETAStatus; message: string } => {
   const now = Date.now();
   const transactionTime = timestampSeconds * 1000;
   const expectedArrival = transactionTime + etaMinutes * 60 * 1000;
@@ -66,19 +71,19 @@ export const getETAStatus = (timestampSeconds: number, etaMinutes: number): { st
   if (remainingMs > 0) {
     return {
       status: 'pending',
-      message: `Your funds will arrive in ${formatDuration(remainingMinutes).replace('~', '')}`,
+      message: `Your funds will arrive in ${formatDuration(remainingMinutes).replace('~', '')}`
     };
   }
 
   if (now < gracePeriodEnd) {
     return {
       status: 'grace',
-      message: 'Your funds will arrive soon',
+      message: 'Your funds will arrive soon'
     };
   }
 
   return {
     status: 'delayed',
-    message: "Taking longer than expected, don't worry your funds are safe",
+    message: "Taking longer than expected, don't worry your funds are safe"
   };
 };

@@ -123,7 +123,10 @@ const runForgeCreate = (workDir: string, rpcUrl: string, privateKey: string): st
 const deployE2EErc20 = (rpcUrl: string, privateKey: string): Address => {
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-erc20-'));
   try {
-    fs.writeFileSync(path.join(workDir, 'foundry.toml'), '[profile.default]\nsrc = "src"\nout = "out"\n');
+    fs.writeFileSync(
+      path.join(workDir, 'foundry.toml'),
+      '[profile.default]\nsrc = "src"\nout = "out"\n'
+    );
     fs.mkdirSync(path.join(workDir, 'src'));
     fs.writeFileSync(path.join(workDir, 'src', 'E2EToken.sol'), E2E_TOKEN_SOURCE);
 
@@ -179,7 +182,9 @@ const globalSetup = async (_config: FullConfig): Promise<void> => {
   const explicitOverride = normalizeEnvValue(process.env.E2E_ERC20_ADDRESS);
   if (explicitOverride) {
     if (!isAddress(explicitOverride)) {
-      throw new Error(`E2E global setup: E2E_ERC20_ADDRESS "${explicitOverride}" is not a valid address.`);
+      throw new Error(
+        `E2E global setup: E2E_ERC20_ADDRESS "${explicitOverride}" is not a valid address.`
+      );
     }
     if (!(await isUsable(explicitOverride))) {
       throw new Error(
@@ -187,7 +192,9 @@ const globalSetup = async (_config: FullConfig): Promise<void> => {
           `zero balance for the funded E2E wallet, on chain ${chain.id} (${rpcUrl}).`
       );
     }
-    process.stdout.write(`[e2e globalSetup] Using explicit E2E_ERC20_ADDRESS override: ${explicitOverride}\n`);
+    process.stdout.write(
+      `[e2e globalSetup] Using explicit E2E_ERC20_ADDRESS override: ${explicitOverride}\n`
+    );
     return;
   }
 
@@ -204,7 +211,9 @@ const globalSetup = async (_config: FullConfig): Promise<void> => {
   );
   const deployed = deployE2EErc20(rpcUrl, privateKey);
   if (!(await isUsable(deployed))) {
-    throw new Error(`E2E global setup: freshly deployed ERC20 ${deployed} is not usable after deployment.`);
+    throw new Error(
+      `E2E global setup: freshly deployed ERC20 ${deployed} is not usable after deployment.`
+    );
   }
   process.env.E2E_ERC20_ADDRESS = deployed;
   process.stdout.write(`[e2e globalSetup] Deployed fresh devnet ERC20 at ${deployed}\n`);

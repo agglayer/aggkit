@@ -69,10 +69,7 @@ const row = {
   globalIndex: '5'
 } as unknown as ObservedRow;
 
-const wireClaim = (
-  h: Awaited<ReturnType<typeof build>>,
-  receipt: Record<string, unknown>
-) => {
+const wireClaim = (h: Awaited<ReturnType<typeof build>>, receipt: Record<string, unknown>) => {
   const fake = h.user as unknown as Record<string, unknown>;
   fake.native = {
     bridge: () => ({
@@ -195,7 +192,11 @@ describe('HeadlessUser.probeClaimStages', () => {
         notReady,
         {
           ready: true,
-          value: { l1_info_tree_index: 44, injected_l2_block_num: 900, injected_l2_block_timestamp: 1234 }
+          value: {
+            l1_info_tree_index: 44,
+            injected_l2_block_num: 900,
+            injected_l2_block_timestamp: 1234
+          }
         }
       ],
       proof: [notReady, { ready: true, value: {} }]
@@ -231,7 +232,11 @@ describe('HeadlessUser.probeClaimStages', () => {
     expect(calls.getInjectedL1InfoLeaf).toHaveBeenCalledTimes(2);
     expect(calls.getClaimProof).toHaveBeenCalledTimes(2);
     // proof was requested against the INJECTED leaf index (SDK order)
-    expect(calls.getClaimProof).toHaveBeenLastCalledWith({ networkId: 1, leafIndex: 44, depositCount: 3 });
+    expect(calls.getClaimProof).toHaveBeenLastCalledWith({
+      networkId: 1,
+      leafIndex: 44,
+      depositCount: 3
+    });
     // stopped: nothing more is polled
     await vi.advanceTimersByTimeAsync(60_000);
     expect(calls.getL1InfoTreeIndex).toHaveBeenCalledTimes(2);

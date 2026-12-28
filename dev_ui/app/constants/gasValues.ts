@@ -5,5 +5,5 @@ export const GAS_VALUES = {
   deposit_with_refuel: 190000,
   claim: 180000,
   withdraw: 200000,
-  withdraw_with_refuel: 220000,
+  withdraw_with_refuel: 220000
 };

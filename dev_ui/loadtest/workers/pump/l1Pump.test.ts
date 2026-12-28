@@ -538,7 +538,7 @@ describe('l1Pump: spend cap', () => {
     // Keep failing the same way for 10 hours of ticks: 0.07 ETH cap / 0.00264 worst case = 26 txs at most.
     for (let i = 0; i < 60; i += 1) await vi.advanceTimersByTimeAsync(600_000);
     expect(h.world.sends.length).toBeLessThanOrEqual(26);
-    expect(h.pump.progress().committedWei).toBeLessThanOrEqual(BigInt(7) * ETH / BigInt(100));
+    expect(h.pump.progress().committedWei).toBeLessThanOrEqual((BigInt(7) * ETH) / BigInt(100));
     expect(h.records('pump_skipped').map((r) => r.reason)).toContain('cap_reached');
     await h.pump.stop({ waitForReceipt: false });
   });

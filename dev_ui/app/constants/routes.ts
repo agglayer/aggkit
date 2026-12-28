@@ -1,4 +1,4 @@
 export const ROUTES = Object.freeze({
   ROOT: '/',
-  TRANSACTIONS: '/transactions',
+  TRANSACTIONS: '/transactions'
 } as const);
