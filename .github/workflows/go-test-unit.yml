@@ -37,12 +37,16 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0  # Shallow clones should be disabled for a better relevancy of analysis
 
       - name: Install Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version: 1.27.5
+          # The second file gives the job a cache key of its own: the first job that saves a key keeps it, and another
+          # job would leave out what this one compiles
+          cache-dependency-path: |
+            ${{ matrix.component }}/go.sum
+            .github/workflows/go-test-unit.yml
 
       - name: Test
         run: make -C "$COMPONENT" test-unit

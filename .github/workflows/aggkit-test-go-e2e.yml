@@ -169,6 +169,11 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version: 1.27.5
+          # The second file gives the job a cache key of its own: the first job that saves a key keeps it, and another
+          # job would leave out what this one compiles
+          cache-dependency-path: |
+            aggkit/go.sum
+            .github/workflows/aggkit-test-go-e2e.yml
 
       - name: Install Docker Compose
         run: |
@@ -241,6 +246,11 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version: 1.27.5
+          # The second file gives the job a cache key of its own: the first job that saves a key keeps it, and another
+          # job would leave out what this one compiles
+          cache-dependency-path: |
+            aggkit/go.sum
+            .github/workflows/aggkit-test-go-e2e.yml
 
       - name: Install Docker Compose
         run: |
