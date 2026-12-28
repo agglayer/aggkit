@@ -20,6 +20,7 @@ on:
 permissions: {}
 
 env:
+  GO_VERSION: 1.27.5
   VEKTRA_MOCKERY_VERSION: v2.53.8
 
 jobs:
@@ -44,10 +45,32 @@ jobs:
       - name: Install Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
-          go-version: 1.27.5
+          go-version: ${{ env.GO_VERSION }}
+          # The second file gives the job a cache key of its own: the first job that saves a key keeps it, and another
+          # job would leave out what this one compiles
+          cache-dependency-path: |
+            ${{ matrix.component }}/go.sum
+            .github/workflows/go-mockery.yml
+
+      - name: Cache mockery
+        id: mockery-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/mockery/bin
+          key: mockery-${{ runner.os }}-${{ runner.arch }}-go${{ env.GO_VERSION }}-${{ env.VEKTRA_MOCKERY_VERSION }}
 
       - name: Install mockery
-        run: go install "github.com/vektra/mockery/v2@${VEKTRA_MOCKERY_VERSION}"
+        if: steps.mockery-cache.outputs.cache-hit != 'true'
+        run: GOBIN="${RUNNER_TEMP}/mockery/bin" go install "github.com/vektra/mockery/v2@${VEKTRA_MOCKERY_VERSION}"
+
+      - name: Check the version of mockery
+        run: |
+          version=$("${RUNNER_TEMP}/mockery/bin/mockery" --version 2>/dev/null | tail -n 1)
+          if [ "$version" != "$VEKTRA_MOCKERY_VERSION" ]; then
+            echo "::error::mockery is '$version', expected $VEKTRA_MOCKERY_VERSION"
+            exit 1
+          fi
+          echo "${RUNNER_TEMP}/mockery/bin" >> "$GITHUB_PATH"
 
       - name: Generate the mocks
         run: make -C "$COMPONENT" generate-mocks

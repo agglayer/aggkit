@@ -10,13 +10,17 @@ nor the other way round. The shared rules of the repository are in [`../AGENTS.m
 Run them in this folder, or from the root with `make -C ger_validator_signer <target>`.
 
 - `make build` - Build the binary into `target/`
+- `make check-mod` - Verify the dependencies and that `go.mod` and `go.sum` are tidy
 - `make build-docker` - Build the docker image `ger_validator_signer:local` (no shell)
 - `make lint` - Run golangci-lint with the configuration at the root of the repository (`../.golangci.yml`)
-- `make test-unit` - Run the unit tests
+- `make test-unit` - Run the unit tests with the race detector and coverage
+- `make test-integration` - The unit tests plus the ones with the `integration` build tag
 - `make generate-mocks` - Generate the mocks with mockery (`.mockery.yaml`)
 - `make generate-swagger-docs` - Generate the swagger docs of the API
 - `make vulncheck` - Run govulncheck
 - `go test -v -run TestName ./path/to/package` - Run a single test
+
+`TEST_PACKAGES`, `TEST_RACE_FLAGS`, `TEST_COVER_FLAGS` and what CI runs are described in [`../AGENTS.md`](../AGENTS.md).
 
 ## Code Style
 

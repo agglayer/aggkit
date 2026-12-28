@@ -8,11 +8,16 @@ This file covers the aggkit component. The rules that the components of the repo
 Run them in this folder (`aggkit/`), or from the root of the repository with `make -C aggkit <target>`.
 
 - `make build` - Build all binaries
+- `make check-mod` - Verify the dependencies and that `go.mod` and `go.sum` are tidy
 - `make lint` - Run golangci-lint (timeout set to 5m via command-line argument in the Makefile)
-- `make test-unit` - Run all unit tests with coverage
+- `make test-unit` - Run all unit tests with the race detector and coverage, several packages at a time
+- `make test-integration` - The unit tests plus the ones with the `integration` build tag
 - `go test -v -run TestName ./path/to/package` - Run a single test
 - `go test -v -run TestName ./...` - Run single test across all packages
 - `make generate-mocks` - Generate all mocks
+
+Tests of different packages run at the same time: use free ports (`:0`), `t.TempDir()` and clean up what they start.
+`TEST_PACKAGES`, `TEST_RACE_FLAGS`, `TEST_COVER_FLAGS` and what CI runs are described in [`../AGENTS.md`](../AGENTS.md).
 
 ## Code Style
 

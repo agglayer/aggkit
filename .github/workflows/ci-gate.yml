@@ -6,13 +6,22 @@ name: ci-gate
 # affected has no jobs to wait for, and a failed or cancelled job of an affected one fails the gate.
 #
 # Components and the workflows that belong to them:
-#   aggkit                go-lint, go-test-unit, go-mockery, govulncheck, aggkit-test-e2e, aggkit-test-go-e2e,
-#                         aggkit-test-e2e-exit-certificate
-#   ger_validator_signer  go-lint, go-test-unit, go-mockery, govulncheck, ger_validator_signer-test
+#   aggkit                go-lint, go-build, go-test-unit, go-test-integration, go-mockery, govulncheck,
+#                         aggkit-test-e2e, aggkit-test-go-e2e, aggkit-test-e2e-exit-certificate, aggkit-build-image
+#   ger_validator_signer  go-lint, go-build, go-test-unit, go-test-integration, go-mockery, govulncheck,
+#                         ger_validator_signer-test
 #   sdk                   sdk-test
 #   dev_ui                dev_ui-ci, dev_ui-build-image, dev_ui-loadtest-image, dev_ui-e2e (it is built with the sdk of
 #                         this repository, so a change of the sdk runs them too)
-#   repository            lint-workflows (zizmor, and the tests of scripts/release), dependency-review
+#   repository            lint-workflows (zizmor, and the tests of scripts/release), dependency-review, ci-scripts-test (the
+#                         tests of scripts/ci)
+#
+# A push to develop runs go-lint, go-build, go-test-unit, go-mockery and the image checks of both Go components, whatever
+# it changes: the caches it saves are the ones that the pull requests restore. It also runs go-test-integration, the full
+# suite of tests of both, which the pull requests don't run.
+#
+# The images of the Go components are checked on a pull request only when their Dockerfile, go.mod or go.sum change.
+# The e2e suites of aggkit build the images they use, so aggkit-build-image runs only when those suites don't.
 #
 # Run it by hand (workflow_dispatch) to run the jobs of every component.
 
@@ -41,12 +50,15 @@ jobs:
     timeout-minutes: 10
     outputs:
       aggkit: ${{ steps.components.outputs.aggkit }}
-      ger_validator_signer: ${{ steps.components.outputs.ger_validator_signer }}
       sdk: ${{ steps.components.outputs.sdk }}
       dev_ui: ${{ steps.components.outputs.dev_ui }}
       exit_certificate: ${{ steps.components.outputs.exit_certificate }}
+      aggkit_image: ${{ steps.components.outputs.aggkit_image }}
+      ger_validator_signer_image: ${{ steps.components.outputs.ger_validator_signer_image }}
       workflows: ${{ steps.components.outputs.workflows }}
       go-components: ${{ steps.components.outputs.go-components }}
+      go_integration: ${{ steps.components.outputs.go_integration }}
+      ci_scripts: ${{ steps.components.outputs.ci_scripts }}
       govulncheck-components: ${{ steps.components.outputs.govulncheck-components }}
     steps:
       - name: Checkout code
@@ -71,6 +83,7 @@ jobs:
               - 'docs/bridgetracker/**'
               # configuration and arguments of its jobs
               - '.golangci.yml'
+              - 'scripts/ci/**'
               - '.github/test_e2e_*.json'
               - '.github/workflows/aggkit-*.yml'
               - '.github/workflows/go-*.yml'
@@ -79,6 +92,7 @@ jobs:
             ger_validator_signer:
               - 'ger_validator_signer/**'
               - '.golangci.yml'
+              - 'scripts/ci/**'
               - '.github/workflows/ger_validator_signer-*.yml'
               - '.github/workflows/go-*.yml'
               - '.github/workflows/govulncheck.yml'
@@ -111,6 +125,14 @@ jobs:
               - 'aggkit/test/e2e-exit_certificate/**'
               - 'aggkit/Dockerfile'
               - '.github/workflows/aggkit-test-e2e-exit-certificate.yml'
+            aggkit_image:
+              - 'aggkit/Dockerfile'
+              - 'aggkit/go.mod'
+              - 'aggkit/go.sum'
+            ger_validator_signer_image:
+              - 'ger_validator_signer/Dockerfile'
+              - 'ger_validator_signer/go.mod'
+              - 'ger_validator_signer/go.sum'
             govulncheck_aggkit:
               - 'aggkit/go.mod'
               - 'aggkit/go.sum'
@@ -119,6 +141,9 @@ jobs:
               - 'ger_validator_signer/go.mod'
               - 'ger_validator_signer/go.sum'
               - '.github/workflows/govulncheck.yml'
+            ci_scripts:
+              - 'scripts/ci/**'
+              - '.github/workflows/ci-gate.yml'
             workflows:
               - '.github/**'
               - 'scripts/release/**'
@@ -127,18 +152,24 @@ jobs:
         id: components
         env:
           EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
           AGGKIT: ${{ steps.filter.outputs.aggkit }}
           GER_VALIDATOR_SIGNER: ${{ steps.filter.outputs.ger_validator_signer }}
           SDK: ${{ steps.filter.outputs.sdk }}
           DEV_UI: ${{ steps.filter.outputs.dev_ui }}
           EXIT_CERTIFICATE: ${{ steps.filter.outputs.exit_certificate }}
+          AGGKIT_IMAGE: ${{ steps.filter.outputs.aggkit_image }}
+          GER_VALIDATOR_SIGNER_IMAGE: ${{ steps.filter.outputs.ger_validator_signer_image }}
           GOVULNCHECK_AGGKIT: ${{ steps.filter.outputs.govulncheck_aggkit }}
           GOVULNCHECK_GER_VALIDATOR_SIGNER: ${{ steps.filter.outputs.govulncheck_ger_validator_signer }}
+          CI_SCRIPTS: ${{ steps.filter.outputs.ci_scripts }}
           WORKFLOWS: ${{ steps.filter.outputs.workflows }}
         run: |
           set -euo pipefail
           all=false
           [ "$EVENT" = workflow_dispatch ] && all=true
+          all_go=$all
+          [ "$EVENT" = push ] && [ "$REF" = refs/heads/develop ] && all_go=true
 
           flag() { if [ "$all" = true ] || [ "$1" = true ]; then echo true; else echo false; fi; }
           json() { if [ $# -eq 0 ]; then echo '[]'; else printf '%s\n' "$@" | jq -R . | jq -sc .; fi; }
@@ -148,11 +179,25 @@ jobs:
           sdk=$(flag "$SDK")
           dev_ui=$(flag "$DEV_UI")
           exit_certificate=$(flag "$EXIT_CERTIFICATE")
+          ci_scripts=$(flag "$CI_SCRIPTS")
           workflows=$(flag "$WORKFLOWS")
 
           go=()
-          [ "$aggkit" = true ] && go+=(aggkit)
-          [ "$ger_validator_signer" = true ] && go+=(ger_validator_signer)
+          if [ "$all_go" = true ] || [ "$aggkit" = true ]; then go+=(aggkit); fi
+          if [ "$all_go" = true ] || [ "$ger_validator_signer" = true ]; then go+=(ger_validator_signer); fi
+
+          # When aggkit is true its e2e suites build and check the image
+          aggkit_image=false
+          if [ "$aggkit" = false ] && { [ "$all_go" = true ] || [ "$AGGKIT_IMAGE" = true ]; }; then
+            aggkit_image=true
+          fi
+          # Only the pull requests wait for a change of the image: a push checks it with any change of the component
+          ger_validator_signer_image=false
+          if [ "$all_go" = true ] || [ "$GER_VALIDATOR_SIGNER_IMAGE" = true ] ||
+            { [ "$EVENT" = push ] && [ "$ger_validator_signer" = true ]; }; then
+            ger_validator_signer_image=true
+          fi
+
           vuln=()
           [ "$(flag "$GOVULNCHECK_AGGKIT")" = true ] && vuln+=(aggkit)
           [ "$(flag "$GOVULNCHECK_GER_VALIDATOR_SIGNER")" = true ] && vuln+=(ger_validator_signer)
@@ -163,8 +208,12 @@ jobs:
             echo "sdk=$sdk"
             echo "dev_ui=$dev_ui"
             echo "exit_certificate=$exit_certificate"
+            echo "aggkit_image=$aggkit_image"
+            echo "ger_validator_signer_image=$ger_validator_signer_image"
+            echo "ci_scripts=$ci_scripts"
             echo "workflows=$workflows"
             echo "go-components=$(json "${go[@]}")"
+            echo "go_integration=$all_go"
             echo "govulncheck-components=$(json "${vuln[@]}")"
           } | tee -a "$GITHUB_OUTPUT"
 
@@ -178,6 +227,40 @@ jobs:
     with:
       components: ${{ needs.changes.outputs.go-components }}
 
+  go-build:
+    name: go-build (${{ matrix.component }})
+    needs: changes
+    if: needs.changes.outputs.go-components != '[]'
+    permissions:
+      contents: read
+    runs-on: amd-runner-2204
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        component: ${{ fromJSON(needs.changes.outputs.go-components) }}
+    env:
+      COMPONENT: ${{ matrix.component }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        # Nothing that this job builds is published
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0  # zizmor: ignore[cache-poisoning]
+        with:
+          go-version: 1.27.5
+          # The second file gives the job a cache key of its own: the first job that saves a key keeps it, and another
+          # job would leave out what this one compiles
+          cache-dependency-path: |
+            ${{ matrix.component }}/go.sum
+            ${{ matrix.component }}/Makefile
+
+      - name: Build the binaries
+        run: make -C "$COMPONENT" build
+
   go-test-unit:
     name: go-test-unit
     needs: changes
@@ -187,6 +270,21 @@ jobs:
     uses: ./.github/workflows/go-test-unit.yml
     with:
       components: ${{ needs.changes.outputs.go-components }}
+
+  # The full suite of both components. It runs after go-test-unit because both use the same cache, and the one that the
+  # pull requests need is the one of the unit tests
+  go-test-integration:
+    name: go-test-integration
+    needs:
+      - changes
+      - go-test-unit
+    if: needs.changes.outputs.go_integration == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/go-test-unit.yml
+    with:
+      components: ${{ needs.changes.outputs.go-components }}
+      suite: integration
 
   go-mockery:
     name: go-mockery
@@ -207,6 +305,17 @@ jobs:
     uses: ./.github/workflows/govulncheck.yml
     with:
       components: ${{ needs.changes.outputs.govulncheck-components }}
+
+  aggkit-build-image:
+    name: aggkit-build-image
+    needs: changes
+    if: needs.changes.outputs.aggkit_image == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/aggkit-build-image.yml
+    with:
+      go-version: 1.27.5
+      docker-image-name: aggkit
 
   aggkit-test-go-e2e:
     name: aggkit-test-go-e2e
@@ -239,7 +348,7 @@ jobs:
   ger_validator_signer-test:
     name: ger_validator_signer-test
     needs: changes
-    if: needs.changes.outputs.ger_validator_signer == 'true'
+    if: needs.changes.outputs.ger_validator_signer_image == 'true'
     permissions:
       contents: read
     uses: ./.github/workflows/ger_validator_signer-test.yml
@@ -292,6 +401,31 @@ jobs:
       contents: read
     uses: ./.github/workflows/lint-workflows.yml
 
+  ci-scripts-test:
+    name: ci-scripts-test
+    needs: changes
+    if: needs.changes.outputs.ci_scripts == 'true'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version: 1.27.5
+          cache: false
+
+      - name: Test the script that splits the Go packages
+        run: |
+          shellcheck -x scripts/ci/*.sh
+          bash scripts/ci/test_shard_go_packages.sh
+
   # Dependency review needs the dependency graph, and GitHub Advanced Security in a private repository
   dependency-review:
     name: dependency-review
@@ -307,9 +441,12 @@ jobs:
     needs:
       - changes
       - go-lint
+      - go-build
       - go-test-unit
+      - go-test-integration
       - go-mockery
       - govulncheck
+      - aggkit-build-image
       - aggkit-test-go-e2e
       - aggkit-test-e2e
       - aggkit-test-e2e-exit-certificate
@@ -320,6 +457,7 @@ jobs:
       - dev_ui-loadtest-image
       - dev_ui-e2e
       - lint-workflows
+      - ci-scripts-test
       - dependency-review
     permissions: {}
     runs-on: ubuntu-latest
@@ -328,10 +466,11 @@ jobs:
       - name: Check the result of every job
         env:
           NEEDS: ${{ toJSON(needs) }}
+          EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          # A job is skipped when nothing it depends on changed. Anything else than success or skipped fails the gate,
-          # and so does a failure to detect the changes (it would skip every other job)
+          # A job that the changes select has to succeed, and only the others can be skipped. A failure to detect the
+          # changes fails the gate too (it would skip every other job)
           {
             echo "| job | result |"
             echo "| --- | --- |"
@@ -341,8 +480,41 @@ jobs:
             echo "::error::the changed components could not be detected"
             exit 1
           fi
-          failed=$(jq -r 'to_entries[] | select(.value.result != "success" and .value.result != "skipped") | .key' <<<"$NEEDS")
+          # The conditions are the ones in the `if` of the jobs: a job that is not in the list fails the gate
+          failed=$(jq -r --arg event "$EVENT" '
+            .changes.outputs as $outputs
+            | def flag($name): $outputs[$name]
+                | if . == "true" then true elif . == "false" then false else error("no output \($name)") end;
+              def list($name): $outputs[$name]
+                | if (. // "") == "" then error("no output \($name)") else fromjson | length > 0 end;
+            {
+              "go-lint": list("go-components"),
+              "go-build": list("go-components"),
+              "go-test-unit": list("go-components"),
+              "go-test-integration": flag("go_integration"),
+              "go-mockery": list("go-components"),
+              "govulncheck": list("govulncheck-components"),
+              "aggkit-build-image": flag("aggkit_image"),
+              "aggkit-test-go-e2e": flag("aggkit"),
+              "aggkit-test-e2e": flag("aggkit"),
+              "aggkit-test-e2e-exit-certificate": (flag("exit_certificate") and $event != "push"),
+              "ger_validator_signer-test": flag("ger_validator_signer_image"),
+              "sdk-test": flag("sdk"),
+              "dev_ui-ci": flag("dev_ui"),
+              "dev_ui-build-image": flag("dev_ui"),
+              "dev_ui-loadtest-image": flag("dev_ui"),
+              "dev_ui-e2e": flag("dev_ui"),
+              "lint-workflows": flag("workflows"),
+              "ci-scripts-test": flag("ci_scripts"),
+              "dependency-review": ($event == "pull_request")
+            } as $selected
+            | to_entries[]
+            | select(.key != "changes")
+            | select(.value.result != (if $selected[.key] == false then "skipped" else "success" end)
+                or $selected[.key] == null)
+            | "\(.key) (\(.value.result))"
+          ' <<<"$NEEDS")
           if [ -n "$failed" ]; then
-            echo "::error::jobs that did not succeed: $(echo "$failed" | tr '\n' ' ')"
+            echo "::error::jobs without the expected result: $(echo "$failed" | tr '\n' ' ')"
             exit 1
           fi

@@ -19,6 +19,10 @@ on:
 
 permissions: {}
 
+env:
+  GO_VERSION: 1.27.5
+  GOLANGCI_LINT_VERSION: v2.15.0
+
 jobs:
   lint:
     name: lint (${{ matrix.component }})
@@ -32,23 +36,37 @@ jobs:
     env:
       COMPONENT: ${{ matrix.component }}
     steps:
-      - name: Install Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
-        with:
-          go-version: 1.27.5
-
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
 
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          # The second file gives the job a cache key of its own: the first job that saves a key keeps it, and another
+          # job would leave out what this one compiles
+          cache-dependency-path: |
+            ${{ matrix.component }}/go.sum
+            .github/workflows/go-lint.yml
+
       - name: Verify the dependencies and that go.mod and go.sum are tidy
         run: make -C "$COMPONENT" check-mod
 
+      # No restore-keys: the results of another version or configuration are never reused
+      - name: Cache the results of golangci-lint
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/golangci-lint-cache
+          key: golangci-lint-${{ runner.os }}-${{ runner.arch }}-${{ matrix.component }}-go${{ env.GO_VERSION }}-${{ env.GOLANGCI_LINT_VERSION }}-${{ hashFiles('.golangci.yml') }}-${{ hashFiles(format('{0}/go.sum', matrix.component)) }}
+
       - name: golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a  # v9.3.0
+        env:
+          GOLANGCI_LINT_CACHE: ${{ runner.temp }}/golangci-lint-cache
         with:
-          version: v2.15.0
+          version: ${{ env.GOLANGCI_LINT_VERSION }}
           working-directory: ${{ matrix.component }}
           args: --timeout=30m --config=../.golangci.yml
-          skip-cache: true  # the action's cache key doesn't change across golangci-lint versions, poisoning results
+          skip-cache: true  # the action's cache key doesn't change across golangci-lint versions: the step above caches

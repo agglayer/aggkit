@@ -166,9 +166,21 @@ build-docker-nc: ## Builds a docker image with the aggkit binary - but without b
 build-docker-debug: ## Builds a debug docker image (dlv headless on :40000, no optimizations)
 	docker build -t aggkit:local-debug -f ./Dockerfile.debug .
 
+# What the test targets run. The CI overrides them to run some of the packages, or without -race or the coverage
+TEST_PACKAGES ?= ./...
+TEST_RACE_FLAGS ?= -race
+TEST_COVER_FLAGS ?= -covermode=atomic -coverprofile=coverage.out
+# An empty list fails: go test would run only the package of this folder
+GO_TEST = MallocNanoZone=0 go test -count=1 -short $(TEST_RACE_FLAGS) $(TEST_COVER_FLAGS) -timeout 15m
+GO_TEST_PACKAGES = $(or $(strip $(TEST_PACKAGES)),$(error TEST_PACKAGES is empty))
+
 .PHONY: test-unit
 test-unit: ## Runs the unit tests
-	trap '$(STOP)' EXIT; MallocNanoZone=0 go test -count=1 -short -race -p 1 -covermode=atomic -coverprofile=coverage.out -timeout 15m ./...
+	trap '$(STOP)' EXIT; $(GO_TEST) $(GO_TEST_PACKAGES)
+
+.PHONY: test-integration
+test-integration: ## Runs the unit tests and the ones with the integration build tag
+	trap '$(STOP)' EXIT; $(GO_TEST) -tags integration $(GO_TEST_PACKAGES)
 
 TEST_RUN ?=
 .PHONY: test-e2e

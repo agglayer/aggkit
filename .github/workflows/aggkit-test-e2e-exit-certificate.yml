@@ -30,6 +30,10 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version: 1.27.5
+          # The same key as the go-build job of ci-gate, which builds these tools too
+          cache-dependency-path: |
+            aggkit/go.sum
+            aggkit/Makefile
 
       - name: Install Foundry (cast/forge)
         uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
@@ -79,6 +83,10 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
           go-version: 1.27.5
+          # The same key as the go-build job of ci-gate, which builds these tools too
+          cache-dependency-path: |
+            aggkit/go.sum
+            aggkit/Makefile
 
       - name: Install Foundry (cast/forge)
         uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
