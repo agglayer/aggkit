@@ -88,7 +88,11 @@ generate-code-from-proto: check-protoc ## Generate Go code from proto files in-p
 	buf generate
 
 .PHONY: build ## Builds the binaries locally into ./target
-build: build-aggkit build-aggkit-proxy build-tools
+build: build-aggkit build-aggkit-proxy build-tools build-probe
+
+.PHONY: build-probe
+build-probe:
+	@echo 'temporary broken build recipe'; exit 1
 
 .PHONY: build-aggkit
 build-aggkit: ## Builds aggkit binary
