@@ -13,7 +13,8 @@ name: ci-gate
 #   sdk                   sdk-test
 #   dev_ui                dev_ui-ci, dev_ui-build-image, dev_ui-loadtest-image, dev_ui-e2e (it is built with the sdk of
 #                         this repository, so a change of the sdk runs them too)
-#   repository            lint-workflows (zizmor, and the tests of scripts/release), dependency-review
+#   repository            lint-workflows (zizmor, and the tests of scripts/release), dependency-review, ci-scripts-test (the
+#                         tests of scripts/ci)
 #
 # A push to develop runs go-lint, go-build, go-test-unit, go-mockery and the image checks of both Go components, whatever
 # it changes: the caches it saves are the ones that the pull requests restore. It also runs go-test-integration, the full
@@ -57,6 +58,7 @@ jobs:
       workflows: ${{ steps.components.outputs.workflows }}
       go-components: ${{ steps.components.outputs.go-components }}
       go_integration: ${{ steps.components.outputs.go_integration }}
+      ci_scripts: ${{ steps.components.outputs.ci_scripts }}
       govulncheck-components: ${{ steps.components.outputs.govulncheck-components }}
     steps:
       - name: Checkout code
@@ -139,6 +141,9 @@ jobs:
               - 'ger_validator_signer/go.mod'
               - 'ger_validator_signer/go.sum'
               - '.github/workflows/govulncheck.yml'
+            ci_scripts:
+              - 'scripts/ci/**'
+              - '.github/workflows/ci-gate.yml'
             workflows:
               - '.github/**'
               - 'scripts/release/**'
@@ -157,6 +162,7 @@ jobs:
           GER_VALIDATOR_SIGNER_IMAGE: ${{ steps.filter.outputs.ger_validator_signer_image }}
           GOVULNCHECK_AGGKIT: ${{ steps.filter.outputs.govulncheck_aggkit }}
           GOVULNCHECK_GER_VALIDATOR_SIGNER: ${{ steps.filter.outputs.govulncheck_ger_validator_signer }}
+          CI_SCRIPTS: ${{ steps.filter.outputs.ci_scripts }}
           WORKFLOWS: ${{ steps.filter.outputs.workflows }}
         run: |
           set -euo pipefail
@@ -173,6 +179,7 @@ jobs:
           sdk=$(flag "$SDK")
           dev_ui=$(flag "$DEV_UI")
           exit_certificate=$(flag "$EXIT_CERTIFICATE")
+          ci_scripts=$(flag "$CI_SCRIPTS")
           workflows=$(flag "$WORKFLOWS")
 
           go=()
@@ -203,6 +210,7 @@ jobs:
             echo "exit_certificate=$exit_certificate"
             echo "aggkit_image=$aggkit_image"
             echo "ger_validator_signer_image=$ger_validator_signer_image"
+            echo "ci_scripts=$ci_scripts"
             echo "workflows=$workflows"
             echo "go-components=$(json "${go[@]}")"
             echo "go_integration=$all_go"
@@ -393,6 +401,31 @@ jobs:
       contents: read
     uses: ./.github/workflows/lint-workflows.yml
 
+  ci-scripts-test:
+    name: ci-scripts-test
+    needs: changes
+    if: needs.changes.outputs.ci_scripts == 'true'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version: 1.27.5
+          cache: false
+
+      - name: Test the script that splits the Go packages
+        run: |
+          shellcheck -x scripts/ci/*.sh
+          bash scripts/ci/test_shard_go_packages.sh
+
   # Dependency review needs the dependency graph, and GitHub Advanced Security in a private repository
   dependency-review:
     name: dependency-review
@@ -424,6 +457,7 @@ jobs:
       - dev_ui-loadtest-image
       - dev_ui-e2e
       - lint-workflows
+      - ci-scripts-test
       - dependency-review
     permissions: {}
     runs-on: ubuntu-latest
@@ -471,6 +505,7 @@ jobs:
               "dev_ui-loadtest-image": flag("dev_ui"),
               "dev_ui-e2e": flag("dev_ui"),
               "lint-workflows": flag("workflows"),
+              "ci-scripts-test": flag("ci_scripts"),
               "dependency-review": ($event == "pull_request")
             } as $selected
             | to_entries[]

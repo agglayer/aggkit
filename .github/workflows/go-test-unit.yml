@@ -207,27 +207,3 @@ jobs:
           name: coverage-${{ matrix.component }}
           path: ${{ matrix.component }}/coverage.out
           if-no-files-found: error
-
-  test-shard-script:
-    name: test-shard-script
-    if: inputs.suite == 'unit'
-    permissions:
-      contents: read
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
-        with:
-          go-version: 1.27.5
-          cache: false
-
-      - name: Test the script that splits the packages
-        run: |
-          shellcheck -x scripts/ci/*.sh
-          bash scripts/ci/test_shard_go_packages.sh
