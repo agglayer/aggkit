@@ -25,6 +25,11 @@ This repository holds several components, each in its own folder with its own bu
   `make build-docker`, `make vulncheck`, `make generate-mocks`. Limit it with `COMPONENTS`, for example
   `make lint COMPONENTS=ger_validator_signer`.
 - For one component use `make -C <component> <target>` or `cd` into it. `make help` lists the targets.
+- The Go unit tests run with `make test-unit`, here or in a component. `make -C <component> test-integration` adds the
+  tests with the `integration` build tag (none has it yet); the root `Makefile` has no target for it. Both accept
+  `TEST_PACKAGES` (default `./...`), `TEST_RACE_FLAGS` (default `-race`) and `TEST_COVER_FLAGS` (default
+  `-covermode=atomic -coverprofile=coverage.out`), for example
+  `make -C aggkit test-unit TEST_PACKAGES=./sync/... TEST_RACE_FLAGS= TEST_COVER_FLAGS=`.
 - `go test ./...` and `go build ./...` run inside a component folder: there is no Go module at the root and no
   committed `go.work`.
 - The sdk and the dev_ui: `pnpm install --frozen-lockfile` at the root, then `pnpm -r build`, `pnpm -r test` or
@@ -40,6 +45,34 @@ This repository holds several components, each in its own folder with its own bu
 - A workflow that belongs to one component is named `<component>-<what>.yml`; the ones of the whole repository keep
   plain names (`ci-gate.yml`, `lint-workflows.yml`, `lint-pr.yml`, `mdbook.yml`, ...).
 - Every action is pinned to a full commit SHA. `.github/zizmor.yml` configures the workflow linter.
+- `ci-gate` fails when a job that the change selects fails, is cancelled or is skipped.
+
+### Go checks
+
+| Event | What runs for the Go components |
+|---|---|
+| Pull request | `go-lint` (with `make check-mod`), `go-build` (`make build`), `go-test-unit` and `go-mockery`, for the components that changed |
+| Push to `develop` | The same for both components, whatever changed, plus `go-test-integration` and the image checks |
+| Manual run of `ci-gate` | Every job of every component, `go-test-integration` included |
+
+- A component also counts as changed when `ci-gate.yml`, `.golangci.yml`, a shared Go workflow or `scripts/ci/` changes
+  (the filters of `ci-gate.yml` have the full list). `govulncheck` runs when `go.mod`, `go.sum` or its workflow change.
+- Images: on a pull request, the image checks that no e2e suite uses (`aggkit-build-image`, `ger_validator_signer-test`)
+  run only when the `Dockerfile`, `go.mod` or `go.sum` of the component change. The e2e suites of aggkit build the images
+  they use whenever they run, and `aggkit-build-image` is only for when they don't.
+- Caches: the Go cache of `actions/setup-go` is keyed by the `go.sum` of the component and by one more file (the workflow
+  or the `Makefile`), so that each kind of job saves its own. The results of golangci-lint are keyed by component, Go and
+  linter versions, `.golangci.yml` and `go.sum`; the mockery binary by Go and mockery versions. Neither of these two falls
+  back to another key. The pull requests can read the caches that `develop` saves.
+- Coverage: the artifact `coverage-<component>` comes from the unit tests on a pull request (a missing or repeated part
+  fails the check), and from the full suite on `develop` and on manual runs.
+- Full suite elsewhere: a workflow that has to qualify a commit can run `make -C <component> test-integration`, or call
+  `go-test-unit.yml` with `suite: integration`. To run it by hand:
+  `gh workflow run go-test-unit.yml --ref <branch> -f suite=integration`.
+- Shards: `scripts/ci/shard_go_packages.sh <component> <index> <total>` prints the packages of one job, split by the times
+  in `scripts/ci/go_package_weights.tsv`. The input `aggkit-shards` of `go-test-unit.yml` sets the number of jobs of the
+  unit tests of aggkit (default 1). `bash scripts/ci/test_shard_go_packages.sh` tests the script; CI runs it, as the job
+  `ci-scripts-test`, when `scripts/ci/` or `ci-gate.yml` change.
 
 ## GitHub
 
