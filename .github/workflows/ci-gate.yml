@@ -81,8 +81,7 @@ jobs:
               - 'docs/bridgetracker/**'
               # configuration and arguments of its jobs
               - '.golangci.yml'
-              - 'scripts/ci/shard_go_packages.sh'
-              - 'scripts/ci/go_package_weights.tsv'
+              - 'scripts/ci/**'
               - '.github/test_e2e_*.json'
               - '.github/workflows/aggkit-*.yml'
               - '.github/workflows/go-*.yml'
@@ -91,8 +90,7 @@ jobs:
             ger_validator_signer:
               - 'ger_validator_signer/**'
               - '.golangci.yml'
-              - 'scripts/ci/shard_go_packages.sh'
-              - 'scripts/ci/go_package_weights.tsv'
+              - 'scripts/ci/**'
               - '.github/workflows/ger_validator_signer-*.yml'
               - '.github/workflows/go-*.yml'
               - '.github/workflows/govulncheck.yml'

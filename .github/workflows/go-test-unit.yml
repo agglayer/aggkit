@@ -1,9 +1,11 @@
 name: Go test unit
 
 # Runs the tests of the Go modules of the components. There are two suites:
-#   unit         make test-unit, for the components that changed
-#   integration  make test-integration: the unit tests and the ones with the integration build tag, with the race
-#                detector and the coverage, which is published as the artifact coverage-<component>
+#   unit         make test-unit, for the components that changed. scripts/ci/shard_go_packages.sh can split the packages
+#                of aggkit into several jobs (aggkit-shards)
+#   integration  make test-integration: the unit tests and the ones with the integration build tag, in one job
+# Both run with the race detector and the coverage. The artifact coverage-<component> has the coverage of the unit suite
+# on a pull request, and of the integration suite everywhere else.
 # Called by ci-gate, which runs the integration suite on every push to develop and not on the pull requests; run it by
 # hand to test any component.
 
@@ -18,6 +20,10 @@ on:
         description: "Tests to run: unit or integration"
         type: string
         default: unit
+      aggkit-shards:
+        description: "Jobs that share the unit tests of aggkit"
+        type: number
+        default: 1
   workflow_dispatch:
     inputs:
       components:
@@ -31,22 +37,63 @@ on:
           - unit
           - integration
         default: unit
+      aggkit-shards:
+        description: "Jobs that share the unit tests of aggkit"
+        type: number
+        default: 1
 
 permissions: {}
 
 jobs:
+  prepare:
+    name: prepare
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      shards: ${{ steps.matrix.outputs.shards }}
+      components: ${{ steps.matrix.outputs.components }}
+    steps:
+      - name: List the jobs
+        id: matrix
+        env:
+          COMPONENTS: ${{ inputs.components }}
+          SUITE: ${{ inputs.suite }}
+          AGGKIT_SHARDS: ${{ inputs.aggkit-shards }}
+        run: |
+          set -euo pipefail
+          [[ $SUITE == unit || $SUITE == integration ]] || { echo "::error::unknown suite: $SUITE"; exit 1; }
+          [ -n "$COMPONENTS" ] || { echo "::error::no components"; exit 1; }
+          [[ $AGGKIT_SHARDS =~ ^[1-9][0-9]?$ ]] || { echo "::error::wrong aggkit-shards: $AGGKIT_SHARDS"; exit 1; }
+          components=$(jq -ce --arg suite "$SUITE" --argjson aggkit "$AGGKIT_SHARDS" '
+            if type != "array" or length == 0 or unique != sort or . - ["aggkit", "ger_validator_signer"] != []
+            then error("not a list of components: \(.)") else . end
+            | map({component: ., total: (if . == "aggkit" and $suite == "unit" then $aggkit else 1 end)})
+          ' <<<"$COMPONENTS")
+          shards=$(jq -ce '[.[] | range(.total) as $index | . + {
+            index: $index,
+            name: (.component + if .total > 1 then " \($index + 1)/\(.total)" else "" end)
+          }]' <<<"$components")
+          {
+            echo "components=$components"
+            echo "shards=$shards"
+          } | tee -a "$GITHUB_OUTPUT"
+
   test:
-    name: test-${{ inputs.suite }} (${{ matrix.component }})
+    name: test-${{ inputs.suite }} (${{ matrix.name }})
+    needs: prepare
     permissions:
       contents: read
     runs-on: amd-runner-2204
     strategy:
       fail-fast: false
       matrix:
-        component: ${{ fromJSON(inputs.components) }}
+        include: ${{ fromJSON(needs.prepare.outputs.shards) }}
     env:
       COMPONENT: ${{ matrix.component }}
       SUITE: ${{ inputs.suite }}
+      INDEX: ${{ matrix.index }}
+      TOTAL: ${{ matrix.total }}
       GOARCH: amd64
     steps:
       - name: Checkout code
@@ -59,13 +106,33 @@ jobs:
         with:
           go-version: 1.27.5
           # The second file gives the job a cache key of its own: the first job that saves a key keeps it, and another
-          # job would leave out what this one compiles
+          # job would leave out what this one compiles. The shards of a component share the key, so with more than one
+          # the cache only has what the first one to finish compiles
           cache-dependency-path: |
             ${{ matrix.component }}/go.sum
             .github/workflows/go-test-unit.yml
 
       - name: Test
-        run: make -C "$COMPONENT" "test-$SUITE"
+        run: |
+          set -euo pipefail
+          if [ "$SUITE" = unit ]; then
+            TEST_PACKAGES=$(scripts/ci/shard_go_packages.sh "$COMPONENT" "$INDEX" "$TOTAL" | tr '\n' ' ')
+            export TEST_PACKAGES
+          fi
+          make -C "$COMPONENT" "test-$SUITE"
+
+      - name: Name the coverage of the shard
+        if: inputs.suite == 'unit' && github.event_name == 'pull_request'
+        run: mv "$COMPONENT/coverage.out" "coverage-$COMPONENT-$INDEX.out"
+
+      - name: Upload the coverage of the shard
+        if: inputs.suite == 'unit' && github.event_name == 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: shard-coverage-${{ matrix.component }}-${{ matrix.index }}
+          path: coverage-${{ matrix.component }}-${{ matrix.index }}.out
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Upload the coverage
         if: inputs.suite == 'integration'
@@ -74,3 +141,93 @@ jobs:
           name: coverage-${{ matrix.component }}
           path: ${{ matrix.component }}/coverage.out
           if-no-files-found: error
+
+  # Joins the coverage of the shards. The other events publish the one of the integration suite with the same name
+  coverage:
+    name: coverage (${{ matrix.component }})
+    needs:
+      - prepare
+      - test
+    if: inputs.suite == 'unit' && github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.prepare.outputs.components) }}
+    env:
+      COMPONENT: ${{ matrix.component }}
+      TOTAL: ${{ matrix.total }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version: 1.27.5
+          cache: false
+
+      - name: Download the coverage of the shards
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: shard-coverage-${{ matrix.component }}-*
+          path: shards
+
+      - name: Join the coverage
+        run: |
+          set -euo pipefail
+          expected=$(for ((i = 0; i < TOTAL; i++)); do echo "coverage-$COMPONENT-$i.out"; done | sort)
+          found=$(find shards -type f -printf '%f\n' | sort)
+          if [ "$found" != "$expected" ]; then
+            echo "::error::the coverage files are not one per shard: $(tr '\n' ' ' <<<"$found")"
+            exit 1
+          fi
+          out="$COMPONENT/coverage.out"
+          echo "mode: atomic" > "$out"
+          for ((i = 0; i < TOTAL; i++)); do
+            file=$(find shards -type f -name "coverage-$COMPONENT-$i.out")
+            if [ "$(grep -n '^mode:' "$file")" != "1:mode: atomic" ] || [ "$(wc -l < "$file")" -lt 2 ]; then
+              echo "::error::$file is not a coverage profile in atomic mode"
+              exit 1
+            fi
+            tail -n +2 "$file" >> "$out"
+          done
+          cd "$COMPONENT"
+          go tool cover -func=coverage.out > "$RUNNER_TEMP/coverage.txt"
+          tail -n 1 "$RUNNER_TEMP/coverage.txt"
+
+      - name: Upload the coverage
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: coverage-${{ matrix.component }}
+          path: ${{ matrix.component }}/coverage.out
+          if-no-files-found: error
+
+  test-shard-script:
+    name: test-shard-script
+    if: inputs.suite == 'unit'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version: 1.27.5
+          cache: false
+
+      - name: Test the script that splits the packages
+        run: |
+          shellcheck -x scripts/ci/*.sh
+          bash scripts/ci/test_shard_go_packages.sh
