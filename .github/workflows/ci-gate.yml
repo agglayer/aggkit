@@ -14,6 +14,8 @@ name: ci-gate
 #                         this repository, so a change of the sdk runs them too)
 #   repository            lint-workflows (zizmor, and the tests of scripts/release), dependency-review
 #
+# The root AGENTS.md has the table of the jobs that each kind of change runs.
+#
 # Run it by hand (workflow_dispatch) to run the jobs of every component.
 
 on:
@@ -63,12 +65,15 @@ jobs:
         if: github.event_name != 'workflow_dispatch'
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d  # v4.0.3
         with:
+          # A file is selected when any one pattern of a filter matches it. The directory patterns leave Markdown out,
+          # so that documentation alone runs no component; the Markdown that a check reads is listed on its own.
           filters: |
             aggkit:
-              - 'aggkit/**'
+              - 'aggkit/**/!(*.md)'
               # read by the tests of aggkit
               - 'ger_validator_signer/api/testdata/**'
               - 'docs/bridgetracker/**'
+              - 'aggkit/bridgeservice/docs/API_REVISIONS.md'
               # configuration and arguments of its jobs
               - '.golangci.yml'
               - '.github/test_e2e_*.json'
@@ -77,14 +82,16 @@ jobs:
               - '.github/workflows/govulncheck.yml'
               - '.github/workflows/ci-gate.yml'
             ger_validator_signer:
-              - 'ger_validator_signer/**'
+              - 'ger_validator_signer/**/!(*.md)'
               - '.golangci.yml'
               - '.github/workflows/ger_validator_signer-*.yml'
               - '.github/workflows/go-*.yml'
               - '.github/workflows/govulncheck.yml'
               - '.github/workflows/ci-gate.yml'
             sdk:
-              - 'sdk/**'
+              - 'sdk/**/!(*.md)'
+              # read by the format check of the sdk
+              - 'sdk/src/**/*.md'
               # the pnpm workspace that the sdk is installed and built in
               - 'package.json'
               - 'pnpm-workspace.yaml'
@@ -94,9 +101,11 @@ jobs:
               - '.github/workflows/sdk-*.yml'
               - '.github/workflows/ci-gate.yml'
             dev_ui:
-              - 'dev_ui/**'
+              - 'dev_ui/**/!(*.md)'
+              # read by the tests of the dev_ui
+              - 'dev_ui/loadtest/metrics/__fixtures__/**'
               # the sdk that the dev_ui is built with, and the pnpm workspace that both are installed and built in
-              - 'sdk/**'
+              - 'sdk/**/!(*.md)'
               - 'package.json'
               - 'pnpm-workspace.yaml'
               - 'pnpm-lock.yaml'
@@ -106,9 +115,9 @@ jobs:
               - '.github/workflows/dev_ui-*.yml'
               - '.github/workflows/ci-gate.yml'
             exit_certificate:
-              - 'aggkit/tools/exit_certificate/**'
-              - 'aggkit/tools/exit_certificate_claimer/**'
-              - 'aggkit/test/e2e-exit_certificate/**'
+              - 'aggkit/tools/exit_certificate/**/!(*.md)'
+              - 'aggkit/tools/exit_certificate_claimer/**/!(*.md)'
+              - 'aggkit/test/e2e-exit_certificate/**/!(*.md)'
               - 'aggkit/Dockerfile'
               - '.github/workflows/aggkit-test-e2e-exit-certificate.yml'
             govulncheck_aggkit:
@@ -120,8 +129,8 @@ jobs:
               - 'ger_validator_signer/go.sum'
               - '.github/workflows/govulncheck.yml'
             workflows:
-              - '.github/**'
-              - 'scripts/release/**'
+              - '.github/**/!(*.md)'
+              - 'scripts/release/**/!(*.md)'
 
       - name: List the components to test
         id: components

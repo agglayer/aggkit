@@ -33,6 +33,38 @@ installed by adding its exact version to `minimumReleaseAgeExclude` there
 the entry once that version is 14 days old; see `../sdk/AGENTS.md`. The image
 is built from the root of the repository: `docker build -f dev_ui/Dockerfile .`.
 
+## Run what CI runs
+
+The fast job (`.github/workflows/dev_ui-ci.yml`), from the root of the repository:
+
+```bash
+corepack enable pnpm
+pnpm install --frozen-lockfile
+pnpm --filter agglayer-dev-ui run format          # checks, `format:fix` writes
+pnpm --filter "agglayer-dev-ui..." run build      # the sdk first, then the dev_ui
+pnpm --filter agglayer-dev-ui run lint
+pnpm --filter agglayer-dev-ui run typecheck
+pnpm --filter agglayer-dev-ui run test
+pnpm --filter agglayer-dev-ui run validate:config
+pnpm --filter agglayer-dev-ui run check:prod-e2e  # no production build enables the E2E signer
+```
+
+The two image jobs build from the root and start the image:
+
+```bash
+docker build -f dev_ui/Dockerfile -t agglayer-dev-ui .
+docker run -d --rm --name devui-smoke -p 8080:80 agglayer-dev-ui
+curl -fsS --retry 30 --retry-delay 1 --retry-all-errors http://localhost:8080/config.json
+curl -fsS http://localhost:8080/version.json
+docker stop devui-smoke
+
+docker build -f dev_ui/Dockerfile.loadtest -t agglayer-dev-ui-loadtest .
+docker run --rm agglayer-dev-ui-loadtest pnpm loadtest   # prints the usage
+```
+
+CI also checks that the UI image exits with an error when the mounted `config.json` is invalid
+(`.github/workflows/dev_ui-build-image.yml`).
+
 ## Source layout
 
 Two directories of this folder hold source:
@@ -78,6 +110,7 @@ Read `package.json` for the canonical list. Highlights:
 - `pnpm run build` / `pnpm run build:production` — Next build (the
   `:production` variant copies `.env.production` into `.env.local`
   before building)
+- `pnpm run format` (Prettier check; `format:fix` writes)
 - `pnpm run lint`, `pnpm run typecheck`, `pnpm run test` (Vitest unit
   tests), `pnpm run test:e2e` (Playwright)
 - `pnpm run check` — runs validate:config + lint + typecheck + test
