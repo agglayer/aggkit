@@ -7,6 +7,7 @@
   - [Verifying release images](./release_verification.md)
   - [Release settings runbook](./release_admin_runbook.md)
   - [Releasing @agglayer/sdk](./release_sdk.md)
+- [Agent gates](./agent_gates.md)
 
 # aggkit
 

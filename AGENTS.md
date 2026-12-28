@@ -40,6 +40,8 @@ This repository holds several components, each in its own folder with its own bu
 - A workflow that belongs to one component is named `<component>-<what>.yml`; the ones of the whole repository keep
   plain names (`ci-gate.yml`, `lint-workflows.yml`, `lint-pr.yml`, `mdbook.yml`, ...).
 - Every action is pinned to a full commit SHA. `.github/zizmor.yml` configures the workflow linter.
+- Optional reviews of a pull request, asked for with `/review` comments and not part of `ci-gate`:
+  [docs/agent_gates.md](docs/agent_gates.md).
 
 ## GitHub
 
