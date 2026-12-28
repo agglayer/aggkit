@@ -1,0 +1,71 @@
+name: Agent gate
+description: >-
+  Reviews a pull request with one gate and returns a result that is safe to publish. The model can only read the files
+  of the input directory, and nothing that it reads or answers is printed. scripts/agent-gates/runner.py describes the
+  input directory.
+
+inputs:
+  gate:
+    description: Name of the gate in .github/agent-gates/gates.yml
+    required: true
+  prompt-file:
+    description: Prompt of the gate, relative to .github/agent-gates
+    required: true
+  model:
+    description: Model, as <provider>/<model>
+    required: true
+  input-directory:
+    description: Directory with the pull request and the other input files
+    required: true
+  api-key:
+    description: API key of the provider of the model
+    required: true
+
+outputs:
+  result:
+    description: The result for the job that publishes it. It is empty if there is nothing safe to publish.
+    value: ${{ steps.skip.outputs.result || steps.review.outputs.result }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check if the gate applies
+      id: skip
+      shell: bash
+      env:
+        RUNNER_SCRIPT: ${{ github.action_path }}/../../../scripts/agent-gates/runner.py
+        GATE: ${{ inputs.gate }}
+        INPUT_DIRECTORY: ${{ inputs.input-directory }}
+      run: exec python3 "${RUNNER_SCRIPT}" skip --gate "${GATE}" --input "${INPUT_DIRECTORY}"
+
+    # The options that confine the model depend on the version. runner.py tests them in each run, before the review.
+    - name: Install OpenCode
+      if: steps.skip.outputs.result == ''
+      shell: bash
+      env:
+        OPENCODE_VERSION: "v2.5.1"
+        OPENCODE_SHA256: "44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def"
+      run: |
+        set -euo pipefail
+        install_dir="${RUNNER_TEMP}/opencode/bin"
+        mkdir -p "${install_dir}"
+        archive="opencode-linux-x64.tar.gz"
+        curl -fsSL -o "${RUNNER_TEMP}/${archive}" \
+          "https://github.com/anomalyco/opencode/releases/download/${OPENCODE_VERSION}/${archive}"
+        echo "${OPENCODE_SHA256}  ${RUNNER_TEMP}/${archive}" | sha256sum --check --strict
+        tar -xzf "${RUNNER_TEMP}/${archive}" -C "${install_dir}" opencode
+
+    - name: Review
+      id: review
+      if: steps.skip.outputs.result == ''
+      shell: bash
+      env:
+        RUNNER_SCRIPT: ${{ github.action_path }}/../../../scripts/agent-gates/runner.py
+        GATE: ${{ inputs.gate }}
+        PROMPT_FILE: ${{ inputs.prompt-file }}
+        MODEL: ${{ inputs.model }}
+        INPUT_DIRECTORY: ${{ inputs.input-directory }}
+        AGENT_GATE_API_KEY: ${{ inputs.api-key }}
+      run: >-
+        exec python3 "${RUNNER_SCRIPT}" review --gate "${GATE}" --prompt "${PROMPT_FILE}" --model "${MODEL}"
+        --input "${INPUT_DIRECTORY}" --executable "${RUNNER_TEMP}/opencode/bin/opencode"

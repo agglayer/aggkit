@@ -1,0 +1,12 @@
+{
+  "gates": [
+    {
+      "name": "example",
+      "context": "gate/example",
+      "prompt": "prompts/example.md",
+      "applies": {"include": ["*"], "exclude": []},
+      "modelVariable": "AGENT_GATE_MODEL_EXAMPLE",
+      "slot": "example"
+    }
+  ]
+}
