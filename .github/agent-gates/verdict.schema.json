@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Agent gate verdict",
+  "description": "The single JSON document that a gate answers with. scripts/agent-gates/policy.py validates it and supports only the keywords used here. Ids are also unique in a document.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["verdict", "summary", "findings"],
+  "properties": {
+    "verdict": {
+      "description": "The opinion of the model. The result of the gate is derived from the blocking findings that remain after the policy is applied.",
+      "type": "string",
+      "enum": ["pass", "fail"]
+    },
+    "summary": {
+      "description": "Two or three sentences.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1000
+    },
+    "findings": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "severity", "file", "line", "title", "scenario", "fix"],
+        "properties": {
+          "id": {
+            "description": "Short identifier of the problem, the same in every round. It does not say how serious the problem is.",
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]*$",
+            "maxLength": 64
+          },
+          "severity": {
+            "type": "string",
+            "enum": ["blocking", "note"]
+          },
+          "criticalKind": {
+            "description": "Only for a critical risk. Leave it out for an ordinary one.",
+            "type": "string",
+            "enum": ["security", "funds-loss", "data-loss"]
+          },
+          "file": {
+            "description": "Path from the root of the repository, or null when the finding is not about a file.",
+            "type": ["string", "null"],
+            "pattern": "^[^/\\x00-\\x1f][^\\x00-\\x1f]*$",
+            "maxLength": 400
+          },
+          "line": {
+            "description": "Line in the reviewed commit, or null.",
+            "type": ["integer", "null"],
+            "minimum": 1
+          },
+          "title": {
+            "description": "One line.",
+            "type": "string",
+            "pattern": "^[^\\r\\n]+$",
+            "maxLength": 120
+          },
+          "scenario": {
+            "description": "What goes wrong, concretely. A blocking finding without it becomes a note.",
+            "type": "string",
+            "maxLength": 600
+          },
+          "fix": {
+            "description": "The smallest change that resolves it. A blocking finding without it becomes a note.",
+            "type": "string",
+            "maxLength": 600
+          }
+        }
+      }
+    }
+  }
+}

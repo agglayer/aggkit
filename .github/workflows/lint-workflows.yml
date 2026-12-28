@@ -57,3 +57,6 @@ jobs:
             echo "==> $t"
             bash "$t"
           done
+
+      - name: Test the agent gate scripts
+        run: python3 -m unittest discover -s scripts/agent-gates -p 'test_*.py'
