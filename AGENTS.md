@@ -43,5 +43,7 @@ This repository holds several components, each in its own folder with its own bu
 
 ## GitHub
 
+- To create, evaluate or split an issue use the [`write-issue`](.agents/skills/write-issue/SKILL.md) skill. The issue
+  format is in [.agents/issue-rubric.md](.agents/issue-rubric.md).
 - To create a new PR use the template defined in [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md).
 - PR titles follow Conventional Commits (`feat:`, `fix:`, `ci:`, `docs:`, ...), checked by `lint-pr.yml`.
