@@ -221,6 +221,7 @@ vulncheck: ## Runs the vulnerability checker tool
 .PHONY: generate-mocks
 generate-mocks: ## Generates the mocks using mockery
 	@cd test && $(MAKE) generate-mocks
+	@echo '// temporary stale line' >> agglayer/mocks/mock_agglayer_client.go
 
 ## Help display.
 ## Pulls comments from beside commands and prints a nicely formatted
