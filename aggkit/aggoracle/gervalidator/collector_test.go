@@ -344,12 +344,25 @@ func TestCollector_Collect_ValidatorWithoutURL(t *testing.T) {
 func TestCollector_Collect_PanicIsolatedPerValidator(t *testing.T) {
 	validators := newTestValidators(t, 3)
 	collector, client := newCollector(t, testTimeout)
+	// The other two reach the threshold, and Collect doesn't wait for the rest: they answer after the one that panics
+	// has been asked
+	asked := make(chan struct{})
 	client.EXPECT().SignGER(mock.Anything, validators[0].URL, testGER).
 		RunAndReturn(func(context.Context, string, common.Hash) (*SignResponse, error) {
+			close(asked)
 			panic("boom")
 		}).Once()
 	for _, v := range validators[1:] {
-		client.EXPECT().SignGER(mock.Anything, v.URL, testGER).Return(v.signedResponse(t, testGER), nil).Once()
+		response := v.signedResponse(t, testGER)
+		client.EXPECT().SignGER(mock.Anything, v.URL, testGER).
+			RunAndReturn(func(ctx context.Context, _ string, _ common.Hash) (*SignResponse, error) {
+				select {
+				case <-asked:
+					return response, nil
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}).Once()
 	}
 
 	result, err := collector.Collect(context.Background(), testGER, plain(validators), 2)
