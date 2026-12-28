@@ -13,7 +13,13 @@ interface BridgeRouteProps {
 const ChainInline = ({ icon, name }: { icon?: string; name: string }) => (
   <span className="flex items-center gap-2">
     {icon ? (
-      <Image alt={`${name} logo`} height={100} width={100} className="size-7 rounded-sm" src={icon} />
+      <Image
+        alt={`${name} logo`}
+        height={100}
+        width={100}
+        className="size-7 rounded-sm"
+        src={icon}
+      />
     ) : (
       <span className="size-7 rounded-sm bg-grey" />
     )}
@@ -21,7 +27,12 @@ const ChainInline = ({ icon, name }: { icon?: string; name: string }) => (
   </span>
 );
 
-export const BridgeRoute = ({ fromChainIcon, toChainIcon, fromChainName, toChainName }: BridgeRouteProps) => {
+export const BridgeRoute = ({
+  fromChainIcon,
+  toChainIcon,
+  fromChainName,
+  toChainName
+}: BridgeRouteProps) => {
   return (
     <div className="grid w-full grid-cols-[1fr_auto_1fr] items-center">
       <div className="flex justify-end pr-2">

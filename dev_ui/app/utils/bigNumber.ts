@@ -4,7 +4,7 @@ import { formatUnits, parseUnits } from 'viem';
 // Configure BigNumber for DeFi precision requirements
 BigNumber.config({
   DECIMAL_PLACES: 18,
-  EXPONENTIAL_AT: [-18, 20],
+  EXPONENTIAL_AT: [-18, 20]
 });
 
 type NumericInput = string | number | BigNumber;

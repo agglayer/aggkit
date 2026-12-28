@@ -13,7 +13,11 @@ interface DestinationAddressModalProps {
   onChangeAddress: (address: string) => void;
 }
 
-export const DestinationAddressModal = ({ open, onClose, onChangeAddress }: DestinationAddressModalProps) => {
+export const DestinationAddressModal = ({
+  open,
+  onClose,
+  onChangeAddress
+}: DestinationAddressModalProps) => {
   const [inputAddress, setInputAddress] = useState('');
   const [isConfirmed, setIsConfirmed] = useState(false);
 
@@ -39,10 +43,12 @@ export const DestinationAddressModal = ({ open, onClose, onChangeAddress }: Dest
           <div
             className={cn(
               'flex items-center gap-2',
-              !isValid && inputAddress.length > 0 ? 'justify-between' : 'justify-end',
+              !isValid && inputAddress.length > 0 ? 'justify-between' : 'justify-end'
             )}
           >
-            {!isValid && inputAddress.length > 0 && <p className="text-sm text-red">Please enter a valid address</p>}
+            {!isValid && inputAddress.length > 0 && (
+              <p className="text-sm text-red">Please enter a valid address</p>
+            )}
           </div>
         </div>
 

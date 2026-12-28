@@ -17,6 +17,37 @@ Install first, once, from the root: `pnpm install --frozen-lockfile` (Node 24, s
 - `format:check` - Prettier check (`format` writes)
 - `test:run` - Run the tests once with vitest (`test:watch` watches)
 
+## Run what CI runs
+
+From the root of the repository, with the Node of `.nvmrc` and the pnpm of Corepack:
+
+```bash
+corepack enable pnpm
+pnpm install --frozen-lockfile
+pnpm --filter @agglayer/sdk run typecheck
+pnpm --filter @agglayer/sdk run lint
+pnpm --filter @agglayer/sdk run format:check
+pnpm --filter @agglayer/sdk run test:run
+pnpm --filter @agglayer/sdk run build
+```
+
+Then the audit of the registry signatures, on the packed package installed with npm into a temporary project:
+
+```bash
+dir=$(mktemp -d)
+pnpm --filter @agglayer/sdk pack --pack-destination "$dir/package"
+mkdir "$dir/audit"
+(
+  cd "$dir/audit" &&
+  npm init --yes >/dev/null &&
+  npm install --ignore-scripts --no-audit --no-fund --omit=dev "$dir"/package/*.tgz &&
+  npm audit signatures
+)
+rm -rf "$dir"
+```
+
+A change of the sdk also runs the jobs of the dev_ui: see [`../dev_ui/AGENTS.md`](../dev_ui/AGENTS.md).
+
 ## Rules of this package
 
 - There is one lockfile, `../pnpm-lock.yaml`. Dependencies are added from the root: `pnpm --filter @agglayer/sdk add <name>`.

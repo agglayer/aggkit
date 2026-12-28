@@ -701,7 +701,9 @@ describe('page text', () => {
       )
     ];
     for (const { html } of pages) {
-      const text = html.replace(/<script\b[\s\S]*?<\/script\b[^>]*>/gi, ' ').replace(/<[^>]*>/g, ' ');
+      const text = html
+        .replace(/<script\b[\s\S]*?<\/script\b[^>]*>/gi, ' ')
+        .replace(/<[^>]*>/g, ' ');
       expect(text).not.toMatch(/\b(?:[a-z]{3,8}\s+){11,23}[a-z]{3,8}\b/);
     }
   });

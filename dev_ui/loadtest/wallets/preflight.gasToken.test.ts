@@ -98,7 +98,9 @@ const fetchOk = vi.fn(async (input: RequestInfo | URL) => {
 
 const preflight = (
   perChain: Record<string, GasTokenChainMock>,
-  mutate?: (config: ReturnType<typeof buildTestDevnetConfig>) => ReturnType<typeof buildTestDevnetConfig>
+  mutate?: (
+    config: ReturnType<typeof buildTestDevnetConfig>
+  ) => ReturnType<typeof buildTestDevnetConfig>
 ) => {
   const config = mutate
     ? mutate(buildTestDevnetConfig({ usersTotal: 1 }))
@@ -208,4 +210,3 @@ describe('runPreflight — RING_ETH_START_ON_GAS_TOKEN_CHAIN', () => {
     expect(result.failures.map((f) => f.code)).not.toContain('RING_ETH_START_ON_GAS_TOKEN_CHAIN');
   });
 });
-

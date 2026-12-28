@@ -183,7 +183,12 @@ describe('hopMeasurementRecord — the hop_measurement record built at hop end (
       stages: null,
       probeAbort: null
     };
-    const record = hopMeasurementRecord(ctx, { ...hop, depositCount: null, readyAt: null } as Hop, 'l', st);
+    const record = hopMeasurementRecord(
+      ctx,
+      { ...hop, depositCount: null, readyAt: null } as Hop,
+      'l',
+      st
+    );
     expect(record.claim).toMatchObject({ claimKind: 'none', gas: null, sentAt: null });
     expect(record.stages).toBeNull();
     expect(record.bridge.minedObservedAt).toBeNull();
@@ -253,8 +258,16 @@ describe('reportActivityPollError — one error record per failed fetch, not per
   it('two separate failed fetches are two records (the dedupe is per error instance)', () => {
     const error = vi.fn();
     const ctx = ctxWith(error);
-    reportActivityPollError(ctx, 'h0', new ClassifiedFetchError({ errorClass: 'proxy_5xx', message: 'a' }, 502));
-    reportActivityPollError(ctx, 'h0', new ClassifiedFetchError({ errorClass: 'proxy_5xx', message: 'a' }, 502));
+    reportActivityPollError(
+      ctx,
+      'h0',
+      new ClassifiedFetchError({ errorClass: 'proxy_5xx', message: 'a' }, 502)
+    );
+    reportActivityPollError(
+      ctx,
+      'h0',
+      new ClassifiedFetchError({ errorClass: 'proxy_5xx', message: 'a' }, 502)
+    );
     expect(error).toHaveBeenCalledTimes(2);
   });
 

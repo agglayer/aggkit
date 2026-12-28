@@ -80,7 +80,10 @@ export const deriveClaimKind = (input: {
   if (input.claimStatus !== 'success') return input.alreadyClaimed ? 'raced' : 'none';
   if (input.assetKind === 'eth') return 'eth';
   if (input.wrapperDeployed === true) return 'erc20_wrapper_deploy';
-  if (input.tokenOriginNetworkId !== undefined && input.toNetworkId === input.tokenOriginNetworkId) {
+  if (
+    input.tokenOriginNetworkId !== undefined &&
+    input.toNetworkId === input.tokenOriginNetworkId
+  ) {
     return 'erc20_origin_unlock';
   }
   return 'erc20_wrapped_mint';
@@ -118,7 +121,8 @@ export const minMedMaxWei = (samples: readonly bigint[]): MinMedMaxWei | null =>
   if (samples.length === 0) return null;
   const sorted = [...samples].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   const mid = sorted.length >> 1;
-  const median = sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / BigInt(2);
+  const median =
+    sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / BigInt(2);
   return {
     n: sorted.length,
     min: sorted[0].toString(),
@@ -191,7 +195,10 @@ const big = (value: string | undefined): bigint | null => {
   }
 };
 
-const diff = (later: number | null | undefined, earlier: number | null | undefined): number | null =>
+const diff = (
+  later: number | null | undefined,
+  earlier: number | null | undefined
+): number | null =>
   later === null || later === undefined || earlier === null || earlier === undefined
     ? null
     : later - earlier;
@@ -242,7 +249,10 @@ export const buildMeasurements = (
 ): MeasurementsBlock => {
   const counted = hops.filter((h) => isSuccessOutcome(h.outcome));
 
-  const gasGroups = new Map<string, { toNetworkId: number; claimKind: ClaimKind; gas: ReceiptGas[] }>();
+  const gasGroups = new Map<
+    string,
+    { toNetworkId: number; claimKind: ClaimKind; gas: ReceiptGas[] }
+  >();
   for (const hop of counted) {
     const gas = hop.claim.gas;
     if (gas === null || hop.claim.claimKind === 'raced' || hop.claim.claimKind === 'none') continue;
@@ -264,7 +274,9 @@ export const buildMeasurements = (
     if (gasUsed.includes(null) || price.includes(null)) continue;
     const l1Fees = group.gas.map((g) => big(g.l1Fee)).filter((v): v is bigint => v !== null);
     const totals = group.gas.map(
-      (g) => (big(g.gasUsed) as bigint) * (big(g.effectiveGasPrice) as bigint) + (big(g.l1Fee) ?? BigInt(0))
+      (g) =>
+        (big(g.gasUsed) as bigint) * (big(g.effectiveGasPrice) as bigint) +
+        (big(g.l1Fee) ?? BigInt(0))
     );
     claimGas.push({
       toNetworkId: group.toNetworkId,

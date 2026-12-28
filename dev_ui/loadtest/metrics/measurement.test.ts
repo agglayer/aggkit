@@ -57,12 +57,18 @@ describe('deriveClaimKind', () => {
   });
 
   it('raced when someone else claimed, none otherwise', () => {
-    expect(deriveClaimKind({ ...base, assetKind: 'eth', claimStatus: null, alreadyClaimed: true })).toBe('raced');
-    expect(deriveClaimKind({ ...base, assetKind: 'eth', claimStatus: 'reverted', alreadyClaimed: false })).toBe('none');
+    expect(
+      deriveClaimKind({ ...base, assetKind: 'eth', claimStatus: null, alreadyClaimed: true })
+    ).toBe('raced');
+    expect(
+      deriveClaimKind({ ...base, assetKind: 'eth', claimStatus: 'reverted', alreadyClaimed: false })
+    ).toBe('none');
   });
 });
 
-const hop = (over: Partial<HopMeasurementRecord> & { gas?: Record<string, string> } = {}): HopMeasurementRecord => {
+const hop = (
+  over: Partial<HopMeasurementRecord> & { gas?: Record<string, string> } = {}
+): HopMeasurementRecord => {
   const { gas, ...rest } = over;
   return {
     hopId: 'h',
@@ -91,7 +97,13 @@ const hop = (over: Partial<HopMeasurementRecord> & { gas?: Record<string, string
       blockNumber: '20',
       sentAt: 27_000,
       minedObservedAt: 29_000,
-      gas: { blockNumber: '20', gasUsed: '100000', effectiveGasPrice: '1000', l1Fee: '120', ...gas },
+      gas: {
+        blockNumber: '20',
+        gasUsed: '100000',
+        effectiveGasPrice: '1000',
+        l1Fee: '120',
+        ...gas
+      },
       claimKind: 'eth'
     },
     ...rest
@@ -126,7 +138,11 @@ describe('buildMeasurements', () => {
         hop({ hopId: 'h2' }),
         hop({
           hopId: 'h3',
-          claim: { ...hop().claim, gas: { blockNumber: '1', gasUsed: '300000', effectiveGasPrice: '1000' }, claimKind: 'erc20_wrapper_deploy' }
+          claim: {
+            ...hop().claim,
+            gas: { blockNumber: '1', gasUsed: '300000', effectiveGasPrice: '1000' },
+            claimKind: 'erc20_wrapper_deploy'
+          }
         })
       ],
       5000
@@ -152,7 +168,12 @@ describe('buildMeasurements', () => {
     expect(block.excludedHops).toBe(1);
     expect(block.stageLatency).toHaveLength(1);
     expect(block.stageLatency[0].hops).toBe(1);
-    expect(block.stageLatency[0].deltas.endToEnd).toStrictEqual({ n: 1, min: 28_000, median: 28_000, max: 28_000 });
+    expect(block.stageLatency[0].deltas.endToEnd).toStrictEqual({
+      n: 1,
+      min: 28_000,
+      median: 28_000,
+      max: 28_000
+    });
   });
 });
 
@@ -162,7 +183,9 @@ describe('renderMeasurementsSection', () => {
   });
 
   it('renders both tables, the probe resolution and the excluded count', () => {
-    const md = renderMeasurementsSection(buildMeasurements([hop(), hop({ hopId: 'f', outcome: 'revert_claim' })], 5000));
+    const md = renderMeasurementsSection(
+      buildMeasurements([hop(), hop({ hopId: 'f', outcome: 'revert_claim' })], 5000)
+    );
     expect(md).toContain('**Claim gas**');
     expect(md).toContain('| 85 | eth | 1 |');
     expect(md).toContain('**Stage latency**');
@@ -183,7 +206,9 @@ describe('renderMeasurementsSection', () => {
 // ---------------------------------------------------------------------------
 
 describe('buildMeasurements — approve gas (S53 M8)', () => {
-  const hop = (over: Partial<HopMeasurementRecord> & { fromNetworkId: number }): HopMeasurementRecord => ({
+  const hop = (
+    over: Partial<HopMeasurementRecord> & { fromNetworkId: number }
+  ): HopMeasurementRecord => ({
     hopId: 'h',
     lapId: 'l',
     userId: 'u0',
@@ -197,12 +222,24 @@ describe('buildMeasurements — approve gas (S53 M8)', () => {
     bridge: { txHash: '0xb', blockNumber: '1', minedObservedAt: 1, gas: null },
     stages: null,
     readyObservedAt: null,
-    claim: { txHash: null, blockNumber: null, sentAt: null, minedObservedAt: null, gas: null, claimKind: 'none' },
+    claim: {
+      txHash: null,
+      blockNumber: null,
+      sentAt: null,
+      minedObservedAt: null,
+      gas: null,
+      claimKind: 'none'
+    },
     ...over
   });
   const approve = (gasUsed: string, price: string, l1Fee?: string) => ({
     txHash: '0xa',
-    gas: { blockNumber: '5', gasUsed, effectiveGasPrice: price, ...(l1Fee !== undefined ? { l1Fee } : {}) }
+    gas: {
+      blockNumber: '5',
+      gasUsed,
+      effectiveGasPrice: price,
+      ...(l1Fee !== undefined ? { l1Fee } : {})
+    }
   });
 
   it('groups approve receipts by source network: n, gasUsed and total fee (incl. the L1 data fee) min / median / max', () => {
@@ -235,7 +272,11 @@ describe('buildMeasurements — approve gas (S53 M8)', () => {
     expect('approveGas' in buildMeasurements([hop({ fromNetworkId: 82 })], null)).toBe(false);
     const block = buildMeasurements(
       [
-        hop({ fromNetworkId: 82, outcome: 'timeout_ready_to_claim', approve: approve('46000', '10') }),
+        hop({
+          fromNetworkId: 82,
+          outcome: 'timeout_ready_to_claim',
+          approve: approve('46000', '10')
+        }),
         hop({ fromNetworkId: 82, approve: { txHash: '0xa', gas: null } }),
         hop({ fromNetworkId: 82, approve: approve('not-a-number', '10') })
       ],
@@ -245,12 +286,15 @@ describe('buildMeasurements — approve gas (S53 M8)', () => {
   });
 
   it('renders an "Approve gas" table in the summary section only when present', () => {
-    const withApprove = buildMeasurements([hop({ fromNetworkId: 82, approve: approve('46000', '10') })], null);
+    const withApprove = buildMeasurements(
+      [hop({ fromNetworkId: 82, approve: approve('46000', '10') })],
+      null
+    );
     expect(renderMeasurementsSection(withApprove)).toContain('**Approve gas**');
     expect(renderMeasurementsSection(withApprove)).toContain('| 82 | 1 | 46000 / 46000 / 46000 |');
-    expect(renderMeasurementsSection(buildMeasurements([hop({ fromNetworkId: 82 })], null))).not.toContain(
-      'Approve gas'
-    );
+    expect(
+      renderMeasurementsSection(buildMeasurements([hop({ fromNetworkId: 82 })], null))
+    ).not.toContain('Approve gas');
   });
 
   it('keeps the M9 claim pre-state on the hop record it was attached to', () => {

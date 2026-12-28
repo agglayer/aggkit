@@ -514,8 +514,7 @@ export const evaluateStopCriteria = (input: StopCriteriaInput): CriterionResult[
       // S58a L4: the pump stops BEFORE a deposit would take it over the cap, so `spent > cap`
       // can never hold. "Reaches the cap" is spend >= cap or the pump's own `cap_reached` skip.
       const capSkips = digest.pump.skipped.filter((s) => s.reason === 'cap_reached').length;
-      const over =
-        capSkips > 0 ? true : cap !== undefined ? BigInt(spent) >= BigInt(cap) : null;
+      const over = capSkips > 0 ? true : cap !== undefined ? BigInt(spent) >= BigInt(cap) : null;
       push({
         id: 'SC11',
         title,

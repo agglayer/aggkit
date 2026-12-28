@@ -969,7 +969,11 @@ describe('measurements — results.json `measurements` key and the summary secti
 
     expect(results.measurements?.probeIntervalMs).toBe(5000);
     expect(results.measurements?.hops).toHaveLength(1);
-    expect(results.measurements?.claimGas[0]).toMatchObject({ toNetworkId: 85, claimKind: 'eth', n: 1 });
+    expect(results.measurements?.claimGas[0]).toMatchObject({
+      toNetworkId: 85,
+      claimKind: 'eth',
+      n: 1
+    });
     expect(results.measurements?.stageLatency[0].deltas.claimProof).toStrictEqual({
       n: 1,
       min: 2000,
@@ -986,7 +990,9 @@ describe('measurements — results.json `measurements` key and the summary secti
       summary.indexOf('## Environment')
     );
     expect(summary).toContain('| 85 | eth | 1 |');
-    expect(summary).toContain('T3b-T3 tracker READY lag after claim-proof | 1 / 1000 / 1000 / 1000');
+    expect(summary).toContain(
+      'T3b-T3 tracker READY lag after claim-proof | 1 / 1000 / 1000 / 1000'
+    );
   });
 
   it('regenerates byte-identically from results.json (the `report --dir` path)', () => {
@@ -1108,13 +1114,49 @@ describe('buildResultsJson / renderSummaryMd — pump, wallet balances and L1 in
       sentAt: 1,
       minedObservedAt: 2
     });
-    collector.pumpEvent({ kind: 'skipped', reason: 'gas_price', gasPriceWei: '6000000000', cumulativeSpendWei: '437125000000' });
-    collector.pumpEvent({ ...pumpStarted, state: 'stopped', pendingAtStop: false, totalSpendWei: '437125000000' });
-    collector.walletBalance({ chainKey: 'L2A', n: 2, minWei: '5', medianWei: '6', maxWei: '7', lowest: [{ userId: 'u0', wei: '5' }] });
-    collector.l1InfoTreeStart({ gerManagerAddress: '0x00000000000000000000000000000000000000a1', baselineLeafCount: 500 });
-    collector.l1InfoLeaf({ blockNumber: '124', leafCount: 501, txHash: `0x${'ab'.repeat(32)}`, minTimestamp: 9, fromPump: true });
-    collector.l1InfoLeaf({ blockNumber: '130', leafCount: 502, txHash: `0x${'cd'.repeat(32)}`, minTimestamp: 10, fromPump: false });
-    collector.runStart({ toolVersion: 't', sdkVersion: 's', host: { cores: 1, totalMemMb: 1, platform: 'linux' } });
+    collector.pumpEvent({
+      kind: 'skipped',
+      reason: 'gas_price',
+      gasPriceWei: '6000000000',
+      cumulativeSpendWei: '437125000000'
+    });
+    collector.pumpEvent({
+      ...pumpStarted,
+      state: 'stopped',
+      pendingAtStop: false,
+      totalSpendWei: '437125000000'
+    });
+    collector.walletBalance({
+      chainKey: 'L2A',
+      n: 2,
+      minWei: '5',
+      medianWei: '6',
+      maxWei: '7',
+      lowest: [{ userId: 'u0', wei: '5' }]
+    });
+    collector.l1InfoTreeStart({
+      gerManagerAddress: '0x00000000000000000000000000000000000000a1',
+      baselineLeafCount: 500
+    });
+    collector.l1InfoLeaf({
+      blockNumber: '124',
+      leafCount: 501,
+      txHash: `0x${'ab'.repeat(32)}`,
+      minTimestamp: 9,
+      fromPump: true
+    });
+    collector.l1InfoLeaf({
+      blockNumber: '130',
+      leafCount: 502,
+      txHash: `0x${'cd'.repeat(32)}`,
+      minTimestamp: 10,
+      fromPump: false
+    });
+    collector.runStart({
+      toolVersion: 't',
+      sdkVersion: 's',
+      host: { cores: 1, totalMemMb: 1, platform: 'linux' }
+    });
     collector.runEnd({ aborted: false, abortCause: null });
     return collector;
   };
@@ -1147,7 +1189,10 @@ describe('buildResultsJson / renderSummaryMd — pump, wallet balances and L1 in
   });
 
   it('a configured sampler that took no sample still yields an empty block, so "not sampled" is distinguishable from "not configured"', () => {
-    const config = configWith({ walletBalanceIntervalMs: 300_000, l1InfoTree: { pollIntervalMs: 60_000 } });
+    const config = configWith({
+      walletBalanceIntervalMs: 300_000,
+      l1InfoTree: { pollIntervalMs: 60_000 }
+    });
     const results = buildResultsJson({ snapshot: createCollector().snapshot(), config });
     expect(results.walletBalances).toStrictEqual({ intervalMs: 300_000, samples: [] });
     expect(results.l1InfoTree).toStrictEqual({
@@ -1169,11 +1214,16 @@ describe('buildResultsJson / renderSummaryMd — pump, wallet balances and L1 in
   });
 
   it('appends ## Pump and ## L1 info tree after the existing sections, only when present', () => {
-    const config = configWith({ walletBalanceIntervalMs: 300_000, l1InfoTree: { pollIntervalMs: 60_000 } });
+    const config = configWith({
+      walletBalanceIntervalMs: 300_000,
+      l1InfoTree: { pollIntervalMs: 60_000 }
+    });
     const results = buildResultsJson({ snapshot: heavyCollector().snapshot(), config });
     const summary = renderSummaryMd(results, config);
 
-    expect(summary.indexOf('## Pump')).toBeGreaterThan(summary.indexOf('## Claim gas and stage latency'));
+    expect(summary.indexOf('## Pump')).toBeGreaterThan(
+      summary.indexOf('## Claim gas and stage latency')
+    );
     expect(summary.indexOf('## L1 info tree')).toBeGreaterThan(summary.indexOf('## Pump'));
     expect(summary).toContain('The L1 deposit pump was ON for this run');
     expect(summary).toContain(`| sender | ${pumpStarted.sender} |`);
@@ -1196,16 +1246,29 @@ describe('buildResultsJson / renderSummaryMd — pump, wallet balances and L1 in
   it('flags a deposit still pending at stop in the summary', () => {
     const collector = createCollector();
     collector.pumpEvent(pumpStarted);
-    collector.pumpEvent({ ...pumpStarted, state: 'stopped', pendingAtStop: true, totalSpendWei: '2640000000000000' });
+    collector.pumpEvent({
+      ...pumpStarted,
+      state: 'stopped',
+      pendingAtStop: true,
+      totalSpendWei: '2640000000000000'
+    });
     const config = buildDevnetConfig();
-    const summary = renderSummaryMd(buildResultsJson({ snapshot: collector.snapshot(), config }), config);
-    expect(summary).toContain('a deposit was still pending at stop and is counted at its worst case');
+    const summary = renderSummaryMd(
+      buildResultsJson({ snapshot: collector.snapshot(), config }),
+      config
+    );
+    expect(summary).toContain(
+      'a deposit was still pending at stop and is counted at its worst case'
+    );
     expect(summary).toContain('| pending at stop | yes |');
     expect(summary).toContain('No pump deposit settled.');
   });
 
   it('regenerates byte-identically from results.json (the `report --dir` path) with the new sections', () => {
-    const config = configWith({ walletBalanceIntervalMs: 300_000, l1InfoTree: { pollIntervalMs: 60_000 } });
+    const config = configWith({
+      walletBalanceIntervalMs: 300_000,
+      l1InfoTree: { pollIntervalMs: 60_000 }
+    });
     const results = buildResultsJson({ snapshot: heavyCollector().snapshot(), config });
     const original = renderSummaryMd(results, config);
     const reloaded = JSON.parse(JSON.stringify(results)) as typeof results;
@@ -1258,10 +1321,14 @@ describe('computeVerdict / failureRates (S53)', () => {
       )
     ).toBe('FAIL (1 of 3 lap(s) failed: timeout_ready_to_claim x1)');
     expect(
-      computeVerdict(resultsFor({ laps: { LAP_DONE: 2, LAP_ABORTED: 2 }, hops: { aborted_drain: 2 } }))
+      computeVerdict(
+        resultsFor({ laps: { LAP_DONE: 2, LAP_ABORTED: 2 }, hops: { aborted_drain: 2 } })
+      )
     ).toBe('INCOMPLETE (2 of 4 lap(s) aborted: aborted_drain x2)');
     // FAIL wins when both are present.
-    expect(computeVerdict(resultsFor({ laps: { LAP_FAILED: 1, LAP_ABORTED: 1 } }))).toMatch(/^FAIL /);
+    expect(computeVerdict(resultsFor({ laps: { LAP_FAILED: 1, LAP_ABORTED: 1 } }))).toMatch(
+      /^FAIL /
+    );
   });
 
   it('the summary headline is exactly computeVerdict', () => {

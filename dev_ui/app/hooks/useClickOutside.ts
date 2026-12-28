@@ -9,7 +9,8 @@ export const useClickOutside = (refs: RefList, handler: () => void, enabled = tr
     if (!enabled) return;
 
     const handlePointerDown = ({ target }: PointerEvent) => {
-      const isInside = target instanceof Node && refs.some(({ current }) => current?.contains(target));
+      const isInside =
+        target instanceof Node && refs.some(({ current }) => current?.contains(target));
       if (!isInside) {
         handler();
       }

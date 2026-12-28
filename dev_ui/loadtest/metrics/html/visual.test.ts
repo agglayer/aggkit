@@ -59,7 +59,9 @@ describe('stripPlot reference labels', () => {
         { value: 228_454, label: 'high' }
       ]
     });
-    const ys = [...svg.matchAll(/<text class="ax thr"[^>]* y="([0-9.]+)"/g)].map((m) => Number(m[1]));
+    const ys = [...svg.matchAll(/<text class="ax thr"[^>]* y="([0-9.]+)"/g)].map((m) =>
+      Number(m[1])
+    );
     expect(ys).toHaveLength(2);
     expect(ys[0]).not.toBe(ys[1]);
     // every reference line starts below its label band

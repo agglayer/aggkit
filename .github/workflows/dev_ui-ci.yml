@@ -1,6 +1,6 @@
 name: dev_ui CI
 
-# Build, lint, type check and unit tests of the dev_ui (agglayer-dev-ui) against the sdk of this repository, and
+# Format check, build, lint, type check and unit tests of the dev_ui (agglayer-dev-ui) against the sdk of this repository, and
 # the check that no production build can enable the end-to-end signer. ci-gate calls it when the dev_ui, the sdk
 # or the files of the pnpm workspace at the root change.
 #
@@ -46,6 +46,10 @@ jobs:
 
       - name: Install the dependencies
         run: pnpm install --frozen-lockfile
+
+      # Checks without rewriting, and runs before the build writes any generated file.
+      - name: Check the format
+        run: pnpm --filter "$PACKAGE" run format
 
       # The dev_ui uses the sdk of this repository ("workspace:*"), so the sdk is built first.
       - name: Build the sdk and the dev_ui

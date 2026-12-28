@@ -688,7 +688,11 @@ describe.each([['eth' as const], ['gas' as const]])(
         expect(depositsOn(world, r2).every((d) => d.claimedBy === 'manual')).toBe(true);
 
         // Laps all completed; no policy counters, no errors.
-        expect(results.laps.byOutcome).toMatchObject({ LAP_DONE: n, LAP_FAILED: 0, LAP_ABORTED: 0 });
+        expect(results.laps.byOutcome).toMatchObject({
+          LAP_DONE: n,
+          LAP_FAILED: 0,
+          LAP_ABORTED: 0
+        });
         expect(results.policy).toStrictEqual({
           autoclaimOverdue: 0,
           unexpectedAutoclaim: 0,
@@ -750,7 +754,11 @@ describe.each([['eth' as const], ['gas' as const]])(
         // The other hops are unaffected.
         expect(outcomesOf(results, r0)).toStrictEqual({ hop_completed_auto: n });
         expect(outcomesOf(results, r2)).toStrictEqual({ hop_completed_manual: n });
-        expect(results.laps.byOutcome).toMatchObject({ LAP_DONE: n, LAP_FAILED: 0, LAP_ABORTED: 0 });
+        expect(results.laps.byOutcome).toMatchObject({
+          LAP_DONE: n,
+          LAP_FAILED: 0,
+          LAP_ABORTED: 0
+        });
         expect(results.errors.byClass).toStrictEqual({});
       },
       TIMEOUT
@@ -774,7 +782,11 @@ describe.each([['eth' as const], ['gas' as const]])(
         expect(outcomesOf(results, r0)).toStrictEqual({ hop_completed_auto: n });
         expect(outcomesOf(results, r1)).toStrictEqual({ hop_completed_auto: n });
         expect(total(outcomesOf(results, r0))).toBe(n);
-        expect(results.laps.byOutcome).toMatchObject({ LAP_DONE: n, LAP_FAILED: 0, LAP_ABORTED: 0 });
+        expect(results.laps.byOutcome).toMatchObject({
+          LAP_DONE: n,
+          LAP_FAILED: 0,
+          LAP_ABORTED: 0
+        });
         expect(results.errors.byClass).toStrictEqual({});
       },
       TIMEOUT

@@ -310,25 +310,25 @@ export const renderCampaignHtml = (m: CampaignModel): string => {
           m.rows.map((r) => [
             td(r.label),
             td(r.runName),
-          td(
-            r.readyByRoute.length === 0
-              ? 'n/a (no measurement)'
-              : r.readyByRoute
-                  .map(
-                    (x) =>
-                      `${routeShort(x.route)}: ${x.dist === null ? 'n/a' : `${ms(x.dist.median)} / ${ms(x.dist.p90)} / ${ms(x.dist.max)}`}`
-                  )
-                  .join('; '),
-            { wrap: true }
-          ),
-          td(
-            `${r.leaves === null ? 'n/a' : r.leaves} / ${r.pumpDeposits === null ? 'n/a' : r.pumpDeposits}`,
-            { num: true }
-          ),
-          td(
-            `${r.peakRssMb === null ? 'n/a' : `${r.peakRssMb.toFixed(0)} MB`} / ${r.worstEventLoopMs === null ? 'n/a' : `${r.worstEventLoopMs.toFixed(0)} ms`}`,
-            { num: true, v: r.peakRssMb ?? -1 }
-          ),
+            td(
+              r.readyByRoute.length === 0
+                ? 'n/a (no measurement)'
+                : r.readyByRoute
+                    .map(
+                      (x) =>
+                        `${routeShort(x.route)}: ${x.dist === null ? 'n/a' : `${ms(x.dist.median)} / ${ms(x.dist.p90)} / ${ms(x.dist.max)}`}`
+                    )
+                    .join('; '),
+              { wrap: true }
+            ),
+            td(
+              `${r.leaves === null ? 'n/a' : r.leaves} / ${r.pumpDeposits === null ? 'n/a' : r.pumpDeposits}`,
+              { num: true }
+            ),
+            td(
+              `${r.peakRssMb === null ? 'n/a' : `${r.peakRssMb.toFixed(0)} MB`} / ${r.worstEventLoopMs === null ? 'n/a' : `${r.worstEventLoopMs.toFixed(0)} ms`}`,
+              { num: true, v: r.peakRssMb ?? -1 }
+            )
           ]),
           { label: 'Measurements per process', sortable: true, compact: true }
         )
