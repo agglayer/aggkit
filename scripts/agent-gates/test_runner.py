@@ -1,4 +1,5 @@
 import contextlib
+import http.server
 import io
 import json
 import os
@@ -7,6 +8,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -420,6 +422,79 @@ class ConfinementTest(RunnerTest):
     @unittest.skipUnless(OPENCODE, "AGENT_GATES_OPENCODE is not set")
     def test_real_program(self):
         runner.prove_confinement(Path(OPENCODE).resolve(), self.root / "probe")
+
+
+@contextlib.contextmanager
+def anthropic_api(answer):
+    """Serve the API of Anthropic on this machine. Yield its address and the requests that it gets."""
+    requests = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            requests.append((self.path.partition("?")[0], self.headers["x-api-key"], body))
+            usage = {"input_tokens": 1000, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 10}
+            message = {"id": "m", "type": "message", "role": "assistant", "model": body["model"], "content": []}
+            events = [
+                {"type": "message_start", "message": {**message, "usage": {**usage, "output_tokens": 1}}},
+                {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+                {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": answer}},
+                {"type": "content_block_stop", "index": 0},
+                {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 200}},
+                {"type": "message_stop"},
+            ]
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            for event in events:
+                self.wfile.write(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode())
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/v1", requests
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+@unittest.skipUnless(OPENCODE, "AGENT_GATES_OPENCODE is not set")
+class RealReviewTest(RunnerTest):
+    def test_anthropic_model_is_called_with_only_the_tools_and_has_a_price(self):
+        model = "claude-sonnet-5-6"
+        gate = runner.load_gates()["example"]
+        review = runner.load_input(self.input, "example")
+        configuration = runner._configuration
+        with anthropic_api(verdict()) as (url, requests):
+
+            def redirected(provider, options, *arguments):
+                # Only the address changes, so that no request leaves this machine.
+                if provider == "anthropic":
+                    options = {**options, "settings": {**options["settings"], "baseURL": url}}
+                return configuration(provider, options, *arguments)
+
+            with mock.patch.object(runner, "_configuration", redirected):
+                result = runner.run_review(
+                    gate,
+                    review,
+                    prompt_file=gate.prompt,
+                    model=f"anthropic/{model}",
+                    api_key=API_KEY,
+                    executable=Path(OPENCODE).resolve(),
+                )
+        self.assertEqual(len(requests), 1, "the request does not reach the provider")
+        path, key, body = requests[0]
+        self.assertEqual((path, key, body["model"]), ("/v1/messages", API_KEY, model))
+        self.assertEqual(sorted(tool["name"] for tool in body["tools"]), sorted(runner.TOOLS))
+        self.assertEqual(result.status, ("success", "passed in round 1"))
+        self.assertEqual((result.metrics["input_tokens"], result.metrics["output_tokens"]), (1110, 200))
+        # USD per million tokens: 2 input, 10 output, 0.10 cache read and 2.50 cache write.
+        self.assertEqual(result.metrics["cost_microusd"], 4035)
 
 
 class RegistryTest(RunnerTest):

@@ -173,6 +173,8 @@ The gates have no private input today.
 - A review calls the model once, or twice if the first answer is not valid. Each call is limited to 20 minutes.
 - The comment of a finished review shows the model, the input and output tokens, the cost and the duration. The summary
   of the job shows them for every result.
+- The cost is calculated from the tokens that the provider reports and the prices in the pinned OpenCode release. It is
+  not the invoice, and a price that changes later is only right after an update of the release.
 - There is no spending limit other than these.
 
 ## Dry run
@@ -204,6 +206,16 @@ The secret `ANTHROPIC_API_KEY` is passed only to the review job and only to the 
 receives the key only when the model of the gate, `AGENT_GATE_MODEL_<GATE>` or else `AGENT_GATE_MODEL`, starts with
 `anthropic/`. Any other model gets no key and ends in `agent error`; other providers need their own key before they
 can be used.
+
+The model must be one that the pinned OpenCode release knows, for example `anthropic/claude-sonnet-5-6`. The release
+includes the list of models and their prices, and nothing newer is downloaded. A model that is not in it, because it is
+newer than the release or was retired, ends in `agent error`. To use a newer model, update `OPENCODE_VERSION` and
+`OPENCODE_SHA256` in `.github/actions/agent-gate/action.yml` to a release that has it, and run the tests with that
+program:
+
+```bash
+AGENT_GATES_OPENCODE=/path/to/opencode python3 -m unittest discover -s scripts/agent-gates -p 'test_*.py'
+```
 
 Without the App, the workflow token publishes as `github-actions`. Set both App values or neither: with only one, the
 commands fail. The App needs read access to contents and write access to issues, pull requests and commit statuses.

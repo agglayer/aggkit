@@ -39,12 +39,13 @@ runs:
       run: exec python3 "${RUNNER_SCRIPT}" skip --gate "${GATE}" --input "${INPUT_DIRECTORY}"
 
     # The options that confine the model depend on the version. runner.py tests them in each run, before the review.
+    # The models that can be used and their prices are the ones in this release.
     - name: Install OpenCode
       if: steps.skip.outputs.result == ''
       shell: bash
       env:
-        OPENCODE_VERSION: "v2.5.1"
-        OPENCODE_SHA256: "44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def"
+        OPENCODE_VERSION: "v2.6.7"
+        OPENCODE_SHA256: "528ca8f31e1260ac12e3a1898227637fec5254fd0286f0b56dbe740b8ba87217"
       run: |
         set -euo pipefail
         install_dir="${RUNNER_TEMP}/opencode/bin"
