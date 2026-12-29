@@ -2,12 +2,13 @@
 
 The properties that the context and documentation of this repository must have. Context is what coding and review
 agents read to work here: `AGENTS.md` files and their aliases, skills, prompt files and templates. Documentation is
-the READMEs, `docs/` and every other page written for people or agents. Each property has a check: apply it file by
-file and report what fails. A failure is a finding, not by itself a permission to edit.
+the READMEs, `docs/` and every other page written for people or agents. Each property has a check: apply every one to
+every file and record the result, as step 5 of the [context upkeep skill](skills/context-upkeep/SKILL.md) says.
+A failure is a finding, not by itself a permission to edit.
 
 | Property | What must hold | How to check |
 |---|---|---|
-| Reachable | Every context file can be found from the root `AGENTS.md`. | Follow links from the root: each context file is at most two hops away, and each link says when to read it. |
+| Reachable | Every context file can be found from the root `AGENTS.md`. | Follow links from the root: each context file is at most two hops away, and each link says when to read it. A symlink alias is as reachable as its target; one with no target fails. |
 | One place per fact | A fact is stated once and linked from everywhere else. | Look for the same rule, command or value in two files. Keep one as the source and link to it. A symlink alias is not a second copy. |
 | True | Commands, paths, file names, targets, workflows and links exist, and nothing describes a past state. | Look each one up in the current tree and run the commands that are cheap and safe. Report "false" and "not verified" separately. |
 | Scoped | What applies to one component is in that component's folder; the root holds only what the components share. | Compare each statement with the component boundaries in the root `AGENTS.md`. |

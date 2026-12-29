@@ -24,6 +24,15 @@ In both modes keep your own files (snapshots, notes, probe records) in a tempora
 Record `git status --porcelain` and `git rev-parse HEAD` before you start. After an `evaluate` run both must be the
 same: check it and say so in the report.
 
+## One pass
+
+Finish the whole run in one go: no follow-up request will come. Do not end your turn before every row of the file
+table (step 5) is filled and the report is complete. Record results in your temporary folder file by file as you go,
+not from memory at the end.
+
+If something outside your control stops the run, say in the report that it is incomplete and which files are not
+finished. Leave their empty cells blank: a blank is not a pass, and nothing is inferred for a file you did not finish.
+
 ## 1. Inventory
 
 List every context and documentation file with its line count and what links to it.
@@ -33,6 +42,9 @@ List every context and documentation file with its line count and what links to 
   nested instruction files, aliases and whether their target exists, skills, READMEs, pull request and issue
   templates, prompt files, the mdBook (`docs/`, `book.toml`) and documentation outside it, including the load tests
   of `dev_ui`.
+- Include the generated, binary and vendored files that belong to the documentation (for example API
+  specifications, images, PDFs and third-party scripts) and mark which of the three each one is.
+- Start the file table of step 5 now, with one empty row per file of the inventory, symlinks included.
 - List the files that nothing links to, and the broken links and aliases.
 
 ## 2. Probe your own needs
@@ -79,15 +91,38 @@ Answer each question in the report, with the probe records as evidence:
 
 ## 4. Check the facts
 
-Every command, path, file name, Make target, workflow name and link in the context files must exist; check the
-documentation the same way. Run only commands that are cheap and safe: no network writes, no deployments, nothing
-that changes tracked files (formatters, generators, dependency updates). Mark each claim you could not check as not
-verified, which is different from false.
+This step and step 5 cover every file of the inventory, documentation as much as context. Read each one in full,
+every line, in several parts if it is long. A search hit, a truncated output or the result of a script over the file
+is not a read.
+
+Generated, binary and vendored files need not be read in full. Check them in the ways that suit them (for example,
+that they parse, that their links resolve and that copies match their source) without regenerating anything, and say
+how each was checked.
+
+Every command, path, file name, Make target, workflow name and link in these files must exist. Run only commands
+that are cheap and safe: no network writes, no deployments, nothing that changes tracked files (formatters,
+generators, dependency updates). Mark each claim you could not check as not verified, which is different from
+false.
 
 ## 5. Apply the rubric
 
-Apply every property of the [rubric](../../context-rubric.md) to each file of the inventory and list what fails,
-with the file and the evidence.
+Check each file of the inventory against all eight properties of the [rubric](../../context-rubric.md) and fill its
+row of the file table:
+
+| File | Read in full | Reachable | One place | True | Scoped | Sized | Why | Reader | Dated |
+|---|---|---|---|---|---|---|---|---|---|
+
+`Read in full` is `yes`, or `no` with the reason. Each property is one of:
+
+- `pass`: checked, and it holds;
+- `fail`: it does not hold, even if other parts of the file are not verified;
+- `not verified`: no failure found, but something needed to judge it could not be checked;
+- `not applicable`: the property cannot apply to this kind of file.
+
+A file that was read and has nothing a property could fault (no rule that needs a reason, no workaround to date) is
+`pass`. Give the evidence for each `fail` and the reason for each `not verified`. A symlink has its own row, with
+`no (symlink)`: judge Reachable and True for the link itself and mark the rest `not applicable`, since its content is
+judged in the row of its target.
 
 ## 6. Change the files (`improve` only)
 
@@ -118,7 +153,8 @@ repository.
 - [ ] Five cases (pull request, parent SHA, paragraph, copied context files) and their five probe records.
 - [ ] The five answers of step 3.
 - [ ] Fact checks: false and not verified.
-- [ ] Rubric failures per file.
+- [ ] The file table of step 5, one row per inventory file and no blank cell, with the evidence for each `fail`, the
+      reason for each `not verified` and how each file not read in full was checked.
 - [ ] `improve` only: changes made and discarded, and the probe results before and after. In `evaluate` mode, write
       "rerun not applicable".
 - [ ] Decisions left for a person.
