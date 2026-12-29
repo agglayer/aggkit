@@ -113,6 +113,12 @@ expect "sdk: the npm team is among the teams" "$(has '^PASS teams.*npm-publish-a
 run npm_wrong_team --components sdk
 expect "sdk without the npm approvers team: FAIL line" "$(has '^FAIL environment-npm.*do not include team npm-publish-approvers'; echo $?)"
 expect "sdk without the npm approvers team: exit 1" "$([ "$RC" -eq 1 ]; echo $?)"
+# agglayer/aggkit: the workflow and the preflight gate expect the release approvers on release-sdk.
+NPM_APPROVERS_TEAM=release-approvers run npm_wrong_team --components sdk
+expect "sdk reviewed by the release approvers, as expected: exit 0" "$([ "$RC" -eq 0 ]; echo $?)"
+expect "sdk reviewed by the release approvers: PASS, the team listed once" "$(has '^PASS environment-npm: release-sdk requires release-approvers' && has '^PASS teams: release-manager release-approvers exist'; echo $?)"
+NPM_APPROVERS_TEAM=release-approvers run pass --components sdk
+expect "sdk expecting the release approvers, without them: FAIL line" "$(has '^FAIL environment-npm.*do not include team release-approvers'; echo $?)"
 run npm_many_reviewers --components sdk
 expect "sdk with too many reviewers: FAIL line" "$(has '^FAIL environment-npm.*more than 6 required reviewers'; echo $?)"
 run npm_policy --components sdk

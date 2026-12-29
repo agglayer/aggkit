@@ -118,6 +118,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           COMPONENT: ${{ inputs.component }}
+          # The npm environment of agglayer/aggkit is reviewed by the release approvers (and the team that
+          # owns the package), not by the default npm approvers team of the script.
+          NPM_APPROVERS_TEAM: release-approvers
         run: scripts/release/check_release_settings.sh --repo "$REPO" --components "$COMPONENT"
 
       # Fails closed: the target comes only from the repository and its variables.

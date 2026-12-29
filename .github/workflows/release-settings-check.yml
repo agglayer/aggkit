@@ -66,6 +66,9 @@ jobs:
           # runs its own version of the script, so it never gets that token.
           GH_TOKEN: ${{ github.event_name != 'pull_request' && secrets.RELEASE_SETTINGS_READ_TOKEN || github.token }}
           REPO: ${{ github.repository }}
+          # release-sdk of agglayer/aggkit is reviewed by the release approvers (and the team that owns
+          # the package), not by the default npm approvers team of the script.
+          NPM_APPROVERS_TEAM: release-approvers
           COMPONENTS: ${{ inputs.components || 'legacy,aggkit,ger_validator_signer,dev_ui,sdk' }}
         run: |
           status=0

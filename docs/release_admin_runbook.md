@@ -24,7 +24,7 @@ An unknown registry, a missing variable, or a target that is not valid for the r
 - Google Cloud owners (agglayer-infra / polygon-devops): create the Artifact Registry repositories, the Workload Identity pool and provider and the service accounts (step 5).
 - GitHub CLI (`gh`) logged in with `repo` and `admin:org` scopes for the `gh api` commands.
 
-Names used below: org `agglayer`, repository `agglayer/aggkit`, teams `release-approvers` and `release-manager`, components `aggkit` and `ger_validator_signer`, environments `release-<component>`. The npm environments (`sdk`) also use the organization team `npm-publish-approvers`, which only the organization owners can create. The plain `v*` tags and the environment `release` belong to the legacy flow of the `release/0.12` branch (see the [release lifecycle](./release_lifecycle.md#exception-the-release012-branch)).
+Names used below: org `agglayer`, repository `agglayer/aggkit`, teams `release-approvers` and `release-manager`, components `aggkit` and `ger_validator_signer`, environments `release-<component>`. The npm environments (`sdk`) also use the organization team `npm-publish-approvers`, which only the organization owners can create. `agglayer/aggkit` is the exception: its `release-sdk` is reviewed by `release-approvers` (see step 9). The plain `v*` tags and the environment `release` belong to the legacy flow of the `release/0.12` branch (see the [release lifecycle](./release_lifecycle.md#exception-the-release012-branch)).
 
 ## Applying the settings with the script
 
@@ -44,7 +44,7 @@ What it sets:
 - The environment `release-<component>` of each component: required reviewers `release-approvers`, prevent self-review, administrators cannot bypass, deployment only from tags `<component>/v*` (other deployment policies are removed). The component `legacy` is the environment `release` of the plain `v*` flow.
 - Immutable releases on the repository: once a GitHub Release is published, its tag and assets cannot be changed or deleted. Releases are what start the release workflows, so this keeps a published release as it was when it was approved.
 - The release target variables: with `--ghcr` it sets `RELEASE_GHCR_IMAGE_<COMPONENT>` (aggkit: `ghcr.io/<repository>`; another component: `ghcr.io/<owner>/<image>` for `agglayer/aggkit`, `ghcr.io/<repository>/<image>` for a copy). Without it, it reports which of them exist. When `RELEASE_REGISTRIES` names `artifact-registry`, it also reports the Artifact Registry variables and prints the request for the Google Cloud owners (with the federation condition for this repository and environment) while any is missing.
-- With the component `sdk`, the npm environment `release-sdk`: required reviewers are the organization team `npm-publish-approvers` plus the owning team (`NPM_OWNER_TEAMS`, default `aggkit`), at most six reviewers, prevent self-review, administrators cannot bypass, deployment only from tags `sdk/v*` and the default branch. The script also prints the request for the npm owners: set the package to "Require two-factor authentication and disallow tokens", and configure a trusted publisher bound to the repository, the release workflow and the environment `release-sdk`.
+- With the component `sdk`, the npm environment `release-sdk`: required reviewers are the organization team `npm-publish-approvers` plus the owning team (`NPM_OWNER_TEAMS`, default `aggkit`), at most six reviewers, prevent self-review, administrators cannot bypass, deployment only from tags `sdk/v*` and the default branch. For `agglayer/aggkit` run it with `NPM_APPROVERS_TEAM=release-approvers`: those are the reviewers that the settings check of the workflows expects. The script also prints the request for the npm owners: set the package to "Require two-factor authentication and disallow tokens", and configure a trusted publisher bound to the repository, the release workflow and the environment `release-sdk`.
 
 `--components` takes a comma separated list of `legacy`, `aggkit`, `ger_validator_signer`, `sdk` and `dev_ui`. The organization team `npm-publish-approvers` is needed for `sdk`; until it exists the script shows the environment with a placeholder, applies nothing for `sdk` and prints the request to the organization owners. The tests of the script are `scripts/release/apply_release_settings_test.sh`.
 
@@ -250,7 +250,12 @@ Expected: every line is `PASS`. `release-target[<component>]` reads the variable
 
 #### When the check runs
 
-The workflow `release-settings-check.yml` runs the check for `legacy,aggkit,ger_validator_signer,dev_ui,sdk`:
+The workflow `release-settings-check.yml` runs the check for `legacy,aggkit,ger_validator_signer,dev_ui,sdk`, with `NPM_APPROVERS_TEAM=release-approvers`: in `agglayer/aggkit` the environment `release-sdk` is reviewed by `release-approvers` and the team that owns the package (`aggkit`), because `release-approvers` already has access to the repository and `npm-publish-approvers` does not. The `preflight` of an npm release expects the same. The other controls of `release-sdk` are unchanged. Run by hand, pass the same variable:
+
+```bash
+NPM_APPROVERS_TEAM=release-approvers scripts/release/check_release_settings.sh --components sdk
+```
+
 
 | Start | What it covers | What it does not cover |
 |---|---|---|

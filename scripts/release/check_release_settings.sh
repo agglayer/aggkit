@@ -136,7 +136,7 @@ TEAM_ID=""
 check_teams() {
   local slug body missing=""
   local slugs=("$RELEASE_TEAM" "$APPROVERS_TEAM")
-  [ "$CHECK_NPM" -eq 0 ] || slugs+=("$NPM_APPROVERS_TEAM")
+  [ "$CHECK_NPM" -eq 0 ] || [ "$NPM_APPROVERS_TEAM" = "$APPROVERS_TEAM" ] || slugs+=("$NPM_APPROVERS_TEAM")
   for slug in "${slugs[@]}"; do
     if api "orgs/$ORG/teams/$slug"; then body="$API_BODY"
       [ "$slug" = "$RELEASE_TEAM" ] && TEAM_ID="$(jq -r '.id' <<<"$body")"
