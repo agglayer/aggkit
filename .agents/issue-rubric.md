@@ -21,6 +21,8 @@ them, in this order.
 
 ## Scope
 
+## Proposed approach
+
 ## Acceptance criteria
 
 ## Pointers for the implementer
@@ -39,13 +41,29 @@ goes only on such a body: an older issue stays unmarked until its body is rewrit
 | Summary | Two to four sentences: what changes and why. It makes sense on its own. | Many readers stop here. |
 | Why | The problem, who it affects and the evidence: numbers, links, a way to see it. | It lets a person decide whether the work is worth doing. |
 | Scope | What is in, and what is explicitly out. | It stops the change from growing. |
+| Proposed approach | How the problem is meant to be solved, in a few short lines: the main idea and the parts that change, or `None`. See [Proposed approach](#proposed-approach). | A person can debate the solution before anybody writes it. |
 | Acceptance criteria | Numbered statements that decide when the issue is done. See [Acceptance criteria](#acceptance-criteria). | The verdict on a change rests on them. |
-| Pointers for the implementer | Paths and names in the code, related issues and pull requests, constraints (compatibility, config, migrations, what must stay as it is), an optional approach, and the date and commit of the verification. | The implementer starts from facts. The approach is a suggestion; the criteria are what counts. |
+| Pointers for the implementer | Paths and names in the code, related issues and pull requests, constraints (compatibility, config, migrations, what must stay as it is), and the date and commit of the verification. | The implementer starts from facts. |
 | Open questions | What a person still has to decide, each with its options. `None` when there is nothing. | Decisions are visible instead of being guessed. |
 | Dependencies | `Blocked by:` and `Blocks:`, with issue references, or `None`. The native GitHub relations say the same. | It gives the order of the work. |
 
 For a bug, "Why" also has what happens, what should happen, how to reproduce it, the version or commit, and the
 relevant logs with secrets, tokens, keys and private addresses removed.
+
+## Proposed approach
+
+The summary says what changes and the criteria say when it is done; this section says how to get there.
+
+- **Written for a person.** The idea in plain words, at the level at which somebody would agree or object. Paths,
+  helpers and other details go under "Pointers for the implementer".
+- **Only what is known.** It rests on the code as it is and on decisions already taken. With no known approach it
+  says `None`; when a person has to choose one, the options go under "Open questions".
+- **A proposal.** The criteria are what a change is judged against, so another way that meets them, inside the scope,
+  is fine. What has to be done in one particular way is a constraint: it goes in the scope or in a criterion.
+
+| Weak | Why | Better |
+|---|---|---|
+| Validate the filter and add tests. | It repeats the goal. | Check the address where the request is parsed, before any query runs, and answer from there as the other parameters do. |
 
 ## Acceptance criteria
 
@@ -91,8 +109,8 @@ decide it.
 
 - **One issue, one pull request**, as far as possible. More than about seven criteria, or an expected change of more
   than about 1000 lines, means an epic with sub-issues: smaller changes can be reviewed and reverted one at a time.
-- **Plain writing.** Short sentences, terms defined once, no filler. The summary and the criteria can be read in a
-  couple of minutes and are enough to discuss the issue.
+- **Plain writing.** Short sentences, terms defined once, no filler. The summary, the approach and the criteria can
+  be read in a couple of minutes and are enough to discuss the issue.
 - **Verified.** Every path, name, command and number was checked against the repository when the issue was written,
   and the pointers say when: `Verified on YYYY-MM-DD at <commit>`. A reader can then tell what may have moved. A
   thing that the issue creates is marked as new.
@@ -109,6 +127,7 @@ An epic uses the same sections:
 
 - **Summary:** the goal.
 - **Scope:** the decisions taken, what is in and what is out.
+- **Proposed approach:** the way to the goal, and why the work is split like this.
 - **Acceptance criteria:** how to check that the epic as a whole is done.
 - **Dependencies:** the sub-issues in order, and which one blocks which.
 

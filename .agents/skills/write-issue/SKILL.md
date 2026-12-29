@@ -22,6 +22,8 @@ the three goals.
 - **Why, with evidence**, lets the team decide whether to do the work at all, and lets the implementer make small
   choices in the spirit of the problem.
 - An **explicit exclusion** is the cheapest way to stop a change from growing.
+- A **proposed approach** lets people debate the solution while changing it is still cheap. It is apart from the
+  criteria because a change is judged by its result, not by the way it took.
 - **One observation per criterion** lets a reviewer pinpoint the miss: "AC3 is not met" is something to act on.
 - **Binary wording** makes two independent reviewers reach the same verdict.
 - A **named check** turns an opinion into something that anybody can repeat. A `manual` check depends on who
@@ -53,6 +55,9 @@ From an idea, a conversation, a bug report or a log.
    unanswered goes under "Open questions", and the issue is then `needs-decision`: not ready to be implemented.
    An answer moves into the scope or the criteria and its question is removed.
 3. **Write** the title and body in the format, in English. Remove secrets from logs and examples.
+   Take the proposed approach from what the person said and from what the code shows, and leave the details for the
+   pointers. When neither gives one, write `None`, or an open question if a person has to choose: an invented
+   solution would be read as a decision.
 4. **Check each criterion on its own**: one observation, binary, a kind and a check that names a place or an
    expected result. Then check them together: could all of them hold while the problem remains?
 5. **Check the size.** Above roughly seven criteria or 1000 changed lines, propose [split](#split).
@@ -79,6 +84,9 @@ what changes (an edit they ask for is then previewed and published like a draft)
   there.
 - **Criteria:** for each id (or each claim of a "Done when" list, numbered by you), whether it is one
   observation, binary and checkable, and a rewrite where it is not. Rewrites of claims you could not verify say so.
+- **Approach:** whether it says how the problem is meant to be solved, and whether something in it is really a
+  requirement that no criterion checks. When the issue has none, say so instead of proposing one as if it were
+  decided.
 - **As a whole:** whether the criteria are sufficient, the size, the open decisions, facts that no longer match
   the repository, and content that should not be where it is.
 
@@ -87,7 +95,8 @@ A rewrite of a private issue stays in the conversation or in the private tracker
 ### split
 
 For an issue or a draft that is too large. Propose an epic and sub-issues, each one a pull request that leaves
-`develop` working, in order, with the blocked-by edges between them. Write every body in the format and map each
+`develop` working, in order, with the blocked-by edges between them. The proposed approach of the epic says how the
+work is split and why; the one of each sub-issue covers its own part. Write every body in the format and map each
 criterion of the original to the sub-issue that takes it, so that nothing gets lost. An existing issue can become
 the epic (its new body is part of the preview) or stay as the source of a new one; ask. Then preview the whole set
 and, when the person approves, [publish](#publish).

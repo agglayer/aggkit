@@ -27,6 +27,13 @@ Anything sensitive, or that you are unsure about, does not belong in a public is
 
 **Out:**
 
+## Proposed approach
+
+<!--
+How the problem is meant to be solved, in a few short lines: the main idea and the parts that change. It is a
+proposal; the criteria decide. None if there is no known approach; if a person has to choose, use Open questions.
+-->
+
 ## Acceptance criteria
 
 <!--
@@ -42,7 +49,7 @@ If all of them hold, the issue is done. More than about seven calls for an epic.
 
 <!--
 Paths and names in the code, related issues and pull requests, constraints (compatibility, config, migrations,
-what must stay as it is) and, optionally, an approach. Mark as new what does not exist yet.
+what must stay as it is). Mark as new what does not exist yet.
 -->
 
 Verified on YYYY-MM-DD at <commit>

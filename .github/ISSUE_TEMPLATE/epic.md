@@ -30,6 +30,13 @@ Each sub-issue follows the format on its own and is understandable without readi
 
 **Out:**
 
+## Proposed approach
+
+<!--
+The way to the goal and why the work is split like this, in a few short lines. None if there is no known approach;
+if a person has to choose, use Open questions.
+-->
+
 ## Acceptance criteria
 
 <!--
