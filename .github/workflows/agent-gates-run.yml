@@ -16,6 +16,9 @@ on:
       AGENT_GATES_APP_PRIVATE_KEY:
         description: Key of the App that publishes. Without the App, the token of the workflow does
         required: false
+      ANTHROPIC_API_KEY:
+        description: Key of the Anthropic API. Sent only to a review whose model starts with anthropic/
+        required: false
 
 permissions: {}
 
@@ -108,7 +111,8 @@ jobs:
           INPUT_DIRECTORY: ${{ runner.temp }}/agent-gate-input
         run: python3 scripts/agent-gates/dispatch.py prepare
 
-      # Without the key of a model, the review ends in an agent error
+      # The key of the Anthropic API only goes to an Anthropic model; another provider or no key ends in an agent error.
+      # Actions comparisons ignore case, so the runner accepts only a lower-case provider: no other provider can match.
       - name: Review
         id: gate
         uses: ./.github/actions/agent-gate
@@ -117,7 +121,7 @@ jobs:
           prompt-file: ${{ matrix.prompt }}
           model: ${{ vars[matrix.modelVariable] || vars.AGENT_GATE_MODEL }}
           input-directory: ${{ runner.temp }}/agent-gate-input
-          api-key: ""
+          api-key: ${{ startsWith(vars[matrix.modelVariable] || vars.AGENT_GATE_MODEL, 'anthropic/') && secrets.ANTHROPIC_API_KEY || '' }}
 
   finish:
     name: finish (${{ matrix.gate }})

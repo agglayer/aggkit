@@ -103,3 +103,4 @@ jobs:
       sha: ${{ needs.admit.outputs.sha }}
     secrets:
       AGENT_GATES_APP_PRIVATE_KEY: ${{ secrets.AGENT_GATES_APP_PRIVATE_KEY }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}

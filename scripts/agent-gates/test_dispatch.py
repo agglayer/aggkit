@@ -640,8 +640,56 @@ class WorkflowTest(unittest.TestCase):
     def test_job_of_the_model_can_only_read(self):
         review = jobs_of(CALLED)["review"]
         self.assertEqual(self.permissions(review), {"contents": "read"})
-        self.assertNotIn("secrets.", review)
+        # The only secret it may use is the key of the model, in the step that runs it.
+        self.assertEqual(review.count("secrets."), 1)
+        self.assertIn("secrets.ANTHROPIC_API_KEY", review)
         self.assertIn("fail-fast: false", review)
+
+    def test_the_model_key_only_reaches_the_review_job_and_step(self):
+        caller, called = CALLER.read_text(), CALLED.read_text()
+        # The caller passes the secret by name, never with inherit.
+        self.assertIn(
+            "    secrets:\n"
+            "      AGENT_GATES_APP_PRIVATE_KEY: ${{ secrets.AGENT_GATES_APP_PRIVATE_KEY }}\n"
+            "      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}\n",
+            caller,
+        )
+        self.assertNotIn("secrets: inherit", caller + called)
+        self.assertEqual(caller.count("ANTHROPIC_API_KEY"), 2)
+        for name, job in jobs_of(CALLER).items():
+            self.assertEqual(job.count("ANTHROPIC_API_KEY"), 2 if name == "run" else 0, name)
+        # The called workflow declares the secret as optional.
+        self.assertIn(
+            "      ANTHROPIC_API_KEY:\n"
+            "        description: Key of the Anthropic API. Sent only to a review whose model starts with anthropic/\n"
+            "        required: false\n",
+            called,
+        )
+        self.assertEqual(called.count("ANTHROPIC_API_KEY"), 2)
+        jobs = jobs_of(CALLED)
+        for name in ("begin", "finish"):
+            self.assertNotIn("ANTHROPIC_API_KEY", jobs[name])
+        review = jobs["review"]
+        self.assertEqual(review.count("ANTHROPIC_API_KEY"), 1)
+        self.assertEqual(review.count("secrets.ANTHROPIC_API_KEY"), 1)
+        self.assertEqual(review.count("api-key:"), 1)
+        self.assertIn("          api-key:", review[review.index("      - name: Review\n") :])
+
+    def test_the_model_key_only_goes_to_an_anthropic_model(self):
+        review = jobs_of(CALLED)["review"]
+        match = re.search(r"(?m)^          api-key: (.+)$", review)
+        self.assertIsNotNone(match)
+        self.assertEqual(
+            match.group(1),
+            "${{ startsWith(vars[matrix.modelVariable] || vars.AGENT_GATE_MODEL, 'anthropic/')"
+            " && secrets.ANTHROPIC_API_KEY || '' }}",
+        )
+        # Actions string comparisons ignore case, so the runner's lower-case-only provider pattern is what stops an
+        # upper-case provider from matching the condition and reaching the model with the key.
+        self.assertEqual(runner._MODEL.fullmatch("anthropic/claude-sonnet-4").group(1), "anthropic")
+        for model in ("ANTHROPIC/claude", "Anthropic/claude", "anthropic"):
+            self.assertIsNone(runner._MODEL.fullmatch(model), model)
+        self.assertFalse("openai/gpt-4".lower().startswith("anthropic/"))
 
     def test_only_one_job_can_cancel(self):
         for path in (CALLER, CALLED):

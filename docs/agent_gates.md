@@ -7,8 +7,9 @@ pull request.
 The only gate registered today is `example`. It shows that the framework works: it always passes and has no opinion
 about the change.
 
-> **No reviews yet.** No API key for a model is wired into the workflow, so a review that needs the model ends with the
-> status `agent error`.
+> **Models.** The key of the Anthropic API is the only model key wired into the workflow today. A model that starts
+> with `anthropic/` receives it; any other provider receives no key and ends with the status `agent error`. See
+> [Configuration](#configuration).
 
 ## Using the gates
 
@@ -197,8 +198,12 @@ Set these in the Actions variables and secrets of the repository.
 | `AGENT_GATE_MODEL_EXAMPLE` | variable | Model of the `example` gate, instead of the one above |
 | `AGENT_GATES_APP_ID` | variable | ID of the GitHub App that publishes. Optional |
 | `AGENT_GATES_APP_PRIVATE_KEY` | secret | Private key of that App. Optional |
+| `ANTHROPIC_API_KEY` | secret | Key of the Anthropic API, used only for models that start with `anthropic/` |
 
-The API key of the model is not wired yet, see the note at the top.
+The secret `ANTHROPIC_API_KEY` is passed only to the review job and only to the step that calls the model. That step
+receives the key only when the model of the gate, `AGENT_GATE_MODEL_<GATE>` or else `AGENT_GATE_MODEL`, starts with
+`anthropic/`. Any other model gets no key and ends in `agent error`; other providers need their own key before they
+can be used.
 
 Without the App, the workflow token publishes as `github-actions`. Set both App values or neither: with only one, the
 commands fail. The App needs read access to contents and write access to issues, pull requests and commit statuses.
