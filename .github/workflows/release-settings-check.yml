@@ -1,17 +1,44 @@
 name: Release settings check
 
+# Checks the settings that gate releases. What starts it, and what none of this covers, is in
+# docs/release_admin_runbook.md (step 9). GitHub has no event for a change of a ruleset, an environment,
+# a variable, a secret, immutable releases or team membership: those are only found by polling.
+
 on:
   schedule:
+    # Polling, off the top of the hour, and the weekly run as a backstop.
+    - cron: "7,22,37,52 * * * *"
     - cron: "17 6 * * 1"
+  # Changes of the check itself, not of any setting.
+  push:
+    branches: [develop, "release/**"]
+    paths:
+      - ".github/workflows/release-settings-check.yml"
+      - "scripts/release/check_release_settings*.sh"
+      - "scripts/release/check_release_target.sh"
+      - "scripts/release/select_release_registries.sh"
+      - "scripts/release/notify_release_settings*.sh"
+  pull_request:
+    paths:
+      - ".github/workflows/release-settings-check.yml"
+      - "scripts/release/check_release_settings*.sh"
+      - "scripts/release/check_release_target.sh"
+      - "scripts/release/select_release_registries.sh"
+      - "scripts/release/notify_release_settings*.sh"
+  # Classic branch protection only: rulesets raise no event.
+  branch_protection_rule:
+    types: [created, edited, deleted]
   workflow_dispatch:
     inputs:
       components:
         description: Comma separated components to check (legacy, aggkit, ger_validator_signer, dev_ui, sdk)
         required: false
-        default: legacy,aggkit,ger_validator_signer,dev_ui
+        default: legacy,aggkit,ger_validator_signer,dev_ui,sdk
 
+# One check of the settings at a time: a run that waits is replaced by a newer one. Pull requests do not
+# take that place.
 concurrency:
-  group: ${{ github.workflow }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || 'settings' }}
   cancel-in-progress: false
 
 permissions: {}
@@ -21,6 +48,8 @@ jobs:
     name: Check the release settings
     permissions:
       contents: read
+      # The state of the last notification is an artifact of an earlier run.
+      actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -30,16 +59,19 @@ jobs:
           persist-credentials: false
 
       - name: Check the settings
+        id: check
         env:
           # The settings need a token that can read environments and rulesets of the repository
-          # and the members of the organization teams; the workflow token cannot.
-          GH_TOKEN: ${{ secrets.RELEASE_SETTINGS_READ_TOKEN || github.token }}
+          # and the members of the organization teams; the workflow token cannot. A pull request
+          # runs its own version of the script, so it never gets that token.
+          GH_TOKEN: ${{ github.event_name != 'pull_request' && secrets.RELEASE_SETTINGS_READ_TOKEN || github.token }}
           REPO: ${{ github.repository }}
-          COMPONENTS: ${{ inputs.components || 'legacy,aggkit,ger_validator_signer,dev_ui' }}
+          COMPONENTS: ${{ inputs.components || 'legacy,aggkit,ger_validator_signer,dev_ui,sdk' }}
         run: |
           status=0
           scripts/release/check_release_settings.sh --repo "$REPO" --components "$COMPONENTS" > "$RUNNER_TEMP/settings.txt" || status=$?
           cat "$RUNNER_TEMP/settings.txt"
+          echo "status=$status" >> "$GITHUB_OUTPUT"
           exit "$status"
 
       - name: Summarize
@@ -53,3 +85,33 @@ jobs:
             cat "$RESULT_FILE" 2>/dev/null || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # Only for a full check of the settings of agglayer/aggkit. It posts when the failures differ from
+      # the ones of the last notification, or when that one is more than a day old.
+      - name: Notify a failure
+        id: notify
+        if: >-
+          always() && steps.check.outcome != 'skipped' && github.repository == 'agglayer/aggkit' &&
+          github.event_name != 'pull_request' && github.ref == 'refs/heads/develop' &&
+          (!inputs.components || inputs.components == 'legacy,aggkit,ger_validator_signer,dev_ui,sdk')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+          STATUS: ${{ steps.check.outputs.status }}
+          RESULT_FILE: ${{ runner.temp }}/settings.txt
+          STATE_DIR: ${{ runner.temp }}/state
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_APP_TOKEN_AGGLAYER_NOTIFY_RELEASE }}
+          SLACK_CHANNEL: C090TACJ9KN
+        run: scripts/release/notify_release_settings.sh
+
+      - name: Keep the state of the notification
+        if: always() && steps.notify.outputs.changed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: release-settings-state
+          path: ${{ runner.temp }}/state/state
+          if-no-files-found: error
+          # When it expires, a failure that is still there is notified again.
+          retention-days: 1

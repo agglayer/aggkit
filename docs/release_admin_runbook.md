@@ -248,6 +248,29 @@ Optional: `--json` prints the results as JSON; `--repo owner/name` selects anoth
 
 Expected: every line is `PASS`. `release-target[<component>]` reads the variables of step 6 and prints one line per registry of `RELEASE_REGISTRIES`; it fails when the list names an unknown registry, when a variable is missing or when a target is not valid for the repository (a ghcr.io package in the allowed namespace, an Artifact Registry image of the configured project); `environment-credentials[<component>]` fails when the environment holds any secret or any variable other than `RELEASE_GCP_SERVICE_ACCOUNT`. Both print `MANUAL` when the token cannot read them (this needs repository admin access). The script exits non-zero when any control prints `FAIL`. It only reads settings; it changes nothing. What it cannot read are the package settings of step 8 and the Google Cloud side (repository visibility, the federation condition, the service account role and keys): confirm those with the owners from steps 5 and 8, and with the dry run of step 10.
 
+#### When the check runs
+
+The workflow `release-settings-check.yml` runs the check for `legacy,aggkit,ger_validator_signer,dev_ui,sdk`:
+
+| Start | What it covers | What it does not cover |
+|---|---|---|
+| Every 15 minutes (minutes 7, 22, 37 and 52) | Everything the script reads: rulesets, environments, environment secrets and variables, repository variables, immutable releases and team membership | See the limits below |
+| Mondays 06:17 UTC | The same, as a backstop | |
+| `push` (`develop`, `release/**`) and `pull_request`, filtered by path | Changes of the check workflow and its scripts | Any change of a setting |
+| `branch_protection_rule` | Creating, editing or deleting a classic branch protection rule | Rulesets, which this repository uses. The script reads rulesets only, so it does not read the classic rule that changed |
+| `workflow_dispatch` | A run by hand | It detects nothing by itself |
+
+The release pipelines also run the check for their component in `preflight`, before anything is built (`release-component.yml` and `release-component-npm.yml`, in `agglayer/aggkit` only). It checks only at release time, uses the workflow token and stops the release on any `FAIL`. It does not run again after the approval. The `release/0.12` branch has its own release workflow, without this check, and so does any older branch whose workflows do not have it.
+
+Limits:
+
+- Polling is complete only with a read credential in the secret `RELEASE_SETTINGS_READ_TOKEN` (fine-grained: repository Administration, Actions, Environments, Variables and Metadata read, organization Members read). Without it the run uses the workflow token, and teams, environment secrets and variables, repository variables, immutable releases and the bypass list of the tag ruleset are `MANUAL`. `MANUAL` does not fail the run, so a green run does not prove these settings.
+- A change that is reverted between two runs is not detected. GitHub can also delay or drop scheduled runs.
+- Ruleset bypass actors stay `MANUAL` with a read-only token.
+- A pull request never gets the read credential.
+
+A failed run on `develop` is posted to the Slack release channel with its `FAIL` lines. The same set of failures is posted once, and again after a day while it lasts. The state is the artifact `release-settings-state`. Errors of the GitHub API can also make a run fail.
+
 ### 10. Dry run with a release candidate
 
 Before the first real release of a component, create a pre-release tag (for example `<component>/v0.0.1-rc.1`, on a commit of `develop` or a `release/<component>/*` branch), publish a GitHub Release for it titled `<component> v0.0.1-rc.1` and marked as a pre-release, and check each control:

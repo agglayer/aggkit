@@ -159,5 +159,15 @@ expect "unknown registry: FAIL line" "$([ "$RC" -eq 1 ] && has "^FAIL release-ta
 run ghcr_foreign --components aggkit
 expect "ghcr package of another repository: FAIL line" "$(has '^FAIL release-target\[aggkit\].*not a package of this repository'; echo $?)"
 
+# The release-time gate runs with the workflow token: what it cannot read is MANUAL and lets the release
+# through, a FAIL still stops it.
+for component in aggkit ger_validator_signer dev_ui sdk; do
+  run workflow_token --components "$component"
+  expect "workflow token, $component: exit 0" "$([ "$RC" -eq 0 ]; echo $?)"
+  expect "workflow token, $component: unreadable controls are MANUAL" "$(has '^MANUAL teams' && has '^MANUAL immutable-releases'; echo $?)"
+done
+run workflow_token_fail --components sdk
+expect "workflow token with a wrong sdk environment: exit 1" "$([ "$RC" -eq 1 ] && has '^FAIL environment-npm'; echo $?)"
+
 [ "$FAILS" -eq 0 ] || { echo "$FAILS check(s) failed"; exit 1; }
 echo "all tests passed"

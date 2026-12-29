@@ -139,6 +139,17 @@ jobs:
           RELEASE_DRAFT: ${{ github.event.release.draft }}
         run: scripts/release/check_release_metadata.sh
 
+      # The settings that gate the release, read with the workflow token: a FAIL stops the release,
+      # and what this token cannot read is MANUAL and does not. The expected teams and rules are the
+      # ones of agglayer/aggkit.
+      - name: Check the release settings
+        if: github.repository == 'agglayer/aggkit'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          COMPONENT: ${{ inputs.component }}
+        run: scripts/release/check_release_settings.sh --repo "$REPO" --components "$COMPONENT"
+
       # Fails closed: the registries and the targets come only from the repository
       # variables. The service account of a component may be a variable of its
       # environment, which only the publish job can read, so it is checked there.

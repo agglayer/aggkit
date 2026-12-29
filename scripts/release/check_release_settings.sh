@@ -119,10 +119,16 @@ api() {
 # stored in API_BODY. The repository endpoint serves rulesets inherited from the
 # organization to anyone with read access; the organization endpoint needs more
 # rights and is only the fallback.
+# The same rulesets apply to every branch, so each one is read once: the check runs often and the
+# workflow token has a low hourly limit.
+declare -A RULESET_CACHE=()
 ruleset_detail() {
-  api "repos/$REPO/rulesets/$1" && return 0
-  [ "$2" = Organization ] || return 1
-  api "orgs/$3/rulesets/$1"
+  if [ -n "${RULESET_CACHE[$1]:-}" ]; then API_BODY="${RULESET_CACHE[$1]}"; return 0; fi
+  if ! api "repos/$REPO/rulesets/$1"; then
+    [ "$2" = Organization ] || return 1
+    api "orgs/$3/rulesets/$1" || return 1
+  fi
+  RULESET_CACHE[$1]="$API_BODY"
 }
 
 # --- 4 (done first: the tag ruleset check needs the release team id) -------
