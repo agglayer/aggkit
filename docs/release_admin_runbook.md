@@ -24,7 +24,7 @@ An unknown registry, a missing variable, or a target that is not valid for the r
 - Google Cloud owners (agglayer-infra / polygon-devops): create the Artifact Registry repositories, the Workload Identity pool and provider and the service accounts (step 5).
 - GitHub CLI (`gh`) logged in with `repo` and `admin:org` scopes for the `gh api` commands.
 
-Names used below: org `agglayer`, repository `agglayer/aggkit`, teams `release-approvers` and `release-manager`, components `aggkit` and `ger_validator_signer`, environments `release-<component>`. The npm environments (`sdk`) also use the organization team `npm-publish-approvers`, which only the organization owners can create. The plain `v*` tags and the environment `release` belong to the legacy flow of the `release/0.12` branch (see the [release lifecycle](./release_lifecycle.md#exception-the-release012-branch)).
+Names used below: org `agglayer`, repository `agglayer/aggkit`, teams `release-approvers` and `release-manager`, components `aggkit` and `ger_validator_signer`, environments `release-<component>`. The npm environments (`sdk`) also use the organization team `npm-publish-approvers`, which only the organization owners can create. `agglayer/aggkit` is the exception: its `release-sdk` is reviewed by `release-approvers` (see step 9). The plain `v*` tags and the environment `release` belong to the legacy flow of the `release/0.12` branch (see the [release lifecycle](./release_lifecycle.md#exception-the-release012-branch)).
 
 ## Applying the settings with the script
 
@@ -44,7 +44,7 @@ What it sets:
 - The environment `release-<component>` of each component: required reviewers `release-approvers`, prevent self-review, administrators cannot bypass, deployment only from tags `<component>/v*` (other deployment policies are removed). The component `legacy` is the environment `release` of the plain `v*` flow.
 - Immutable releases on the repository: once a GitHub Release is published, its tag and assets cannot be changed or deleted. Releases are what start the release workflows, so this keeps a published release as it was when it was approved.
 - The release target variables: with `--ghcr` it sets `RELEASE_GHCR_IMAGE_<COMPONENT>` (aggkit: `ghcr.io/<repository>`; another component: `ghcr.io/<owner>/<image>` for `agglayer/aggkit`, `ghcr.io/<repository>/<image>` for a copy). Without it, it reports which of them exist. When `RELEASE_REGISTRIES` names `artifact-registry`, it also reports the Artifact Registry variables and prints the request for the Google Cloud owners (with the federation condition for this repository and environment) while any is missing.
-- With the component `sdk`, the npm environment `release-sdk`: required reviewers are the organization team `npm-publish-approvers` plus the owning team (`NPM_OWNER_TEAMS`, default `aggkit`), at most six reviewers, prevent self-review, administrators cannot bypass, deployment only from tags `sdk/v*` and the default branch. The script also prints the request for the npm owners: set the package to "Require two-factor authentication and disallow tokens", and configure a trusted publisher bound to the repository, the release workflow and the environment `release-sdk`.
+- With the component `sdk`, the npm environment `release-sdk`: required reviewers are the organization team `npm-publish-approvers` plus the owning team (`NPM_OWNER_TEAMS`, default `aggkit`), at most six reviewers, prevent self-review, administrators cannot bypass, deployment only from tags `sdk/v*` and the default branch. For `agglayer/aggkit` run it with `NPM_APPROVERS_TEAM=release-approvers`: those are the reviewers that the settings check of the workflows expects. The script also prints the request for the npm owners: set the package to "Require two-factor authentication and disallow tokens", and configure a trusted publisher bound to the repository, the release workflow and the environment `release-sdk`.
 
 `--components` takes a comma separated list of `legacy`, `aggkit`, `ger_validator_signer`, `sdk` and `dev_ui`. The organization team `npm-publish-approvers` is needed for `sdk`; until it exists the script shows the environment with a placeholder, applies nothing for `sdk` and prints the request to the organization owners. The tests of the script are `scripts/release/apply_release_settings_test.sh`.
 
@@ -247,6 +247,34 @@ scripts/release/check_release_settings.sh --components aggkit,ger_validator_sign
 Optional: `--json` prints the results as JSON; `--repo owner/name` selects another repository and `--components` selects what to check (`legacy` is the default, the environment `release` of the plain `v*` flow; `aggkit`, `ger_validator_signer` and `dev_ui` add the environment `release-<component>` with its credentials and release targets; `sdk` adds the npm environment `release-sdk`, its reviewers `npm-publish-approvers` and its deployment policies); the environment variables `REPO`, `ORG`, `APPROVERS_TEAM`, `RELEASE_TEAM`, `ENVIRONMENT`, `NPM_APPROVERS_TEAM`, `NPM_ENVIRONMENT`, `IMAGE_VARIABLE` and `GHCR_IMAGE_VARIABLE` override the defaults (`agglayer/aggkit`, `agglayer`, `release-approvers`, `release-manager`, `release`, `npm-publish-approvers`, `release-sdk`, `RELEASE_IMAGE_AGGKIT`, `RELEASE_GHCR_IMAGE_AGGKIT`). The check also fails when immutable releases are not enabled on the repository.
 
 Expected: every line is `PASS`. `release-target[<component>]` reads the variables of step 6 and prints one line per registry of `RELEASE_REGISTRIES`; it fails when the list names an unknown registry, when a variable is missing or when a target is not valid for the repository (a ghcr.io package in the allowed namespace, an Artifact Registry image of the configured project); `environment-credentials[<component>]` fails when the environment holds any secret or any variable other than `RELEASE_GCP_SERVICE_ACCOUNT`. Both print `MANUAL` when the token cannot read them (this needs repository admin access). The script exits non-zero when any control prints `FAIL`. It only reads settings; it changes nothing. What it cannot read are the package settings of step 8 and the Google Cloud side (repository visibility, the federation condition, the service account role and keys): confirm those with the owners from steps 5 and 8, and with the dry run of step 10.
+
+#### When the check runs
+
+The workflow `release-settings-check.yml` runs the check for `legacy,aggkit,ger_validator_signer,dev_ui,sdk`, with `NPM_APPROVERS_TEAM=release-approvers`: in `agglayer/aggkit` the environment `release-sdk` is reviewed by `release-approvers` and the team that owns the package (`aggkit`), because `release-approvers` already has access to the repository and `npm-publish-approvers` does not. The `preflight` of an npm release expects the same. The other controls of `release-sdk` are unchanged. Run by hand, pass the same variable:
+
+```bash
+NPM_APPROVERS_TEAM=release-approvers scripts/release/check_release_settings.sh --components sdk
+```
+
+
+| Start | What it covers | What it does not cover |
+|---|---|---|
+| Every 15 minutes (minutes 7, 22, 37 and 52) | Everything the script reads: rulesets, environments, environment secrets and variables, repository variables, immutable releases and team membership | See the limits below |
+| Mondays 06:17 UTC | The same, as a backstop | |
+| `push` (`develop`, `release/**`) and `pull_request`, filtered by path | Changes of the check workflow and its scripts | Any change of a setting |
+| `branch_protection_rule` | Creating, editing or deleting a classic branch protection rule | Rulesets, which this repository uses. The script reads rulesets only, so it does not read the classic rule that changed |
+| `workflow_dispatch` | A run by hand | It detects nothing by itself |
+
+The release pipelines also run the check for their component in `preflight`, before anything is built (`release-component.yml` and `release-component-npm.yml`, in `agglayer/aggkit` only). It checks only at release time, uses the workflow token and stops the release on any `FAIL`. It does not run again after the approval. The `release/0.12` branch has its own release workflow, without this check, and so does any older branch whose workflows do not have it.
+
+Limits:
+
+- Polling is complete only with a read credential in the secret `RELEASE_SETTINGS_READ_TOKEN` (fine-grained: repository Administration, Actions, Environments, Variables and Metadata read, organization Members read). Without it the run uses the workflow token, and teams, environment secrets and variables, repository variables, immutable releases and the bypass list of the tag ruleset are `MANUAL`. `MANUAL` does not fail the run, so a green run does not prove these settings.
+- A change that is reverted between two runs is not detected. GitHub can also delay or drop scheduled runs.
+- Ruleset bypass actors stay `MANUAL` with a read-only token.
+- A pull request never gets the read credential.
+
+A failed run on `develop` is posted to the Slack release channel with its `FAIL` lines. The same set of failures is posted once, and again after a day while it lasts. The state is the artifact `release-settings-state`. Errors of the GitHub API can also make a run fail.
 
 ### 10. Dry run with a release candidate
 

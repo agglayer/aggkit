@@ -113,6 +113,12 @@ expect "sdk: the npm team is among the teams" "$(has '^PASS teams.*npm-publish-a
 run npm_wrong_team --components sdk
 expect "sdk without the npm approvers team: FAIL line" "$(has '^FAIL environment-npm.*do not include team npm-publish-approvers'; echo $?)"
 expect "sdk without the npm approvers team: exit 1" "$([ "$RC" -eq 1 ]; echo $?)"
+# agglayer/aggkit: the workflow and the preflight gate expect the release approvers on release-sdk.
+NPM_APPROVERS_TEAM=release-approvers run npm_wrong_team --components sdk
+expect "sdk reviewed by the release approvers, as expected: exit 0" "$([ "$RC" -eq 0 ]; echo $?)"
+expect "sdk reviewed by the release approvers: PASS, the team listed once" "$(has '^PASS environment-npm: release-sdk requires release-approvers' && has '^PASS teams: release-manager release-approvers exist'; echo $?)"
+NPM_APPROVERS_TEAM=release-approvers run pass --components sdk
+expect "sdk expecting the release approvers, without them: FAIL line" "$(has '^FAIL environment-npm.*do not include team release-approvers'; echo $?)"
 run npm_many_reviewers --components sdk
 expect "sdk with too many reviewers: FAIL line" "$(has '^FAIL environment-npm.*more than 6 required reviewers'; echo $?)"
 run npm_policy --components sdk
@@ -158,6 +164,16 @@ run bad_registries --components aggkit
 expect "unknown registry: FAIL line" "$([ "$RC" -eq 1 ] && has "^FAIL release-target\\[aggkit\\].*unknown registry 'quay'"; echo $?)"
 run ghcr_foreign --components aggkit
 expect "ghcr package of another repository: FAIL line" "$(has '^FAIL release-target\[aggkit\].*not a package of this repository'; echo $?)"
+
+# The release-time gate runs with the workflow token: what it cannot read is MANUAL and lets the release
+# through, a FAIL still stops it.
+for component in aggkit ger_validator_signer dev_ui sdk; do
+  run workflow_token --components "$component"
+  expect "workflow token, $component: exit 0" "$([ "$RC" -eq 0 ]; echo $?)"
+  expect "workflow token, $component: unreadable controls are MANUAL" "$(has '^MANUAL teams' && has '^MANUAL immutable-releases'; echo $?)"
+done
+run workflow_token_fail --components sdk
+expect "workflow token with a wrong sdk environment: exit 1" "$([ "$RC" -eq 1 ] && has '^FAIL environment-npm'; echo $?)"
 
 [ "$FAILS" -eq 0 ] || { echo "$FAILS check(s) failed"; exit 1; }
 echo "all tests passed"

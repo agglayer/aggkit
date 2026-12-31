@@ -109,6 +109,20 @@ jobs:
           RELEASE_DRAFT: ${{ github.event.release.draft }}
         run: scripts/release/check_release_metadata.sh
 
+      # The settings that gate the release, read with the workflow token: a FAIL stops the release,
+      # and what this token cannot read is MANUAL and does not. The expected teams and rules are the
+      # ones of agglayer/aggkit.
+      - name: Check the release settings
+        if: github.repository == 'agglayer/aggkit'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          COMPONENT: ${{ inputs.component }}
+          # The npm environment of agglayer/aggkit is reviewed by the release approvers (and the team that
+          # owns the package), not by the default npm approvers team of the script.
+          NPM_APPROVERS_TEAM: release-approvers
+        run: scripts/release/check_release_settings.sh --repo "$REPO" --components "$COMPONENT"
+
       # Fails closed: the target comes only from the repository and its variables.
       - name: Check the release target
         id: target
