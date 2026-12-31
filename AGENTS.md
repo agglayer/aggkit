@@ -18,6 +18,8 @@ This repository holds several components, each in its own folder with its own bu
 - Shared at the root: `.github/` (workflows, Dependabot, issue and PR templates), `.golangci.yml` (the linter
   configuration of every Go component), `docs/` (the mdBook documentation, one section per component), `book.toml`
   and the licences.
+- To evaluate or improve the context files and docs, use the [context-upkeep skill](.agents/skills/context-upkeep/SKILL.md).
+  Before you write or review one, read the [context rubric](.agents/context-rubric.md), the properties they must have.
 
 ## Commands
 
