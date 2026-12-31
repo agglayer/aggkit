@@ -16,6 +16,8 @@ Read [the issue rubric](../../issue-rubric.md) first. It holds the format and th
 apply them and why they exist, so that you can also handle a case that neither of them foresaw: pick what serves
 the three goals.
 
+Two complete examples: [a bug](examples/bug.md) and [a feature with a config change](examples/feature.md).
+
 ## Why the rules are what they are
 
 - An **outcome as the title** and a **summary that stands alone** serve the person who reads only that much.
